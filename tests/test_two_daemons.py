@@ -191,10 +191,13 @@ def test_cori_reads_the_shared_agents_as_off(cori_home: Path) -> None:
     assert personal.ops.self_update is True and personal.runner.self_repo is True
 
 
-def test_the_cori_example_turns_off_deploys_and_the_self_repo(cori_home: Path) -> None:
-    example = Path(__file__).resolve().parents[1] / "config" / "cori.example.yaml"
-    (cori_home / "config.yaml").write_text(example.read_text())
-    s = cori_settings(cori_home)
+def test_the_team_example_turns_off_deploys_and_the_self_repo(user_home: Path) -> None:
+    example = Path(__file__).resolve().parents[1] / "config" / "team.example.yaml"
+    home = user_home / ".resonant-team"
+    home.mkdir()
+    (home / "config.yaml").write_text(example.read_text())
+    s = load_settings(home=home)
+    assert s.instance.name == "team"
     assert s.ops.self_update is False and s.runner.self_repo is False
     assert s.power.keep_awake is False and s.model.manage is False
 
