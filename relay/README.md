@@ -3,7 +3,7 @@
 The off-Mini half of the remote dashboard ([`docs/dashboard-plan.md`](../docs/dashboard-plan.md), DB-4). One small Fly machine that:
 
 1. **Serves the dashboard** from the committed build in `dashboard/dist`, with a `config.json` generated at boot from the environment (`{"source": "supabase", "url": SUPABASE_URL, "anon_key": SUPABASE_ANON_KEY}`; the committed local-mode `config.json` is never served). The browser logs in with Supabase Auth (password + TOTP, AAL2) and reads the latest snapshot (`snapshot_latest`; PER-276: the full snapshot, texts included) itself; the relay never sees the owner's session.
-2. **Runs the dead-man checker** (plan §1 D6): every minute it reads each watched instance's newest snapshot `taken_at` and health states (PER-305: `RELAY_INSTANCES`, default personal Resonant only) and alerts when an instance's snapshots stop, when one of its health rows is `failing`, or when it can't read Supabase at all, and once more on each recovery. Team's alerts also go to `#team-pulse` through its Slack Incoming Webhook: a dead Team can't say she's dead.
+2. **Runs the dead-man checker** (plan §1 D6): every minute it reads each watched instance's newest snapshot `taken_at` and health states (PER-305: `RELAY_INSTANCES`, default personal Resonant only) and alerts when an instance's snapshots stop, when one of its health rows is `failing`, or when it can't read Supabase at all, and once more on each recovery. Team's alerts also go to `#team-pulse` through its Slack Incoming Webhook: a dead Team can't say it's dead.
 3. Answers **`/healthz`** (`{"ok": true}`, or 503 when the checker has stopped checking). It says nothing about Resonant's state: the URL is public.
 
 It never connects to the Mini and nothing on the Mini connects to it (D4).

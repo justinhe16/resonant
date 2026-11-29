@@ -29,7 +29,9 @@ _DAEMON_PLIST = re.compile(rf"com\.resonant\.({_INSTANCE_NAME.pattern})\.daemon\
 def instance_dir_names(home: str) -> list[str]:
     """The other instances whose ``~/<name>`` run and code dirs live in ``home`` (PER-358): one
     per existing ``~/.resonant-<name>`` home and per installed ``com.resonant.<name>.daemon``
-    plist (as ``instance.siblings`` finds them). Derived, so no instance is named here."""
+    plist (as ``instance.siblings`` finds them). Derived, so no instance is named here. Read
+    once at import: an instance with neither (a home moved by ``RESONANT_HOME`` and no plist)
+    or one made during the session isn't covered; its ``~/.resonant-<name>`` home always is."""
     names: list[str] = []
     try:
         entries = os.listdir(home)

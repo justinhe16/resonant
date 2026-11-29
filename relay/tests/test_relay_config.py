@@ -196,7 +196,8 @@ def test_instances_parse_from_the_environment_alone(monkeypatch: pytest.MonkeyPa
     fly = tomllib.loads((Path(__file__).resolve().parents[1] / "fly.toml").read_text())
     assert not [k for k in fly["env"] if k.startswith(("RELAY_INSTANCES", "RELAY_NOTIFY_"))]
     for key in list(os.environ):
-        monkeypatch.delenv(key)
+        if key.startswith(("RELAY_", "SLACK_WEBHOOK_", "NTFY_", "SUPABASE_", "WEBHOOK_")):
+            monkeypatch.delenv(key)
     secrets = {"RELAY_INSTANCES": "resonant,team", "RELAY_NOTIFY_TEAM": "ntfy,slack"}
     for key, value in {**fly["env"], **BASE, **secrets, "SLACK_WEBHOOK_TEAM": SLACK}.items():
         monkeypatch.setenv(key, value)

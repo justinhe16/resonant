@@ -995,7 +995,7 @@ mcp:
         """\
 name: trading-bot
 version: 1
-description: The trading-bot trading bot on the Mini; start it, stop it, see its status.
+description: The trading bot on the Mini; start it, stop it, see its status.
 examples: ["start trading-bot", "is trading-bot running?"]
 tools:
   trading_bot_status:
@@ -1003,12 +1003,12 @@ tools:
     run: python3 cli.py trading_bot_status
     effect: read
   trading_bot_start:
-    description: Start the trading-bot bot.
+    description: Start the trading bot.
     run: python3 cli.py trading_bot_start
     effect: write
     level: L2
   trading_bot_stop:
-    description: Stop the trading-bot bot.
+    description: Stop the trading bot.
     run: python3 cli.py trading_bot_stop
     effect: write
     level: L2
