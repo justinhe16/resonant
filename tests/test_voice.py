@@ -191,9 +191,9 @@ def test_normalize_makes_one_clean_paragraph() -> None:
 
 
 def test_a_negative_pnl_keeps_its_sign_in_prose_and_facts() -> None:
-    raw = "Jev \u2212$575 (14 trades), random \u2212$10,200"
-    assert voice.normalize(raw) == "Jev -$575 (14 trades), random -$10,200"
-    assert voice.fact_text(raw, 200) == "Jev -$575 (14 trades), random -$10,200"
+    raw = "Orb \u2212$575 (14 trades), random \u2212$10,200"
+    assert voice.normalize(raw) == "Orb -$575 (14 trades), random -$10,200"
+    assert voice.fact_text(raw, 200) == "Orb -$575 (14 trades), random -$10,200"
 
 
 def test_strip_closing_removes_claudes_own_closing_line() -> None:

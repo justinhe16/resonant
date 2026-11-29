@@ -3,7 +3,7 @@
 The off-Mini half of the remote dashboard ([`docs/dashboard-plan.md`](../docs/dashboard-plan.md), DB-4). One small Fly machine that:
 
 1. **Serves the dashboard** from the committed build in `dashboard/dist`, with a `config.json` generated at boot from the environment (`{"source": "supabase", "url": SUPABASE_URL, "anon_key": SUPABASE_ANON_KEY}`; the committed local-mode `config.json` is never served). The browser logs in with Supabase Auth (password + TOTP, AAL2) and reads the latest snapshot (`snapshot_latest`; PER-276: the full snapshot, texts included) itself; the relay never sees the owner's session.
-2. **Runs the dead-man checker** (plan §1 D6): every minute it reads each watched instance's newest snapshot `taken_at` and health states (PER-305: `RELAY_INSTANCES`, default personal Resonant only) and alerts when an instance's snapshots stop, when one of its health rows is `failing`, or when it can't read Supabase at all, and once more on each recovery. Team's alerts also go to `#team-pulse` through its Slack Incoming Webhook: a dead Team can't say it's dead.
+2. **Runs the dead-man checker** (plan §1 D6): every minute it reads each watched instance's newest snapshot `taken_at` and health states (PER-305: `RELAY_INSTANCES`, default `resonant` only) and alerts when an instance's snapshots stop, when one of its health rows is `failing`, or when it can't read Supabase at all, and once more on each recovery. Team's alerts also go to `#team-pulse` through its Slack Incoming Webhook: a dead Team can't say it's dead.
 3. Answers **`/healthz`** (`{"ok": true}`, or 503 when the checker has stopped checking). It says nothing about Resonant's state: the URL is public.
 
 It never connects to the Mini and nothing on the Mini connects to it (D4).
@@ -52,13 +52,13 @@ At least one of `NTFY_TOPIC` or `WEBHOOK_URL` is required; with both, each gets 
 
 ## The checker
 
-Independent incidents, each with one alert when it opens and one when it recovers. `stale` and `failing` are kept per watched instance (`RELAY_INSTANCES`), so Team going quiet while personal is fresh is one Team incident and nothing for personal; `read_error` is one, global:
+Independent incidents, each with one alert when it opens and one when it recovers. `stale` and `failing` are kept per watched instance (`RELAY_INSTANCES`), so the `team` instance going quiet while the default `resonant` is fresh is one Team incident and nothing for `resonant`; `read_error` is one, global:
 
 - **stale**: the instance's newest snapshot is older than `STALE_AFTER`, or there are none at all. "Snapshots stopped: none for 7m (last 12:03 UTC)."
 - **failing**: the instance's newest snapshot has a health row in state `failing` (`degraded` and `unknown` don't alert; the dashboard shows them). The alert names the rows. Rows joining or leaving while the incident is open don't alert again; it recovers when none is failing.
 - **read_error**: Supabase couldn't be read (network, HTTP error, bad token, unexpected shape) for `READ_FAIL_AFTER` in a row. This is reported distinctly ("the relay can't read snapshots ... it can't tell whether Resonant is up"). While reads fail, every instance's stale and failing keep their last known value, so a Supabase outage neither fakes a recovery nor piles on a second "stale" alert.
 
-Alerts name the instance by its display name (the name capitalized, as the daemon's default `instance.display_name`). Personal Resonant's text is exactly what it was before instances ("Resonant: no snapshots" / "Snapshots stopped: …"); Team's ntfy titles read "Team: no snapshots", "Team: snapshots back", "Team: health failing", "Team: health ok". Slack gets one code-built line: `🔴 Team: no snapshot for 7m (last 14:02 UTC)`, `🔴 Team: failing — channel:slack, model`, `✅ Team: back (snapshot 20s old)`, `✅ Team: health ok, nothing failing`. Removing an instance from `RELAY_INSTANCES` (a restart) drops its state silently.
+Alerts name the instance by its display name (the name capitalized, as the daemon's default `instance.display_name`). The default instance's (`resonant`) text is exactly what it was before instances ("Resonant: no snapshots" / "Snapshots stopped: …"); Team's ntfy titles read "Team: no snapshots", "Team: snapshots back", "Team: health failing", "Team: health ok". Slack gets one code-built line: `🔴 Team: no snapshot for 7m (last 14:02 UTC)`, `🔴 Team: failing — channel:slack, model`, `✅ Team: back (snapshot 20s old)`, `✅ Team: health ok, nothing failing`. Removing an instance from `RELAY_INSTANCES` (a restart) drops its state silently.
 
 Each channel remembers what it last told you, per incident it hears about, so a failed send is retried at the next check and a broken webhook (or Slack) never makes ntfy repeat itself. State lives in memory: after a restart or deploy, an incident that is still open is announced once more. That is why the app runs on **exactly one machine**; two would alert twice.
 
@@ -88,7 +88,7 @@ fly apps create "$APP"                  # leaves relay/fly.toml untouched; every
 { echo "SUPABASE_URL=..."; ...; } | fly secrets import --app "$APP" --stage
 fly secrets list --app "$APP"           # names and digests only
 
-# A deploy token scoped to the app, in personal Resonant's Keychain (PER-316), and
+# A deploy token scoped to the app, in the default instance's Keychain (PER-316), and
 # relay.fly_app: "$APP" in ~/.resonant/config.yaml. Then no fly login is needed to deploy.
 fly tokens create deploy -a "$APP" --expiry 8760h
 resonant secret set relay/fly_deploy_token --expires-in 365d   # paste the token at the prompt

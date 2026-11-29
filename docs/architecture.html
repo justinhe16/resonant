@@ -248,7 +248,6 @@ pre.code{background:var(--code-bg);border:1px solid var(--border);border-radius:
         <li>An approval classifier for free-form replies, and <code>resonant eval approvals</code></li>
         <li>Batch approvals (<code>yes all</code>)</li>
         <li>Veto windows ("doing X unless you stop") for unattended jobs, deferred past Phase 3: asking jobs ask instead</li>
-        <li>See <code>docs/followups.md</code></li>
       </ul></div>
       <div class="card"><h4>Money is stricter</h4><ul>
         <li><code>pay</code> tools are <b>always L1</b>, and that is enforced at registration</li>
@@ -322,7 +321,7 @@ const GROUPS = [
    desc:"How a running worker and the owner talk. The worker calls resonant ask, note and check over its run's socket. The relay routes the owner's replies and \"tell R4 …\" messages to the right worker. Trust rules decide which checks ask the owner. Worker reports go out now or in the hourly digest, by urgency.",
    children:["worker_cli","relay","trust_rules","reports"]},
   {id:"extensions", col:2, title:"Extensions", sub:"resonant.yaml · separate repos", icon:"puzzle",
-   desc:"Product logic lives in extensions: first-party ones in this repo (github, the example) today, separate repos (mycelium today; trade-jev, dori) later. Phase 3 installs only first-party code, from the Mini's terminal. Each one plugs in through a strictly validated manifest and runs in its own process, so a crash never takes down the core.",
+   desc:"Product logic lives in extensions: first-party ones in this repo (github, linear, the example), and product-specific ones in their own repos (for example finances, trading-bot or a company's acme extension) with their own tools, jobs, panels and MCP servers. Phase 3 installs only first-party code, from the Mini's terminal. Each one plugs in through a strictly validated manifest and runs in its own process, so a crash never takes down the core.",
    children:["manifest","extadd","tools_cli","tools_mcp","critjobs"]},
   {id:"gatex", col:4, title:"Gate & Executor", sub:"every side effect passes here", icon:"shield",
    desc:"Every tool call enters through the tool core (TC-1), which checks permissions first, then the level gate, then executes. The executor is the only component that touches secrets. Every action is audited.",
@@ -355,13 +354,13 @@ sqlite3 "file:~/Library/Messages/chat.db?mode=ro"
   text NULL → parse attributedBody (typedstream)`,
     inv:["Self-message guards: only rows with is_from_me = 0 are read, Resonant's own handle is skipped before routing, and self-test messages carry a nonce that only the self-test checker consumes","SMS rows are dropped, because SMS sender IDs can be spoofed","Unknown handles are dropped and audited (imessage.unknown_sender)","Sends are deduped (reply:<task id>), rate-limited per principal, and serialized","A watch on chat.db-wal triggers reads (250ms check, 100ms debounce), with 2s polling as a fallback","Self-test: send a nonce to Resonant's own Apple ID and read the row back; the health monitor runs it and alerts over iMessage or the dead-man /fail","Tests use a FakeChatDB fixture and a fake OsaRunner; bodies never reach logs or audit rows","Needs Full Disk Access (on a pinned interpreter path) plus Automation permission for Messages"],
     files:["packages/resonant/src/resonant/gateway/imessage/reader.py","packages/resonant/src/resonant/gateway/imessage/sender.py","packages/resonant/src/resonant/gateway/imessage/channel.py","packages/resonant/src/resonant/wiring.py","tests/test_e2e.py"]},
-  slack:{label:"Slack channel", phase:"8", status:"planned",
-    what:"A two-way channel for both principals: requests, approval buttons, and incident threads. It is the co-founder's only channel and the owner's fallback if iMessage breaks.",
-    iface:`slack-bolt · Socket Mode (no inbound port)
+  slack:{label:"Slack channel", phase:"PER-295", status:"built",
+    what:"A two-way channel (PER-295): requests, approval buttons, threads, rooms and channel watchers. It answers when tagged or DMed and follows a tagged thread until it goes idle. A team instance (for example team) usually runs with Slack as its only channel.",
+    iface:`slack-sdk · Socket Mode (no inbound port)
 identity  = "slack:<user id>"  → principals.yaml
 approvals = buttons (non-pay) · typed "yes A7" for pay`,
-    inv:["A request is acted on only if it comes from the mapped Slack user ID","Pay approvals on Slack also need a typed code, not a button","Phase 8 (Slack coworker), after trading"],
-    files:[]},
+    inv:["A request is acted on only if it comes from a Slack user the principals map (or the workspace default) vouches for, in the configured team_id","Pay approvals on Slack also need a typed code, not a button","Tokens live in the instance's Keychain (slack/bot_token, slack/app_token)"],
+    files:["packages/resonant/src/resonant/gateway/slack/channel.py","packages/resonant/src/resonant/gateway/slack/blocks.py","config/team.example.yaml"]},
   webhook:{label:"Webhook endpoint", phase:"later", status:"planned",
     what:"A generic inbound endpoint for machine events.",
     iface:`POST /hooks/<name>   # transport is an open follow-up
@@ -375,7 +374,7 @@ X-Signature: HMAC-SHA256(body)`,
     files:[]},
   /* ---- sources */
   scheduler:{label:"Scheduler", phase:"3", status:"built",
-    what:"An in-daemon cron (cronsim, Debian DST rules) driven by the loop's tick. Pause wins (skipped, never caught up), then catch-up (only the latest missed run, within the job's catchup, if the daemon was down), then overlap (skipped while the previous run is running or waiting). L0 jobs run inline with no task row; L3/L2/L1 jobs become task rows run by the JobRunner through the gate (origin scheduled). Core jobs such as core/briefing run the same way. Critical-job LaunchAgents are deferred (docs/followups.md).",
+    what:"An in-daemon cron (cronsim, Debian DST rules) driven by the loop's tick. Pause wins (skipped, never caught up), then catch-up (only the latest missed run, within the job's catchup, if the daemon was down), then overlap (skipped while the previous run is running or waiting). L0 jobs run inline with no task row; L3/L2/L1 jobs become task rows run by the JobRunner through the gate (origin scheduled). Core jobs such as core/briefing run the same way. Critical-job LaunchAgents are deferred.",
     iface:`jobs:
   - id: watch
     schedule: "*/10 * * * *"   # ≥ 5 min; ≤ hourly if it asks (L1/L2)
@@ -396,7 +395,7 @@ emit("ci_failed", "✗ resonant#40 CI failed (lint)", "resonant#40:run:123:faile
   pulse:{label:"Pulse", phase:"3.5", status:"built",
     what:"Extensions report items (report(key, title, urgency, state)) and the daemon decides what is news by comparing a fingerprint of title and state with what the owner last heard. Urgent texts at once, at any hour (held while paused or muted, 20 an hour), normal goes in the hourly core/pulse \"btw\" message (quiet hours 00:00-06:00), low and every open item go under Updates in the 08:00 briefing, which always sends. The same state is told once; A, B, A is told three times. The grant in the manifest (report: max_urgency) clamps the urgency, and no grant is refused. Exactly once across crashes: the item event is stored before it is routed, sends are deduped, and the hourly message keeps an in-flight record of its exact text and items.",
     iface:`from emit import report                       # resonant_sdk/emit.py, copied in
-report("dori/incident/INC-412", "Dori failing: triaging", urgency="urgent", state={"status": "failing"})
+report("acme/incident/INC-412", "Acme failing: triaging", urgency="urgent", state={"status": "failing"})
 report("trader/pnl/today", "PnL -$1.8k today", state={"bucket": -2})   # coarse state = real changes only
 # manifest: report: {max_urgency: urgent}     /pulse    /pulse now`,
     inv:["Urgent latency: one job period (at least 5 minutes) plus a loop tick","Titles are cleaned and the [name] prefix is code-built, so a report can't look like an approval prompt","The first run after install is a silent baseline","Health stays with the monitor; the briefing's Updates exclude core and muted sources","Claude workers (EM-6): one core item run/<code> per run is its digest line, shown in a Workers: section of the hourly pulse and the briefing; each open worker question is a core item question/r<n>-<id>, re-mentioned every hour until answered (EM-5)"],
@@ -417,7 +416,7 @@ usage limit → waiting(usage_reset) · result → reply step`,
     iface:`# ~/.resonant/principals.yaml
 principals:
   alice:     {role: owner, identities: ["imessage:+15550000000", "slack:U01"]}
-  cofounder: {identities: ["slack:U02"], grants: {dori: [request, approve]}}
+  cofounder: {identities: ["slack:U02"], grants: {acme: [request, approve]}}
 
 can(principal, action ∈ {request, approve, admin}, extension | None) -> bool`,
     inv:["Global scope (extension=None) and admin are owner-only","admin can't be granted","Each identity belongs to one principal only","iMessage handles must be E.164 or a lowercase email, so they match chat.db exactly","Message content never grants permissions"],
@@ -503,7 +502,7 @@ max_step_s = longest tool timeout_s + 15s   # no model term`,
     files:["packages/resonant/src/resonant/runners/local.py","packages/resonant/src/resonant/tools/runs.py","packages/resonant/src/resonant/tools/repos.py","packages/resonant/src/resonant/tools/trust.py","packages/resonant/src/resonant/wiring.py","tests/test_local_runner.py","tests/test_e2e.py"]},
   runner_claude:{label:"Claude workers", phase:"5a / EM-2", status:"built",
     what:"Runs Claude Code headless (claude -p, stream-json) as Resonant's worker for the owner, one session per run (R<n>, a task of kind run). With a repo, the run works in a git worktree of the owner's real checkout ~/code/<repo> (cloned on first use), at ~/code/.worktrees/<repo>/R<n> on branch resonant/r<n>-…, with the checkout's .env files and other local config symlinked in. An ask with no repo gets a scratch dir ~/code/.scratch/R<n> and ends with Claude's summary. The session gets a per-run GitHub App installation token and drives the PR itself: it pushes, opens it with gh pr create and watches CI. Steps are checkpointed, so a crash resumes the same session. Up to 4 workers at once; two runs on one repo each get their own worktree. Fork-mode repos (EM-7): the worker pushes to the owner's fork, and the daemon opens the upstream PR only after an external_pr check the owner approves. Merges follow merge_decision (EM-7).",
-    iface:`start_run{repo?, ask, merge?, report?} (L3, owner) → "On it: R4 · dori. Up to 45m."
+    iface:`start_run{repo?, ask, merge?, report?} (L3, owner) → "On it: R4 · web. Up to 45m."
 /run [<repo>] <ask> [--merge] · /runs · /cancel R4 · /merge R4 · /kill
 prepare → session (≤ runner.max_minutes) → harvest (find the PR) → reply
 checkout ~/code/<repo> (or repos.path) · worktree ~/code/.worktrees/<repo>/R4
@@ -581,8 +580,8 @@ evaluate(conn, system, action, irreversible, cost_usd, what, *, repo, run)
   → TrustDecision(verdict ok | ask, reason, rule)
 TrustChecks.request_check(run_code, system, action, irreversible, cost_usd, what)
   → "ok" | "denied" | "busy"
-[K4] R4 wants to deploy on dori-api: "deploy to prod" (new kind of action;
-yes always = don't ask before deploy in dori-api). Reply yes / yes always / no
+[K4] R4 wants to deploy on api: "deploy to prod" (new kind of action;
+yes always = don't ask before deploy in api). Reply yes / yes always / no
 merge_decision(repo) → ok | ask · notify_level(system, action, event) → now | digest
 /rules · /rules forget <n> · add_trust_rule (L3) · allow_trust_rule, remove_trust_rule (L2)`,
     inv:["Honor system by design: the worker is trusted to call check, like a coworker; the thin guard is the hard floor","yes always answers only a worker's check; the gate refuses it for any other approval, never as a plain yes","Tightening trust from chat runs and reports; loosening or forgetting a rule asks the owner a plain yes with a code-built prompt","The prompt names the action and system a yes always rule would cover and quotes the worker's words, cleaned and clipped","Fork mode: opening an upstream PR is an irreversible external_pr check the daemon asks, bound to the checked head","Every check, rule change and merge decision is audited (trust.*)"],
@@ -631,9 +630,9 @@ extensions(name, source, commit, tree_digest, manifest_sha, manifest_json, argv0
     inv:["MCP servers don't declare effects, so the manifest types each tool","Tools that aren't listed are refused","A changed tool definition disables that tool and alerts once"],
     files:["packages/resonant/src/resonant/extensions/mcp.py","packages/resonant/src/resonant/extensions/mcp_http.py","extensions/linear/","docs/extensions.md"]},
   critjobs:{label:"Critical-job LaunchAgents", phase:"later", status:"planned",
-    what:"Deferred past Phase 3 with their only consumer, trade-jev (docs/followups.md). Jobs marked critical: true would get their own LaunchAgent so they fire even if the daemon is down, wrapped in resonant job-guard; ext add refuses them for now.",
+    what:"Deferred past Phase 3 until an extension needs them (for example a trading-bot). Jobs marked critical: true would get their own LaunchAgent so they fire even if the daemon is down, wrapped in resonant job-guard; ext add refuses them for now.",
     iface:`resonant job-guard --job ext/id -- cmd…   # exits 75 if paused`,
-    inv:["Allow-only (L0, or L3 with a report)","job-guard stays the parent so it can redact output","trade-jev order execution never goes through the loop or gate"],
+    inv:["Allow-only (L0, or L3 with a report)","job-guard stays the parent so it can redact output","An extension's own critical actions (a trading-bot's orders) can stay outside the loop and gate"],
     files:[]},
   /* ---- gate & executor */
   toolcore:{label:"Tool core", phase:"TC-1", status:"built",
@@ -650,7 +649,7 @@ allow_inline(gate, intent)                # the fast path's inline read`,
   perms:{label:"Permission check", phase:"0 / 2", status:"partial",
     what:"The first check on every intent: can the requesting principal act on this extension at all? If not, the intent is denied before any level logic runs.",
     iface:`if not can(intent.principal, "request", intent.extension): Deny(…)`,
-    inv:["Identity grants permissions, and content never does","The co-founder is scoped to DORI, with no access to trading, the personal lane, the owner's data, or global settings"],
+    inv:["Identity grants permissions, and content never does","A co-founder granted only a company extension (acme) has no access to the personal lane, the owner's other extensions, the owner's data, or global settings"],
     files:["packages/resonant/src/resonant/principals.py (can(), built)","packages/resonant/src/resonant/gate/dry_run.py (checked first, built)"]},
   gate:{label:"Policy gate (L0–L3)", phase:"2", status:"built",
     what:"PolicyGate decides each intent by risk (the registered level) × origin (who chose it): a slash command is consent, a model-chosen action asks first at medium risk, and destructive actions always need a typed code. Order: registration, permission, unsafe args (Deny), dry_run, then level × origin × autonomy. dry_run exempts only the store-internal builtins (notes, reminders); ops tools are not exempt.",
@@ -801,11 +800,13 @@ const PHASES = [
   {n:"6a", title:"Brain", status:"built", done:16, total:16,
    items:["qwen triages; hard asks go to one long-lived Claude session","Tool core: one call path through the gate","Taint for outside text, backups, batch approvals"]},
   {n:"6b", title:"Harden and prove", status:"partial", done:21, total:26,
-   items:["One conversation for both brains; qwen only routes, Claude is the one brain","Evals on Claude's answers and real texts","Phone tests and mycelium set up by text"]},
-  {n:7, title:"Trading (trade-jev)", status:"planned",
-   items:["trade-jev as an extension: positions, P&L and fills as read tools, events, kill switch","Automatic trading inside trade-jev with its own risk limits; orders never go through the loop or gate","Critical jobs (own LaunchAgent + job-guard) and HTTP emit, built for it"]},
-  {n:8, title:"Slack coworker", status:"planned",
-   items:["Two-way Slack, like iMessage: requests, approvals, threads","Acts as a teammate in channels"]},
+   items:["One conversation for both brains; qwen only routes, Claude is the one brain","Evals on Claude's answers and real texts","Phone tests and an extension set up by text"]},
+  {n:"ch", tag:"CHANNELS", title:"Channels", status:"partial",
+   items:["iMessage and two-way Slack (threads, approval buttons, rooms, channel watchers)","Schedules and registered jobs; webhooks and more channels next"]},
+  {n:"ext", tag:"EXTENSIONS", title:"Extensions", status:"built",
+   items:["Product-specific tools, jobs and panels in their own repos","MCP servers (stdio and HTTP) as gated tools; critical jobs and HTTP emit when an extension needs them"]},
+  {n:"inst", tag:"INSTANCES", title:"Multiple instances", status:"built",
+   items:["Several daemons on one Mac, e.g. a personal assistant and a team coworker","Each with its own channels, principals, extensions, workers and relay identity"]},
   {n:9, title:"Browser + computer use", status:"planned",
    items:["Scoped browser and computer use, pause before any commit action","Last on the list; no email"]},
   {n:"later", tag:"PARKED", title:"On-call", status:"planned",
@@ -1204,7 +1205,7 @@ function drawRoadmap(){
         <span class="num">${esc(p.tag || "PHASE " + p.n)}</span>${badge(p.status === "partial" ? "partial" : p.status)}
       </div>
       <h4 style="margin-top:6px">${esc(p.title)}</h4>
-      ${p.total ? `<div class="progress"><i style="width:${pct}%"></i></div><div class="k">${p.done} of ${p.total} PRs</div>` : `<div class="k">ticketed with /linear-surf after the previous phase ships</div>`}
+      ${p.total ? `<div class="progress"><i style="width:${pct}%"></i></div><div class="k">${p.done} of ${p.total} PRs</div>` : (p.status === "planned" ? `<div class="k">ticketed with /linear-surf after the previous phase ships</div>` : "")}
       <ul>${p.items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>
     </div>`;
   }).join("");
@@ -1244,7 +1245,7 @@ function drawTrust(){
 
   zone(300, 16, 330, 348, "Identity & policy (core)", "where permissions come from");
   box(316, 62, 298, "channel identity → principal", "imessage:+1… / slack:U…", "var(--built)");
-  box(316, 120, 298, "can(principal, action, ext)", "owner: all · cofounder: dori only", "var(--built)");
+  box(316, 120, 298, "can(principal, action, ext)", "owner: all · cofounder: acme only", "var(--built)");
   box(316, 178, 298, "ToolSpec registration", "effect + level · pay ≡ L1", "var(--built)");
   box(316, 236, 298, "Gate: risk × origin · approvals · kill switch", "approval = authenticated reply", "var(--built)");
   box(316, 294, 298, "Executor (only secrets holder)", "idempotent · audited · Keychain → fd 4 pipe", "var(--built)");
@@ -1257,9 +1258,9 @@ function drawTrust(){
   box(680, 294, 298, "env: its own Claude token only", "no other secret in env or argv", "var(--built)");
 
   zone(1028, 16, 290, 348, "Outside the core path", "");
-  box(1044, 62, 258, "trade-jev order execution", "never via loop or gate");
+  box(1044, 62, 258, "trading-bot order execution", "never via loop or gate");
   box(1044, 120, 258, "daemon-only GitHub tokens", "runner/github_token · public_repo");
-  box(1044, 178, 258, "private repos", "mycelium · trade-jev · dori");
+  box(1044, 178, 258, "private repos", "finances · trading-bot · acme");
   box(1044, 236, 258, "public repo", "core · SDK · first-party · example");
   box(1044, 294, 258, "secrets", "Keychain only · gitleaks in CI");
 
@@ -1271,12 +1272,12 @@ function trustCards(){
   const cards = [
     ["Identity grants permissions","A request is authorized by the authenticated sender (iMessage handle or Slack user ID), never by what the message says. Unknown identities are dropped and audited."],
     ["All content is untrusted","Messages, emails, web pages, tool output, a worker's asks, notes and checks, and extension payloads are data. Toolsets are filtered by principal before the LLM sees them, so injected text can't reach tools outside that principal's scope."],
-    ["Co-founder scoped to DORI","The co-founder can request DORI tasks and approve DORI on-call actions. They have no access to the personal lane, trading, the owner's data, or global settings. admin and global scope are owner-only."],
+    ["Co-founder scoped to one extension","A co-founder granted only the acme extension can request acme tasks and approve acme on-call actions. They have no access to the personal lane, trading, the owner's data, or global settings. admin and global scope are owner-only."],
     ["Approvals are bound","Each approval is tied to an intent hash, expires, is used once, and records who requested and who approved. L1 and pay need yes with the code. A plain yes binds only when exactly one approval is pending and its prompt was sent first. yes always answers only a worker's check. The parser is deterministic; no model reads replies."],
     ["Secrets never reach the model","Only the executor and the job host read the Keychain, delivering a tool's own declared secrets on a pipe (fd 4), never in the process's env or argv. Every encoding of a value is redacted before it is stored, logged or shown. Secrets are entered only in the Mini's terminal. Only *.example configs ship in the public repo, and gitleaks runs in pre-commit and CI."],
     ["Phase 3 extensions: an interim bar","Extensions are first-party, owner-installed code, run as the same macOS user with the daemon's Full Disk Access. The protection is env and secret isolation, not filesystem isolation: an env built from scratch, HOME in its data dir, per-tool secrets and redaction, output caps, an argv0 allowlist, and a pinned read-only copy. Residual: any unsandboxed same-user process, including the owner's own Claude sessions, can read every resonant Keychain item. No third-party sources until the Seatbelt sandbox."],
     ["No public ports","The API binds to loopback only, and config rejects any other address. Remote status goes through the push-only status relay (Supabase and Fly), never by exposing the API. Slack uses Socket Mode, iMessage uses local chat.db, and webhooks need HMAC (their transport is an open follow-up)."],
-    ["trade-jev stays outside","Order execution never goes through the loop or gate. Core sees only trade-jev's jobs, read tools, events, and kill switch. The kill switch sets kv.paused, which job-guard checks."],
+    ["Critical extension actions can stay outside","An extension can keep its own critical actions (say a trading-bot's orders, with its own risk limits) outside the loop and gate. Core then sees only its jobs, read tools, events, and kill switch. The kill switch sets kv.paused, which job-guard checks."],
     ["The thin guard is the hard floor","Every Claude worker and its children run under an allow-default Seatbelt profile (EM-1). A worker works like the owner at the keyboard: the whole disk, .env files, Docker, the network and Ollama. It can't write ~/.resonant or the installed daemon, read run secrets, Messages or the Keychain, add auto-start entries, run launchctl or crontab, signal the daemon or reach port 7777. resonant sandbox check probes every deny, and a cached self-check fails closed before each run."],
     ["Standing trust, net-new checks","Above the floor, trust is an honor system, like a coworker. Workers act and report, and run resonant check before anything net new: a new system, a new kind of action, anything irreversible, anything that costs money. That is ok or an owner approval (yes / yes always / no). The owner shapes the rules over chat (\"always ask before merging in trading\"), and merges follow merge_decision."],
     ["Three GitHub credentials, kept apart","The worker gets only a per-run GitHub App installation token: one repo, 1 hour, no Administration, revoked when the session ends. The daemon's runner/github_token never enters a worker; it serves the mirror, merges, repo creation and starter CI. The optional classic public_repo token is daemon-only, for fork mode: the upstream PR is opened only after an external_pr check the owner approved, at the head that was checked."],

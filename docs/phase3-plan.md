@@ -1,9 +1,9 @@
-> **Superseded in part by PER-256** (2026-10-22): the labeler, the intents and their toolsets described here are deleted; the local model only routes and Claude calls the tools. See [`brain-plan.md`](brain-plan.md#per-256-qwen-only-routes-claude-is-the-one-brain-2026-10-22).
-
 # Phase 3 plan (v2): first-party extensions, scheduled jobs, secrets, the daily briefing
 
-Status: **implemented** (P3-1 to P3-16, 2026-10-14). The live checks are [`go-live.md`](go-live.md#12-phase-3-extensions-jobs-and-the-briefing) step 12; what was deferred is in [`followups.md`](followups.md). This is v2 of the plan, after the architecture and security reviews and the owner's decisions. Scope: the extension manager from [`architecture.md`](architecture.md#components), cut down to **first-party, owner-installed** extensions: CLI tools, scheduled jobs and notifications. Also in scope:
-- Keychain secret injection and L3 reports for jobs with no requester ([`followups.md`](followups.md)).
+> Historical design doc: the Phase 3 plan (first-party extensions, jobs, secrets, the briefing); the labeler, intents and per-intent toolsets it describes were deleted by PER-256 ([`brain-plan.md`](brain-plan.md#per-256-qwen-only-routes-claude-is-the-one-brain-2026-10-22)), where the local model only routes and Claude calls the tools; see [`architecture.md`](architecture.md) and [`interfaces.md`](interfaces.md) for the current design.
+
+Status: **implemented** (P3-1 to P3-16, 2026-10-14). The live checks are [`go-live.md`](go-live.md#12-phase-3-extensions-jobs-and-the-briefing) step 12; what was deferred is in §8. This is v2 of the plan, after the architecture and security reviews and the owner's decisions. Scope: the extension manager from [`architecture.md`](architecture.md#components), cut down to **first-party, owner-installed** extensions: CLI tools, scheduled jobs and notifications. Also in scope:
+- Keychain secret injection and L3 reports for jobs with no requester (deferred, §8).
 - A code-built **daily briefing**: the first proactive nudge.
 - The first real extension, `github`.
 
@@ -274,7 +274,7 @@ Each ticket is one PR (~200–600 lines including tests), run through robot-surf
   - `⚠ ext:github degraded` (`health_snapshot`)
   - `github: 3 open PRs, #41 ✗ lint 2d` (the text of today's latest `ext.github.digest` event, sanitized; github schedules `digest` at 07:50)
 - Sent with `dedupe_key=briefing:<local date>`. Skipped while paused. Catch-up: 3h.
-- This is the seed for [proactive nudges](https://linear.app/doriapp/issue/PER-265) (an owner design call). Ranking and model use are later.
+- This is the seed for proactive nudges (PER-265) (an owner design call). Ranking and model use are later.
 
 ### D13. Interim trust bar (stated plainly)
 - Phase 3 extensions are **first-party, owner-installed code** from this repo or a local path. They run **as the same macOS user** and **inherit the daemon's Full Disk Access**. They can read `~/.resonant/resonant.db`, chat.db and the Keychain via `security` like any same-user process ([trust model](architecture.md#trust-model)).
@@ -413,7 +413,7 @@ Each ticket is one PR (~200–600 lines including tests), run through robot-surf
   - **Files:** `router/commands.py`, `router/fast_path.py`, `tools/ext.py`, `tools/builtin.py` (one line).
   - **Tests:** E2, E14; typed args; suggestions never execute; a member can't see `job_*` or `/ext`.
 - **P3-16**
-  - E1, E9, E10, E15 (live); `docs/go-live.md` step 12; `scripts/go_live_check.py`; `architecture.md` (components, trust model incl. D13, decisions log) and `.html` roadmap; `extensions.md`; `followups.md` (close Keychain injection and L3 job reports; add the §8 entries).
+  - E1, E9, E10, E15 (live); `docs/go-live.md` step 12; `scripts/go_live_check.py`; `architecture.md` (components, trust model incl. D13, decisions log) and `.html` roadmap; `extensions.md`; the follow-up notes (close Keychain injection and L3 job reports; add the §8 entries).
 
 ---
 
@@ -493,7 +493,7 @@ As built (P3-16), the rows are `extensions dir`, `extension <name> pin` (advisor
 
 ## 8. Out of scope and deferred
 
-**Deferred to `followups.md`** (P3-16 adds each entry with its design):
+**Deferred to follow-ups** (P3-16 adds each entry with its design):
 - **MCP stdio client.** No Phase 3 extension uses it. Future design:
   - Only manifest-listed tools, with manifest descriptions; schema descriptions stripped; annotations ignored.
   - Per-tool `sha256(name, description, input_schema, output_schema, annotations)` pins, checked at start and on `list_changed`; a change disables the tool and alerts.
@@ -501,7 +501,7 @@ As built (P3-16), the rows are `extensions dir`, `extension <name> pin` (advisor
   - `npx`/`uvx`-style unpinned fetch-runners are refused.
   - The server env is the union of its tools' secrets.
   - The group is killed on stop.
-- **Critical-job LaunchAgents and a `job-guard` rewrite.** Their only consumer, trade-jev, is deferred. Carried notes:
+- **Critical-job LaunchAgents and a `job-guard` rewrite.** Their only consumer, trading-bot, is deferred. Carried notes:
   - Critical jobs must be Allow-only (L0, or L3 with a report).
   - `job-guard` stays the **parent** (no exec) so it can pipe output through redaction.
   - It checks `autonomy` and `paused`, the extension row, the job and the pin.
@@ -522,12 +522,12 @@ As built (P3-16), the rows are `extensions dir`, `extension <name> pin` (advisor
   - Tests: a copied `security` binary, ctypes `SecItemCopyMatching`, a read of `~/Library/Mail`.
 - **iMessage `/ext add|update|remove`.** Terminal confirmation is enough for first-party code, and it keeps remote installs out of the threat model.
 - **Git and network sources, Python deps with per-extension venvs.** They need the sandbox, clone hardening and `uv sync --locked` review first.
-- **HTTP `emit()` for long-running extension processes** (trade-jev); per-extension network allowlists (an `srt`-style proxy); a separate macOS user for extensions; CPU and memory limits; task, audit and event retention.
+- **HTTP `emit()` for long-running extension processes** (trading-bot); per-extension network allowlists (an `srt`-style proxy); a separate macOS user for extensions; CPU and memory limits; task, audit and event retention.
 - **Model-ranked proactive nudges** beyond the code-built briefing: quiet hours, "not useful" feedback.
 
 **Later phases:**
 - Phase 4: dashboard tiles for extensions, jobs and the briefing.
-- Phase 5: Slack notify and approvers (DORI co-founder), the Claude runner.
+- Phase 5: Slack notify and approvers (an Acme co-founder), the Claude runner.
 - Phase 6: on-call.
 - Phase 7: life-lane extensions.
 

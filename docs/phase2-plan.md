@@ -1,6 +1,6 @@
-> **Superseded in part by PER-256** (2026-10-22): the labeler, the intents and their toolsets described here are deleted; the local model only routes and Claude calls the tools. See [`brain-plan.md`](brain-plan.md#per-256-qwen-only-routes-claude-is-the-one-brain-2026-10-22).
-
 # Phase 2 plan (v3): risk × who chose it, approvals, and real tools
+
+> Historical design doc: the Phase 2 plan (the gate, approvals, the first real tools); the labeler, intents and per-intent toolsets it describes were deleted by PER-256 ([`brain-plan.md`](brain-plan.md#per-256-qwen-only-routes-claude-is-the-one-brain-2026-10-22)), where the local model only routes and Claude calls the tools; see [`architecture.md`](architecture.md) and [`interfaces.md`](interfaces.md) for the current design.
 
 Status: **implemented** (P2-1 to P2-17, PRs #17 onward; go-live per [`go-live.md`](go-live.md) step 11). v3, after the owner's feedback. Scope: the real gate, text-reply approvals and the kill switch from [`architecture.md`](architecture.md#components), plus the first real tools: notes, reminders, Mini ops, projects and command discovery. Veto windows and Keychain injection move to Phase 3 ([§7](#7-deferred-and-out-of-scope)). Deviations from the frozen [`interfaces.md`](interfaces.md) are listed under [Contract changes](#contract-changes-flagged).
 
@@ -430,7 +430,7 @@ Tool tickets touch `tools/builtin.py` only to add their module to `BUILTIN_MODUL
 
 ## 7. Deferred and out of scope
 
-**Deferred to follow-ups** (the coordinator adds `followups.md` entries):
+**Deferred to follow-ups** (the coordinator adds follow-up entries):
 - **Veto windows (L2 "unless you stop")** → Phase 3, for unattended jobs. `Veto` stays an unused type. The v2 lateness and watermark design is carried into that entry.
 - **Keychain `SecretStore` and executor env injection** → Phase 3, with the first tool that needs a secret (`security` CLI, `RESONANT_SECRET_<NAME>`, exact-value redaction, as in v2).
 - **Approval classifier** and `resonant eval approvals`. Parser-only for now.

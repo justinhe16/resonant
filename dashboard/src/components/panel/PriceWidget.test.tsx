@@ -160,7 +160,7 @@ describe("price widget", () => {
     expect(tip).toHaveTextContent(/[A-Z][a-z]{2} \d{1,2}, \d\d:10 → [A-Z][a-z]{2} \d{1,2}, \d\d:25/);
     expect(tip).toHaveTextContent(/Long [\d,.]+ → [\d,.]+/);
     expect(tip).toHaveTextContent("+7.25 pts · +$145.00");
-    expect(tip).toHaveTextContent("target · jev");
+    expect(tip).toHaveTextContent("target · orb");
     fireEvent.pointerLeave(first, { pointerType: "mouse" });
     expect(screen.queryByTestId("price-tooltip")).toBeNull();
     await u.click(second);
@@ -189,9 +189,9 @@ describe("price widget", () => {
     expect(details).toHaveAttribute("open");
     const rows = within(details).getAllByRole("row");
     expect(rows).toHaveLength(4);
-    expect(rows[1]).toHaveTextContent(/long · jev.*\+7\.25\$145\.00target/);
-    expect(rows[2]).toHaveTextContent(/short · jev.*-3\.5-\$70\.00stop/);
-    expect(rows[3]).toHaveTextContent(/long · jev.*open/);
+    expect(rows[1]).toHaveTextContent(/long · orb.*\+7\.25\$145\.00target/);
+    expect(rows[2]).toHaveTextContent(/short · orb.*-3\.5-\$70\.00stop/);
+    expect(rows[3]).toHaveTextContent(/long · orb.*open/);
   });
 
   it("says when candles were combined", () => {

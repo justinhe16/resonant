@@ -91,7 +91,7 @@ SYMBOLS = frozenset(
     "\U0001f440\U0001f534\U0001f7e2\U0001f7e1\u23f0\u270b"  # eyes, red/green/yellow, alarm, hand
 )
 # Minus signs and hyphens NFKC leaves non-ASCII: they become ASCII ``-``, not a space, so
-# ``Jev \u2212$575`` keeps its sign. An en/em dash (or horizontal bar) read as a minus where it
+# ``Orb \u2212$575`` keeps its sign. An en/em dash (or horizontal bar) read as a minus where it
 # starts a number (``P&L \u2013$575``, ``(\u20145.2%)``); between digits (``10\u201320``) it stays
 # a dash.
 _MINUS = str.maketrans(dict.fromkeys("\u2212\u2010\u2012\u2796\u02d7", "-"))
