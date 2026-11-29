@@ -107,6 +107,7 @@ def test_allowed_token_is_skipped_and_the_rest_of_the_line_still_checked(tmp_pat
             "README.md": f"git clone {url} && cd tool\nsee <{url}>.\n",
             "a.md": f"{url} by Zorblax\n",  # allowed URL, but the name after it is not
             "b.md": "https://example.com/zorblax/other\n",  # a different token: denied
+            "c.md": f"{url} and {url}-fork\n",  # contains the allowed token, but isn't it
         },
         ["zorblax"],
         allow=[url],
@@ -116,6 +117,7 @@ def test_allowed_token_is_skipped_and_the_rest_of_the_line_still_checked(tmp_pat
     assert [ln for ln in r.stdout.splitlines() if "denied" in ln] == [
         "a.md:1: denied name z******",
         "b.md:1: denied name z******",
+        "c.md:1: denied name z******",
     ]
 
 

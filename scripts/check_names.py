@@ -11,8 +11,8 @@ it that way without publishing the names it guards against:
   determined reader could still try a dictionary of first names against the hashes.
 - Its ``allow`` list holds the same kind of hash for a few exact (case-insensitive)
   whitespace-separated tokens that may contain a denied name (the README's clone URL).
-  Surrounding brackets, quotes and punctuation are stripped before hashing; an allowed token
-  is removed from the line before it is checked, so the rest of the line still is.
+  Surrounding brackets, quotes and punctuation are stripped before hashing; a word whose token is
+  allowed is dropped from the line before it is checked, so the rest of the line still is.
 - ``NAME_DENYLIST`` (env, e.g. a GitHub secret): optional extra names, comma- or
   whitespace-separated, checked in plain text and never printed.
 
@@ -73,11 +73,9 @@ class Denylist:
         """The line without its allowed tokens (exact, after stripping punctuation)."""
         if not self.allow:
             return line
-        for word in line.split():
-            core = word.strip(_STRIP)
-            if core and digest(self.salt, core) in self.allow:
-                line = line.replace(core, " ")
-        return line
+        words = line.split()
+        kept = [w for w in words if digest(self.salt, w.strip(_STRIP)) not in self.allow]
+        return line if len(kept) == len(words) else " ".join(kept)
 
     def denied(self, token: str) -> bool:
         low = token.lower()
