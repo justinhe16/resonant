@@ -131,6 +131,7 @@ from resonant.monitor import HealthMonitor, MonitoredChannel
 from resonant.notify_owner import OwnerBridge
 from resonant.ops import SubprocessRunner, back_up
 from resonant.ops.siblings import kill_switch_fan_out
+from resonant.persona import persona_of
 from resonant.principals import Principals
 from resonant.registered_jobs import JobRunner as RegisteredJobRunner
 from resonant.router import Router
@@ -644,6 +645,7 @@ def build_stack(
         claude_config_dir=settings.runner.claude_config_dir,
         instructions_file=settings.brain.instructions_file,
         principals=components.principals,  # PER-294: a turn's header names who wrote
+        persona=persona_of(settings, components.principals),  # PER-359
     )
     components.runners[asks.name] = asks
     loop.runners[asks.name] = asks
