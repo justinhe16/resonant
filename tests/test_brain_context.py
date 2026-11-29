@@ -57,7 +57,7 @@ CORE = [s for s in BUILTIN_SPECS if s.name in ("list_runs", "remember", "system_
 # The stable prefix with CORE and no facts. Changing BRAIN_SYSTEM or the prefix layout changes
 # this on purpose: update it in the same change.
 PINNED_PREFIX_HASH = (
-    "a0d3e2464b6d0344"  # PER-358: neutral example names in the core tool descriptions
+    "cf0c3d3a4bb428c1"  # PER-359: BRAIN_SYSTEM's extension example made generic (one noun)
 )
 
 
