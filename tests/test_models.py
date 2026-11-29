@@ -802,13 +802,13 @@ async def test_chat_tools_sends_tool_turns_in_the_wire_format(api: Api) -> None:
 
 TEXT_CALLS: list[tuple[str, list[tuple[str, object]]]] = [
         # the leak the baseline showed: the replay format imitated as text
-        ('{"tool_call":{"args":{"path":"~/code/dori/README.md"},"name":"read_file"}}',
-         [("read_file", {"path": "~/code/dori/README.md"})]),
+        ('{"tool_call":{"args":{"path":"~/code/acme/README.md"},"name":"read_file"}}',
+         [("read_file", {"path": "~/code/acme/README.md"})]),
         # after prose, and malformed with the name outside
         ('No pending reminders.  {"tool_call":{"args":{},"name":"list_repos"}}',
          [("list_repos", {})]),
-        ('{"tool_call":{"args":{"path":"~/code/dori"}},"name":"list_dir"}',
-         [("list_dir", {"path": "~/code/dori"})]),
+        ('{"tool_call":{"args":{"path":"~/code/acme"}},"name":"list_dir"}',
+         [("list_dir", {"path": "~/code/acme"})]),
         # the template's own format, unparsed
         ('<tool_call>\n{"name": "prs", "arguments": {}}\n</tool_call>', [("prs", {})]),
         ('{"name": "pr", "arguments": {"number": 41}}', [("pr", {"number": 41})]),

@@ -57,7 +57,7 @@ def _instance_keys(inst: str) -> tuple[Key, Key]:
 
 def display_name(instance: str) -> str:
     """The label in alerts: the daemon's default `instance.display_name` (the name,
-    capitalized), so `resonant` keeps today's "Resonant" and `cori` reads "Cori"."""
+    capitalized), so `resonant` keeps today's "Resonant" and `team` reads "Team"."""
     return instance.capitalize()
 
 

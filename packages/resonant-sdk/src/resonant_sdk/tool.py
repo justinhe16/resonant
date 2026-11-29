@@ -18,7 +18,7 @@ Invariants, enforced here at registration:
   it as ``inferred``. Only builtin writes below L1 can carry it; never an extension's.
 - ``approval_summary`` (PER-268) is a short phrase an approval prompt reads instead of the
   arg list, filled from the call's args: ``merge PR #{number} in {repo}`` makes ``OK to merge
-  PR #121 in justinhe16/resonant? [P3] yes / no``. ``{name}`` is an arg's value (cleaned and
+  PR #121 in alice/resonant? [P3] yes / no``. ``{name}`` is an arg's value (cleaned and
   clipped by the gate); ``[...]`` is a part shown only when every arg in it is set (a boolean
   arg prints nothing: it is only the condition), e.g. ``[{merge} (merges if clean)]``;
   ``{~arg}`` names an arg left out on purpose (a guard such as ``head_sha``). Any other arg

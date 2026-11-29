@@ -151,7 +151,7 @@ class Harness:
         assert task is not None
         return task
 
-    async def ask(self, question: str = "where is mycelium?", **kw: Any) -> tuple[Any, str]:
+    async def ask(self, question: str = "where is finances?", **kw: Any) -> tuple[Any, str]:
         queued = self.runner.enqueue(question, principal=kw.pop("principal", "alice"), **kw)
         assert isinstance(queued, Queued), queued
         out = await self.runner.step(self.task(queued.task_id), [], Ctx())
@@ -501,18 +501,18 @@ def test_copy_rechecks_the_opened_file(tmp_path: Path) -> None:
 
 
 async def test_answered(db: sqlite3.Connection, tmp_path: Path) -> None:
-    h = make(db, tmp_path, extra=("--answer", "Mycelium: ~/code/mycelium.\nProposed: none"))
-    out, task_id = await h.ask("where is mycelium?")
+    h = make(db, tmp_path, extra=("--answer", "Finances: ~/code/finances.\nProposed: none"))
+    out, task_id = await h.ask("where is finances?")
     assert isinstance(out, Done)
     assert out.result["status"] == "answered" and out.result["untrusted"] is True
     assert out.result["proposed"] is True
-    assert h.channel.sent == [("alice", "Mycelium: ~/code/mycelium.\nProposed: none",
+    assert h.channel.sent == [("alice", "Finances: ~/code/finances.\nProposed: none",
                                f"ask:{task_id}")]  # fmt: skip
     seen = h.argv_notes()
     assert seen["creds"] == ["CLAUDE_CODE_OAUTH_TOKEN"]
     assert seen["marker"] == f"ask-{task_id}"
     assert seen["home"] == str(tmp_path / "home")
-    assert "Question: where is mycelium?" in seen["prompt"]
+    assert "Question: where is finances?" in seen["prompt"]
     assert real(seen["cwd"]) == real(h.work / task_id)
     assert seen["files"] == []
     argv: list[str] = seen["argv"]
@@ -525,7 +525,7 @@ async def test_answered(db: sqlite3.Connection, tmp_path: Path) -> None:
     assert not (h.work / task_id).exists()  # the cwd is removed
     row = db.execute("SELECT detail FROM audit_log WHERE action = 'ask.done'").fetchone()
     assert json.loads(row["detail"])["status"] == "answered"
-    assert "mycelium" not in row["detail"]  # never the text
+    assert "finances" not in row["detail"]  # never the text
 
 
 async def test_attachments_are_copied_in(db: sqlite3.Connection, tmp_path: Path) -> None:
@@ -917,7 +917,7 @@ def test_usage_of_keeps_token_counts_and_duration() -> None:
 async def test_an_instances_config_dir_reaches_every_ask_and_skips_the_owners_login(
     db: sqlite3.Connection, tmp_path: Path
 ) -> None:
-    config_dir = tmp_path / "cori-claude"
+    config_dir = tmp_path / "team-claude"
     h = make(db, tmp_path)
     h.runner.claude_config_dir = config_dir
     out, _ = await h.ask()
@@ -953,12 +953,12 @@ async def test_brain_rules_follow_the_ask_prompt_and_a_bad_file_warns_once(
     db: sqlite3.Connection, tmp_path: Path
 ) -> None:
     rules = tmp_path / "brain-rules.md"
-    rules.write_text("You answer the DORI team in Slack.\n")
+    rules.write_text("You answer the ACME team in Slack.\n")
     h = make(db, tmp_path)
     h.runner.instructions_file = rules
     await h.ask()
     system = h.argv_notes()["argv"][h.argv_notes()["argv"].index("--append-system-prompt") + 1]
-    assert system.endswith("\n\nYou answer the DORI team in Slack.")
+    assert system.endswith("\n\nYou answer the ACME team in Slack.")
     # too big: the ask still runs, without it, and the owner hears it once
     rules.write_text("x" * (8 * 1024 + 1))
     for _ in range(2):
@@ -1023,7 +1023,7 @@ def test_no_ack_when_the_turn_asked_for_an_approval() -> None:
 
 
 def test_a_run_started_counts_as_a_change_for_the_guard() -> None:
-    # Cori 2026-11-25: "Started R10, R11 and R12 …" was swapped for the guard's fallback when
+    # Team 2026-11-25: "Started R10, R11 and R12 …" was swapped for the guard's fallback when
     # the runs had no report line. PER-352: a started run is a report line (one runs line).
     from types import SimpleNamespace
 

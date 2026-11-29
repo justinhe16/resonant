@@ -165,7 +165,7 @@ def test_every_state_is_labeled() -> None:
             item("cancelled"),
             item("waiting", reason="approval", title="chat: ops"),
             item("failed"),
-            item("running", kind="run_project", title="dori deploy"),
+            item("running", kind="run_project", title="acme deploy"),
             item("waiting", reason="human_reply"),
         ],
         "count": 7,
@@ -174,7 +174,7 @@ def test_every_state_is_labeled() -> None:
     }
     assert render_projects(data) == (
         "Projects (4 open, 3 recent):\n"
-        "- running · run_project · dori deploy · 2m\n"
+        "- running · run_project · acme deploy · 2m\n"
         "- waiting(approval) · chat · chat: ops · 2m\n"
         "- waiting(human_reply) · chat · 2m\n"
         "- queued · reminder · ⏰ call mom · 2m\n"

@@ -33,7 +33,7 @@ export const EXPLAINERS = {
   slack:
     "The Slack adapter: one Socket Mode connection out to Slack, so nothing connects in. Connected means the socket is up; the time is the last event it received. Resonant answers where it is mentioned and keeps following a thread it answered in until the thread goes quiet (followed threads). Words from the workspace's members are marked outside.",
   instances:
-    "Each instance is its own Resonant daemon on the Mini with its own home, Keychain items and store: Resonant is the personal one, over iMessage; Cori is the team's, in Slack. The switcher picks whose dashboard you see; the choice lasts for this browser session. On the Mini's own page the other instance's data comes through this daemon over loopback (its Remote Control links and approval codes are left out); on the remote page each instance pushes its own snapshot.",
+    "Each instance is its own Resonant daemon on the Mini with its own home, Keychain items and store: Resonant is the personal one, over iMessage; Team is a team's, in Slack. The switcher picks whose dashboard you see; the choice lasts for this browser session. On the Mini's own page the other instance's data comes through this daemon over loopback (its Remote Control links and approval codes are left out); on the remote page each instance pushes its own snapshot.",
   rules:
     "Trust rules are your standing answers for workers: before anything net new a worker checks, and gets ok or a question for you. Teach them in chat or with /rules. Repos is the list of repos workers work in.",
 } as const;

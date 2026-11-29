@@ -171,10 +171,10 @@ def test_remote_control_url_is_local_only(db: sqlite3.Connection) -> None:
     while it runs); the remote tier and the relay never carry it."""
     now = utcnow()
     url = f"https://claude.ai/code/session_{SECRET}"
-    live = runs.create(db, repo="dori", ask="fix", principal="alice", session_id="s1",
+    live = runs.create(db, repo="acme", ask="fix", principal="alice", session_id="s1",
                        max_seconds=60)  # fmt: skip
     runs.update(db, live.code, status="running", remote_url=url)
-    gone = runs.create(db, repo="dori", ask="fix", principal="alice", session_id="s2",
+    gone = runs.create(db, repo="acme", ask="fix", principal="alice", session_id="s2",
                        max_seconds=60)  # fmt: skip
     runs.update(db, gone.code, status="ready", remote_url=url)
     s = build_snapshot(db, load_settings(), started_at=now, last_tick=now, slots=SlotPool(3, 1),
@@ -447,7 +447,7 @@ def _busy(db: sqlite3.Connection, now: datetime) -> None:
     task_store.set_status(db, task_id, "waiting", wait_reason="approval", wake_at=now)
 
     r1 = runs.create(
-        db, repo="dori", ask=f"build {SECRET}", principal="alice", session_id="s1", max_seconds=60
+        db, repo="acme", ask=f"build {SECRET}", principal="alice", session_id="s1", max_seconds=60
     )
     runs.update(
         db,
@@ -481,7 +481,7 @@ def _busy(db: sqlite3.Connection, now: datetime) -> None:
         ),
         now,
     )
-    pulse.upsert(db, "github", "ci/dori", f"CI red {SECRET}", "urgent", None, False, 3600, now)
+    pulse.upsert(db, "github", "ci/acme", f"CI red {SECRET}", "urgent", None, False, 3600, now)
     ext_store.save_extension(
         db,
         ext_store.ExtensionRecord(
@@ -504,8 +504,8 @@ def _busy(db: sqlite3.Connection, now: datetime) -> None:
     ext_store.record_run(db, "github", "ci-watch", at=now, outcome="failed", ok=False)
     notify.mute(db, "github", now + timedelta(hours=1), by="alice")
     ext_store.record_run(db, "github", "morning", at=now, outcome=f"weird {SECRET}", ok=True)
-    trust.add_rule(db, scope="dori", action="merge", effect="ask", created_from="chat", now=now)
-    repos.add(db, "justinhe16/dori", base="main", source="test", name="dori", ci=True)
+    trust.add_rule(db, scope="acme", action="merge", effect="ask", created_from="chat", now=now)
+    repos.add(db, "alice/acme", base="main", source="test", name="acme", ci=True)
 
 
 def test_busy_db(db: sqlite3.Connection) -> None:
@@ -539,7 +539,7 @@ def test_busy_db(db: sqlite3.Connection) -> None:
     assert by_code["R1"]["ask"] == f"build {SECRET}"
     assert by_code["R1"]["waiting_reason"] == "question"
     assert by_code["R1"]["last_note"] == f"note {SECRET}"
-    assert by_code["R1"]["github_repo"] == "justinhe16/dori"
+    assert by_code["R1"]["github_repo"] == "alice/acme"
     assert by_code["R2"]["github_repo"] is None
     assert by_code["R2"]["repo"] == "" and by_code["R2"]["pr_number"] == 7
     assert by_code["R2"]["pr_url"] is None  # not a github.com pull request link
@@ -569,7 +569,7 @@ def test_busy_db(db: sqlite3.Connection) -> None:
     [item] = d["pulse"]["items"]
     assert (item["source"], item["key"], item["urgency"], item["state"]) == (
         "github",
-        "ci/dori",
+        "ci/acme",
         "urgent",
         "new",
     )
@@ -588,9 +588,9 @@ def test_busy_db(db: sqlite3.Connection) -> None:
     assert (morning_due.hour, morning_due.minute) == (8, 0)
 
     assert d["runner"] == {"set_up": True, "missing": [], "gaps": 0}
-    assert d["trust_rules"] == [{"n": 1, "text": "ask before merge in dori"}]
+    assert d["trust_rules"] == [{"n": 1, "text": "ask before merge in acme"}]
     assert d["repos"] == [
-        {"name": "dori", "mode": "push", "base": "main", "ci": True, "slug": "justinhe16/dori"}
+        {"name": "acme", "mode": "push", "base": "main", "ci": True, "slug": "alice/acme"}
     ]
 
     remote = to_remote(s)
@@ -635,8 +635,8 @@ def test_rows_with_bad_identifiers_are_left_out(db: sqlite3.Connection) -> None:
 def test_runs_carry_their_detail_and_history(db: sqlite3.Connection) -> None:
     now = utcnow().replace(microsecond=0)
     task_id = task_store.insert_task(db, NewTask(kind="run", runner="claude", priority=1))
-    repos.add(db, "me/dori", base="main", source="test", name="dori", ci=True)
-    run = runs.create(db, repo="dori", ask="PER-12: fix it, see PER-13 and PER-12", principal="j",
+    repos.add(db, "me/acme", base="main", source="test", name="acme", ci=True)
+    run = runs.create(db, repo="acme", ask="PER-12: fix it, see PER-13 and PER-12", principal="j",
                       session_id="s", max_seconds=60)  # fmt: skip
     runs.update(
         db, run.code, task_id=task_id, status="ready", branch="resonant/r1-per-14-fix",
@@ -644,7 +644,7 @@ def test_runs_carry_their_detail_and_history(db: sqlite3.Connection) -> None:
         exit_code=0, cost_usd=1.25, tokens_in=1000, tokens_out=200, session_seconds=61.5,
         wait_seconds=3.0, files_changed=4, flagged_paths=["Makefile", "package.json"],
         summary="did the thing", failure=None, pr_number=9,
-        pr_url="https://github.com/me/dori/pull/9",
+        pr_url="https://github.com/me/acme/pull/9",
     )  # fmt: skip
     record_did(db, run.code, "merged PR #9 with gh")
     set_merged(db, run.code, ["PR #9"])
@@ -669,8 +669,8 @@ def test_runs_carry_their_detail_and_history(db: sqlite3.Connection) -> None:
     assert r["did"] == ["merged PR #9 with gh"] and r["merged"] == ["PR #9"]
     assert r["merged_by"] == "resonant"
     assert r["effects"] == [{"kind": "merge", "what": "merged PR #9", "high": True}]
-    assert r["pr_url"] == "https://github.com/me/dori/pull/9"
-    assert r["github_repo"] == "me/dori" and r["task_id"] == task_id
+    assert r["pr_url"] == "https://github.com/me/acme/pull/9"
+    assert r["github_repo"] == "me/acme" and r["task_id"] == task_id
     assert r["linear_ids"] == ["PER-12", "PER-13", "PER-14"]  # ask then branch, once each
     assert r["created_at"] is not None and r["detail"] is True
     assert {"summary", "did", "effects", "flagged_paths"} <= set(r["outside"])
@@ -710,14 +710,14 @@ def test_linear_ids() -> None:
 @pytest.mark.parametrize(
     ("url", "kept"),
     [
-        ("https://github.com/me/dori/pull/9", True),
+        ("https://github.com/me/acme/pull/9", True),
         ("https://github.com/me.x/do-ri_1/pull/12345", True),
-        ("http://github.com/me/dori/pull/9", False),
-        ("https://github.com/me/dori/issues/9", False),
-        ("https://github.com/me/dori/pull/9?x=1", False),
-        ("https://github.com.evil.example/me/dori/pull/9", False),
-        ("https://evil.example/https://github.com/me/dori/pull/9", False),
-        ("https://github.com/me/dori/pull/9/files", False),
+        ("http://github.com/me/acme/pull/9", False),
+        ("https://github.com/me/acme/issues/9", False),
+        ("https://github.com/me/acme/pull/9?x=1", False),
+        ("https://github.com.evil.example/me/acme/pull/9", False),
+        ("https://evil.example/https://github.com/me/acme/pull/9", False),
+        ("https://github.com/me/acme/pull/9/files", False),
         ("javascript:alert(1)", False),
     ],
 )
@@ -800,7 +800,7 @@ def _member_tasks(db: sqlite3.Connection, now: datetime) -> dict[str, tuple[str,
 
 
 def test_a_members_words_are_marked_outside(db: sqlite3.Connection) -> None:
-    """PER-304: on Cori every Slack member's message is someone else's words. A task whose
+    """PER-304: on Team every Slack member's message is someone else's words. A task whose
     principal isn't the owner has its title and label, its run's ask and its approvals'
     summary marked outside; the owner's and a principal-less task's are not."""
     now = utcnow().replace(microsecond=0)
@@ -913,7 +913,7 @@ def test_extension_detail_never_ships_commands_pins_or_paths(db: sqlite3.Connect
         "name": "tools",
         "description": "Useful tools",
         "secrets": ["api_token", "other"],
-        "repos": ["me/dori"],
+        "repos": ["me/acme"],
         "report": {"max_urgency": "normal"},
         "jobs": [{"id": "daily", "schedule": "0 8 * * *", "run": "PRIVATE-JOB-CMD --x",
                   "effect": "write", "level": "L1"}],
@@ -945,7 +945,7 @@ def test_extension_detail_never_ships_commands_pins_or_paths(db: sqlite3.Connect
     [e] = s.extensions
     assert (e.description, e.source_kind, e.commit) == ("Useful tools", "path", "0123456789ab")
     assert e.installed_at == now and e.secrets == ["api_token", "other"]
-    assert e.repos == ["me/dori"] and e.report_max == "normal"
+    assert e.repos == ["me/acme"] and e.report_max == "normal"
     tools = {t.name: t for t in e.tools}
     assert [(t.via, t.server, t.effect, t.level) for t in tools.values()] == [
         ("cli", None, "read", "L0"), ("cli", None, "pay", "L1"),
@@ -1017,7 +1017,7 @@ def _seed_texts(db: sqlite3.Connection, now: datetime, text: Any) -> None:
         db, NewTask(kind="run", runner="claude", priority=1, checkpoint={"title": text()})
     )
     db.execute("UPDATE tasks SET error = ?, status = 'failed' WHERE id = ?", (text(), task_id))
-    run = runs.create(db, repo="dori", ask=text(), principal="j", session_id="s", max_seconds=60)
+    run = runs.create(db, repo="acme", ask=text(), principal="j", session_id="s", max_seconds=60)
     runs.update(
         db, run.code, task_id=task_id, branch=text(), last_note=text(), summary=text(),
         failure=text(), flagged_paths=[text() for _ in range(8)], status="running",
@@ -1047,9 +1047,9 @@ def _seed_texts(db: sqlite3.Connection, now: datetime, text: Any) -> None:
         " expires_at) VALUES (?, ?, 't', 'low', 'f', 0, ?, ?)",
         (text(), text() or "k", iso(now), iso(now + timedelta(hours=1))),
     )
-    repos.add(db, "me/dori", base="main", source="test", name="dori")
+    repos.add(db, "me/acme", base="main", source="test", name="acme")
     db.execute(
-        "UPDATE repos SET name = ?, base = ?, slug = ? WHERE name = 'dori'",
+        "UPDATE repos SET name = ?, base = ?, slug = ? WHERE name = 'acme'",
         (text() or "n", text(), text() or "s"),
     )
     ext_store.save_extension(
@@ -1224,7 +1224,7 @@ def test_remote_dumps_have_no_link_key_and_no_approval_code(db: sqlite3.Connecti
 def seed_typical(db: sqlite3.Connection, now: datetime) -> None:
     """A realistic store: ~40 runs and ~30 tasks with history, 5 extensions, a few approvals,
     questions and pulse items."""
-    ask = "Please look into why the nightly build is failing on the dori repo and fix it"
+    ask = "Please look into why the nightly build is failing on the acme repo and fix it"
     summary = "Fixed the flaky test by pinning the clock; added a regression test. " * 5
     tasks: list[str] = []
     for i in range(30):
@@ -1240,7 +1240,7 @@ def seed_typical(db: sqlite3.Connection, now: datetime) -> None:
         tasks.append(tid)
     for i in range(40):
         run = runs.create(
-            db, repo="dori", ask=ask, principal="j", session_id=f"s{i}", max_seconds=60
+            db, repo="acme", ask=ask, principal="j", session_id=f"s{i}", max_seconds=60
         )
         branch = f"resonant/r{i}-fix-the-nightly-build"
         waiting = i < 3
@@ -1251,7 +1251,7 @@ def seed_typical(db: sqlite3.Connection, now: datetime) -> None:
             head_sha="a" * 40, sessions=1, attempts=1, cost_usd=1.5, tokens_in=90000,
             tokens_out=4000, session_seconds=300.0, files_changed=3, summary=summary,
             flagged_paths=["Makefile"], pr_number=i + 1, step="reply",
-            pr_url=f"https://github.com/justinhe16/dori/pull/{i + 1}",
+            pr_url=f"https://github.com/alice/acme/pull/{i + 1}",
             failure="CI failed on the lint job after the second attempt" if i % 5 == 0 else None,
         )  # fmt: skip
         for what in ("merged PR with gh", "pushed to a branch", "ran gh api"):
@@ -1259,7 +1259,7 @@ def seed_typical(db: sqlite3.Connection, now: datetime) -> None:
         record_detected(db, run.code, SideEffect("push", f"git push origin {branch}"))
         for ev in ("start", "side_effect", "ready", "done"):
             audit(db, f"run.{ev}", run=run.code, task_id=tasks[i % 30] if ev == "start" else None)
-    repos.add(db, "justinhe16/dori", base="main", source="test", name="dori", ci=True)
+    repos.add(db, "alice/acme", base="main", source="test", name="acme", ci=True)
     for i in range(5):
         ext_store.save_extension(
             db,
@@ -1279,14 +1279,14 @@ def seed_typical(db: sqlite3.Connection, now: datetime) -> None:
         )  # fmt: skip
     for i in range(3):
         tid = task_store.insert_task(db, NewTask(kind="chat", runner="local", priority=1))
-        _approval(db, tid, 10 + i, Level.L2, now, summary="Merge PR 12 on dori into main")
+        _approval(db, tid, 10 + i, Level.L2, now, summary="Merge PR 12 on acme into main")
         questions.ask(db, f"R{i + 1}", "ask", "Which database should the migration use?",
                       options=["postgres", "sqlite"], at=now)  # fmt: skip
-        pulse.upsert(db, "github", f"pr/{i}", "PR #12 on dori needs review", "normal", None, False,
+        pulse.upsert(db, "github", f"pr/{i}", "PR #12 on acme needs review", "normal", None, False,
                      3600, now)  # fmt: skip
     for _ in range(10):
         audit(db, TOOL_ACTION, tool="Bash", decision="allowed", command="git status --short",
-              cwd="/Users/alice/code/dori", status="ok", write=False)  # fmt: skip
+              cwd="/Users/alice/code/acme", status="ok", write=False)  # fmt: skip
     kv_set(db, SESSION_KV, {"session_id": "s", "turns": 12, "pid": 1})
 
 
@@ -1314,7 +1314,7 @@ def seed_worst(db: sqlite3.Connection, now: datetime) -> None:
             head_sha="a" * 40, summary=x(1200), failure=x(600), last_note=x(300),
             flagged_paths=[x(200)] * 8, pr_number=i, cost_usd=12.34, tokens_in=10**7,
             tokens_out=10**6, session_seconds=1e5, wait_seconds=1e5, files_changed=999,
-            pr_url="https://github.com/justinhe16/dori/pull/99999", step="reply", sessions=9,
+            pr_url="https://github.com/alice/acme/pull/99999", step="reply", sessions=9,
             attempts=9, exit_code=1,
         )  # fmt: skip
         for j in range(14):
@@ -1439,7 +1439,7 @@ def test_the_worst_case_shrinks_to_fit(db: sqlite3.Connection) -> None:
 UI_FIXTURES = Path(__file__).resolve().parents[1] / "dashboard" / "src" / "test" / "fixtures"
 
 
-@pytest.mark.parametrize("name", ["empty", "local", "remote", "cori"])
+@pytest.mark.parametrize("name", ["empty", "local", "remote", "team"])
 def test_the_ui_fixtures_match_the_schema(name: str) -> None:
     """DB-2's fixtures are real snapshots, so the UI is tested on the shape the daemon sends."""
     data = json.loads((UI_FIXTURES / f"{name}.json").read_text())

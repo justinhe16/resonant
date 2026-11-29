@@ -90,7 +90,7 @@ class NewApproval:
     always_action: str | None = None
     phrased: bool = False  # PER-268: the summary is the tool's approval_summary (migration 019)
     # PER-269: the action it asks for (``gate.actions``, migration 022), when one is named:
-    # ``github merge jhe/dori#2`` and its target ``jhe/dori#2``.
+    # ``github merge alice/acme#2`` and its target ``alice/acme#2``.
     action_key: str | None = None
     action_target: str | None = None
 
@@ -282,7 +282,7 @@ SUPERSEDED = "superseded"  # PER-269: its task asked again for the same action w
 
 def obsolete_for_target(conn: sqlite3.Connection, target: str, now: datetime) -> list[str]:
     """PER-269: pending -> expired (reason ``obsolete``, audited) for each approval whose
-    action targets ``target`` (``jhe/dori#2``): that PR was merged or closed, so the ask is
+    action targets ``target`` (``alice/acme#2``): that PR was merged or closed, so the ask is
     moot. Nothing is texted; the reminders and prompts list only pending approvals. An
     approval in an open batch is left alone: the batch is answered as one unit, and one
     member decided on its own would leave the rest unanswerable. Returns the ids expired."""

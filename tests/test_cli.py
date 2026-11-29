@@ -24,10 +24,10 @@ def test_help_lists_the_instance_option() -> None:
 
 
 def test_instance_flag_and_env_must_agree(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("RESONANT_INSTANCE", "cori")
-    result = CliRunner().invoke(app, ["--instance", "dori", "status"])
+    monkeypatch.setenv("RESONANT_INSTANCE", "team")
+    result = CliRunner().invoke(app, ["--instance", "acme", "status"])
     assert result.exit_code == 2
-    assert "disagrees with RESONANT_INSTANCE=cori" in result.output
+    assert "disagrees with RESONANT_INSTANCE=team" in result.output
 
 
 def test_secret_probe_prints_outcomes_never_values(

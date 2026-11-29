@@ -479,7 +479,8 @@ OWN_DATE = MANIFEST.replace(
 )
 async def test_a_tool_that_declares_date_gets_it_as_its_own_arg(tmp_path: Path, day: str) -> None:
     """The tool's ``run`` places its ``date`` and the extension parses it: no ``YYYY-MM-DD``
-    check and no second ``--date``. PER-286 refused every such call (trade_jev_pnl and friends)."""
+    check and no second ``--date``. PER-286 refused every such call (trading_bot_pnl and
+    friends)."""
     from resonant.executor import CallContext
 
     run = Script()

@@ -418,14 +418,14 @@ def install_github(settings: Settings, root: Path) -> Path:
     pr = {
         "number": 40,
         "title": "Router extension intents",
-        "url": "https://github.com/justinhe16/resonant/pull/40",
+        "url": "https://github.com/alice/resonant/pull/40",
         "isDraft": False,
         "createdAt": "2026-10-10T00:00:00Z",
         "updatedAt": "2026-10-13T00:00:00Z",
         "headRefName": "p3-11",
         "headRefOid": "abc123",
         "reviewDecision": "REVIEW_REQUIRED",
-        "repository": {"nameWithOwner": "justinhe16/resonant"},
+        "repository": {"nameWithOwner": "alice/resonant"},
         "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]},
     }
     state.write_text(json.dumps({"token": GH_TOKEN, "mine": [pr], "review": [], "runs": {}}))
@@ -730,7 +730,7 @@ async def test_e13_e14_ext_run_core_briefing_sends_it_now(
 # --- E12: github watch, deterministic, exactly once ----------------------------------------
 
 GITHUB = REPO / "extensions/github"
-RESONANT = "justinhe16/resonant"
+RESONANT = "alice/resonant"
 # A due time of github/watch (*/10), far enough ahead that the real clock never reaches it.
 WATCH_T0 = utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(days=1)
 

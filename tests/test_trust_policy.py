@@ -50,7 +50,7 @@ def test_migration_010(db: sqlite3.Connection) -> None:
 @pytest.mark.parametrize(
     ("raw", "want"),
     [
-        ("Dori-Staging", "dori-staging"),
+        ("Acme-Staging", "acme-staging"),
         ("  prod  db ", "prod-db"),
         ("*", "*"),
         ("owner/repo", "owner/repo"),
@@ -108,8 +108,8 @@ def test_add_validates(db: sqlite3.Connection) -> None:
 
 def test_describe() -> None:
     assert (
-        store.describe("dori-staging", "deploy", "allow")
-        == "don't ask before deploy in dori-staging"
+        store.describe("acme-staging", "deploy", "allow")
+        == "don't ask before deploy in acme-staging"
     )
     assert store.describe("*", "*", "ask") == "ask before anything"
     assert store.describe("trading", "done", "notify_now") == "text right away on done in trading"
@@ -117,23 +117,23 @@ def test_describe() -> None:
 
 
 def test_seen(db: sqlite3.Connection) -> None:
-    assert store.seen_actions(db, "dori-api") == frozenset()
-    assert store.mark_seen(db, "dori-api", "deploy", NOW)
-    assert not store.mark_seen(db, "dori-api", "deploy", NOW)
-    assert store.seen_actions(db, "dori-api") == {"deploy"}
+    assert store.seen_actions(db, "acme-api") == frozenset()
+    assert store.mark_seen(db, "acme-api", "deploy", NOW)
+    assert not store.mark_seen(db, "acme-api", "deploy", NOW)
+    assert store.seen_actions(db, "acme-api") == {"deploy"}
 
 
 # --- decide: defaults ---------------------------------------------------------------------
 
 
 def test_defaults() -> None:
-    new = decide(Check("dori-api", "deploy"), [], frozenset())
+    new = decide(Check("acme-api", "deploy"), [], frozenset())
     assert (new.verdict, new.reason, new.rule) == ("ask", "new system", None)
-    kind = decide(Check("dori-api", "deploy"), [], frozenset({"migrate"}))
+    kind = decide(Check("acme-api", "deploy"), [], frozenset({"migrate"}))
     assert (kind.verdict, kind.reason) == ("ask", "new kind of action")
-    ok = decide(Check("dori-api", "deploy"), [], frozenset({"deploy"}))
+    ok = decide(Check("acme-api", "deploy"), [], frozenset({"deploy"}))
     assert (ok.verdict, ok.reason, ok.ok) == ("ok", "seen before", True)
-    irr = decide(Check("dori-api", "deploy", irreversible=True), [], frozenset({"deploy"}))
+    irr = decide(Check("acme-api", "deploy", irreversible=True), [], frozenset({"deploy"}))
     assert (irr.verdict, irr.reason) == ("ask", "irreversible")
     paid = decide(Check("aws", "spend", cost_usd=20.01), [], frozenset({"spend"}))
     assert (paid.verdict, paid.reason) == ("ask", "costs $20.01")
@@ -175,10 +175,10 @@ def test_a_non_finite_cost_asks(cost: float) -> None:
 
 
 def test_an_explicit_rule_overrides_the_defaults() -> None:
-    allow = rule(1, "dori-staging", "deploy", "allow")
-    d = decide(Check("dori-staging", "deploy", irreversible=True, cost_usd=3), [allow], frozenset())
+    allow = rule(1, "acme-staging", "deploy", "allow")
+    d = decide(Check("acme-staging", "deploy", irreversible=True, cost_usd=3), [allow], frozenset())
     assert (d.verdict, d.rule) == ("ok", allow)
-    assert d.reason == "rule 1: don't ask before deploy in dori-staging"
+    assert d.reason == "rule 1: don't ask before deploy in acme-staging"
     ask = rule(2, "trading", "merge", "ask")
     d = decide(Check("trading", "merge"), [ask], frozenset({"merge"}))
     assert (d.verdict, d.rule) == ("ask", ask)
@@ -187,12 +187,12 @@ def test_an_explicit_rule_overrides_the_defaults() -> None:
 def test_most_specific_scope_wins() -> None:
     rules = [
         rule(1, "*", "deploy", "ask"),
-        rule(2, "dori", "deploy", "allow"),  # the run's repo
-        rule(3, "dori-api", "deploy", "ask"),  # the system exactly
+        rule(2, "acme", "deploy", "allow"),  # the run's repo
+        rule(3, "acme-api", "deploy", "ask"),  # the system exactly
     ]
-    d = decide(Check("dori-api", "deploy", repo="dori"), rules, frozenset())
+    d = decide(Check("acme-api", "deploy", repo="acme"), rules, frozenset())
     assert d.rule is not None and d.rule.id == 3
-    d = decide(Check("dori-web", "deploy", repo="dori"), rules, frozenset())
+    d = decide(Check("acme-web", "deploy", repo="acme"), rules, frozenset())
     assert d.rule is not None and d.rule.id == 2 and d.verdict == "ok"
     d = decide(Check("other", "deploy", repo="else"), rules, frozenset())
     assert d.rule is not None and d.rule.id == 1
@@ -210,11 +210,11 @@ def test_areas_match_whole_segments_and_longer_wins() -> None:
 
 
 def test_scope_beats_action_and_exact_action_beats_any() -> None:
-    rules = [rule(1, "*", "deploy", "ask"), rule(2, "dori-staging", "*", "allow")]
-    d = decide(Check("dori-staging", "deploy"), rules, frozenset())
+    rules = [rule(1, "*", "deploy", "ask"), rule(2, "acme-staging", "*", "allow")]
+    d = decide(Check("acme-staging", "deploy"), rules, frozenset())
     assert d.rule is not None and d.rule.id == 2
-    rules = [rule(1, "dori-staging", "*", "allow"), rule(2, "dori-staging", "deploy", "ask")]
-    d = decide(Check("dori-staging", "deploy"), rules, frozenset())
+    rules = [rule(1, "acme-staging", "*", "allow"), rule(2, "acme-staging", "deploy", "ask")]
+    d = decide(Check("acme-staging", "deploy"), rules, frozenset())
     assert d.rule is not None and d.rule.id == 2
 
 
@@ -268,10 +268,10 @@ def test_notify_rules() -> None:
         rule(5, "noisy", "done", "notify_now"),
     ]
     assert notify_level(rules, "trading-bot", "x", "done").level == "now"
-    assert notify_level(rules, "dori", "x", "done").level == "digest"
-    assert notify_level(rules, "dori", "x", "failed").level == "digest"
+    assert notify_level(rules, "acme", "x", "done").level == "digest"
+    assert notify_level(rules, "acme", "x", "failed").level == "digest"
     # A blocked worker's question or check is never lowered.
-    q = notify_level(rules, "dori", "x", "question")
+    q = notify_level(rules, "acme", "x", "question")
     assert q.level == "now" and q.reason == "question always texts right away"
     assert notify_level(rules, "noisy", "x", "pr").level == "digest"
     assert notify_level(rules, "noisy", "x", "done").rule == rules[4]
@@ -281,11 +281,11 @@ def test_notify_rules() -> None:
 
 
 def test_merge_rule() -> None:
-    assert merge_rule([], "dori") is None
-    rules = [rule(1, "trading", "merge", "ask"), rule(2, "dori", "deploy", "ask")]
+    assert merge_rule([], "acme") is None
+    rules = [rule(1, "trading", "merge", "ask"), rule(2, "acme", "deploy", "ask")]
     assert merge_rule(rules, "trading") == rules[0]
     assert merge_rule(rules, "trading-bot") == rules[0]
-    assert merge_rule(rules, "dori") is None
+    assert merge_rule(rules, "acme") is None
 
 
 # --- the store-backed wrappers -----------------------------------------------------------
@@ -299,25 +299,25 @@ def _audits(db: sqlite3.Connection, action: str) -> list[dict[str, object]]:
 
 
 def test_evaluate_records_and_learns(db: sqlite3.Connection) -> None:
-    first = trust.evaluate(db, "Dori-API", "deploy", what="deploy [K4] dori-api", run="R4", now=NOW)
+    first = trust.evaluate(db, "Acme-API", "deploy", what="deploy [K4] acme-api", run="R4", now=NOW)
     assert (first.verdict, first.reason) == ("ask", "new system")
-    assert store.seen_actions(db, "dori-api") == frozenset()  # an ask marks nothing
-    store.mark_seen(db, "dori-api", "deploy", NOW)  # the owner said yes
-    again = trust.evaluate(db, "dori-api", "deploy", now=NOW)
+    assert store.seen_actions(db, "acme-api") == frozenset()  # an ask marks nothing
+    store.mark_seen(db, "acme-api", "deploy", NOW)  # the owner said yes
+    again = trust.evaluate(db, "acme-api", "deploy", now=NOW)
     assert again.verdict == "ok"
-    other = trust.evaluate(db, "dori-api", "migrate", now=NOW)
+    other = trust.evaluate(db, "acme-api", "migrate", now=NOW)
     assert other.reason == "new kind of action"
     rows = _audits(db, "trust.evaluate")
     assert [r["decision"] for r in rows] == ["ask", "ok", "ask"]
-    assert rows[0]["system"] == "dori-api" and rows[0]["run"] == "R4"
-    assert rows[0]["what"] == "deploy ? dori-api"  # cleaned: no fake codes or brackets
+    assert rows[0]["system"] == "acme-api" and rows[0]["run"] == "R4"
+    assert rows[0]["what"] == "deploy ? acme-api"  # cleaned: no fake codes or brackets
 
 
 def test_evaluate_ok_marks_seen(db: sqlite3.Connection) -> None:
-    store.add_rule(db, scope="dori", action="*", effect="allow", created_from="chat", now=NOW)
-    d = trust.evaluate(db, "dori-web", "deploy", repo="dori", now=NOW)
+    store.add_rule(db, scope="acme", action="*", effect="allow", created_from="chat", now=NOW)
+    d = trust.evaluate(db, "acme-web", "deploy", repo="acme", now=NOW)
     assert d.ok and d.rule is not None
-    assert store.seen_actions(db, "dori-web") == {"deploy"}
+    assert store.seen_actions(db, "acme-web") == {"deploy"}
 
 
 @pytest.mark.parametrize(("system", "action"), [("*", "deploy"), ("x", "*"), ("", "deploy")])
@@ -332,10 +332,10 @@ def test_notify_level_and_merge_decision(db: sqlite3.Connection) -> None:
     assert trust.merge_decision(db, "trading") == "ok"
     store.add_rule(db, scope="trading", action="merge", effect="ask", created_from="chat", now=NOW)
     assert trust.merge_decision(db, "trading") == "ask"
-    assert trust.merge_decision(db, "dori") == "ok"
+    assert trust.merge_decision(db, "acme") == "ok"
     store.add_rule(db, scope="*", action="merge", effect="ask", created_from="chat", now=NOW)
-    store.add_rule(db, scope="dori", action="merge", effect="allow", created_from="chat", now=NOW)
-    assert trust.merge_decision(db, "dori") == "ok"
+    store.add_rule(db, scope="acme", action="merge", effect="allow", created_from="chat", now=NOW)
+    assert trust.merge_decision(db, "acme") == "ok"
     assert trust.merge_decision(db, "other") == "ask"
     rows = _audits(db, "trust.merge")
     assert [r["decision"] for r in rows] == ["ok", "ask", "ok", "ok", "ask"]
@@ -343,4 +343,4 @@ def test_notify_level_and_merge_decision(db: sqlite3.Connection) -> None:
         db, scope="trading", action="done", effect="notify_now", created_from="chat", now=NOW
     )
     assert trust.notify_level(db, "trading", "x", "done").level == "now"
-    assert trust.notify_level(db, "dori", "x", "done").level == "digest"
+    assert trust.notify_level(db, "acme", "x", "done").level == "digest"

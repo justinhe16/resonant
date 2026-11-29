@@ -4,7 +4,7 @@ A job is cron plus a prompt (``store/jobs.py``, migration 032). Approvers add, l
 resume, delete and run them in plain words (``tools/jobs.py``); each firing starts one Claude
 worker run (``ClaudeRunner.start_run``) as the job's creator, and the run's end text goes to
 the job's output. It is the instance's own runtime state: it works with ``ops.self_update``
-off (Cori).
+off (Team).
 
 **Firing: ``core/registered_jobs``** (``scheduler.CORE_JOBS``, every minute in
 ``settings.timezone``, no model). For each active job, ``cron.decide`` over its ``last_due``

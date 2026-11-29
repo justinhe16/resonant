@@ -63,7 +63,7 @@ class InstanceConfig(_Section):
 
     name: str = inst.DEFAULT_INSTANCE
     # How texts and the dashboard name it ("Resonant up 3h"). Unset: ``Resonant`` for the
-    # default instance, else the name capitalized (cori -> Cori).
+    # default instance, else the name capitalized (team -> Team).
     display_name: str = inst.DEFAULT_DISPLAY_NAME
 
     @field_validator("name")
@@ -124,7 +124,7 @@ class ApiConfig(_Section):
 
 
 class NotifyOwnerConfig(_Section):
-    """PER-301: an instance that isn't personal Resonant (Cori) forwards its urgent items to
+    """PER-301: an instance that isn't personal Resonant (Team) forwards its urgent items to
     personal Resonant's ``POST /api/notify-owner``, which texts the owner over iMessage
     (``resonant.notify_owner``). Absent: nothing is forwarded."""
 
@@ -154,7 +154,7 @@ class NotifyOwnerConfig(_Section):
 
 class InstanceLink(_Section):
     """PER-306: another instance on this Mac whose dashboard this daemon's page can switch to
-    (``instances: [{name: cori, url: http://127.0.0.1:7778}]``). The API proxies its
+    (``instances: [{name: team, url: http://127.0.0.1:7778}]``). The API proxies its
     ``/api/dashboard`` over loopback (``GET /api/instances/<name>/dashboard``), so the page
     stays same-origin. Read-only: nothing is ever sent to it but that GET."""
 
@@ -202,7 +202,7 @@ class RelayConfig(_Section):
     every_s: float = Field(default=60.0, ge=15, le=3600)
     timeout_s: float = Field(default=10.0, gt=0, le=30)  # per HTTP attempt
     max_attempts: int = Field(default=3, ge=1, le=5)  # per push; the rest waits for the next
-    # PER-316: `resonant relay deploy`. The Fly app (resonant-relay-jhe); None refuses.
+    # PER-316: `resonant relay deploy`. The Fly app (example-relay); None refuses.
     fly_app: str | None = None
     # The `fly` binary. None: `fly` or `flyctl` on the caller's PATH, then
     # /opt/homebrew/bin/fly. The deploy's env has system dirs only, so this is absolute.
@@ -507,7 +507,7 @@ class OpsConfig(_Section):
     # absolute path; None means `/update` refuses.
     uv_path: Path | None = None
     # PER-290: code deploys (``/update``, ``update_resonant``, a worker's ``resonant update``)
-    # may run from this instance. False (Cori): refused, "code updates come from personal
+    # may run from this instance. False (Team): refused, "code updates come from personal
     # Resonant". Runtime state (jobs, watchers, trust rules, facts) is not a code deploy.
     self_update: bool = True
 
@@ -801,7 +801,7 @@ class HeartbeatConfig(_Section):
     (``channels.slack.rooms.<room>``), whether or not the owner pulse had news. ``room: null``
     (the default) is off."""
 
-    room: str | None = None  # a ``channels.slack.rooms`` key (Cori: ``pulse``)
+    room: str | None = None  # a ``channels.slack.rooms`` key (Team: ``pulse``)
     # true: skip ``pulse.quiet_hours`` like the owner pulse. false (the default): post through
     # them, so the room shows a gap-free hourly line.
     quiet_hours: bool = False
@@ -1024,7 +1024,7 @@ class RunnerConfig(_Section):
     git_path: Path = Path("/usr/bin/git")
     gh_path: Path = Path("/opt/homebrew/bin/gh")
     # PER-290: with the guard off, register the daemon's own checkout (``ops.repo_path``) as
-    # the repo ``resonant`` (GD-1). False (Cori): no such repo.
+    # the repo ``resonant`` (GD-1). False (Team): no such repo.
     self_repo: bool = True
     # PER-291 (CS-1): a text file appended to every worker's system prompt, after the run's
     # own instructions (and SURF_PROMPT). At most 8 KB, read at run start, logged by sha only;

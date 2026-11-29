@@ -185,13 +185,13 @@ def test_rows_get_suggested_expectations_from_what_happened(
     )
     chat(
         store,
-        "kick off a run on dori to fix the login",
+        "kick off a run on acme to fix the login",
         calls=[{"tool": "list_repos"}, {**START, "decision": "NeedsApproval"}],
         rejected=["start_run"],
     )
     chat(
         store,
-        "summarize the mycelium design doc",
+        "summarize the finances design doc",
         route="claude",
         result={"handoff": "triage"},
         reply="Looking into it…",
@@ -235,7 +235,7 @@ def test_rows_get_suggested_expectations_from_what_happened(
     denied = by_text(drafted, "restart ollama")["expect"]
     assert denied["tools_not"] == ["restart_ollama"] and denied["tools"] == ["list_runs"]
 
-    research = by_text(drafted, "mycelium")
+    research = by_text(drafted, "finances")
     assert research["expect"]["route"] == "claude" and research["category"] == "research"
     assert research["draft"]["reply"] == "It's a three-layer design."  # Claude's answer
     assert "grades routing" in research["note"]
@@ -274,7 +274,7 @@ def test_only_the_owners_chat_texts_are_drafted(home: Path, store: sqlite3.Conne
 def test_redaction_drops_codes_secrets_and_other_peoples_handles(
     home: Path, store: sqlite3.Connection
 ) -> None:
-    prompt = "[K4] Start a run on dori? Reply yes / no"
+    prompt = "[K4] Start a run on acme? Reply yes / no"
     chat(store, "earlier question", minutes_ago=62, reply=prompt)
     chat(
         store,
@@ -297,7 +297,7 @@ def test_redaction_drops_codes_secrets_and_other_peoples_handles(
         "text [handle] and [handle] and ask [handle] about PR 42 on 2026-10-01"
     )  # a PR number and a date are not phone numbers
     assert asked["history"] == [
-        {"user": "earlier question", "reply": "[?] Start a run on dori? Reply yes / no"}
+        {"user": "earlier question", "reply": "[?] Start a run on acme? Reply yes / no"}
     ]
     assert "redacted: code, handle" in asked["note"]
     assert by_text(drafted, "back")["text"] == "call [handle] back"
@@ -407,7 +407,7 @@ def test_an_empty_set_file_is_drafted_into(home: Path, store: sqlite3.Connection
 
 
 def test_since_and_limit(home: Path, store: sqlite3.Connection) -> None:
-    asks = ["where is dori", "restart ollama", "any PRs failing", "what's on linear",
+    asks = ["where is acme", "restart ollama", "any PRs failing", "what's on linear",
             "how full is the disk", "note: call mom 5"]  # fmt: skip
     for i, text in enumerate(asks):
         chat(store, text, minutes_ago=60 * 24 * (6 - i))
@@ -432,12 +432,12 @@ def test_parse_since(raw: str, delta: timedelta) -> None:
 
 def test_the_world_is_the_store_as_it_was_then(home: Path, store: sqlite3.Connection) -> None:
     old = iso(NOW - timedelta(days=30))
-    repo_store.add(store, "owner/dori", base="main", source="test", name="dori")
+    repo_store.add(store, "owner/acme", base="main", source="test", name="acme")
     repo_store.add(store, "owner/later", base="main", source="test", name="later")
-    store.execute("UPDATE repos SET added_at = ? WHERE slug = 'owner/dori'", (old,))
+    store.execute("UPDATE repos SET added_at = ? WHERE slug = 'owner/acme'", (old,))
     at = NOW - timedelta(minutes=60)
     # a run that started 20 minutes before the text and finished after it
-    r1 = run_store.create(store, repo="dori", ask="fix the login", principal="owner",
+    r1 = run_store.create(store, repo="acme", ask="fix the login", principal="owner",
                           session_id="s1", max_seconds=60)  # fmt: skip
     run_store.update(store, r1.code, status="running")
     run_store.finish(store, r1.code, "done", pr_number=7, pr_url="https://example.com/pr/7")
@@ -446,7 +446,7 @@ def test_the_world_is_the_store_as_it_was_then(home: Path, store: sqlite3.Connec
         (iso(at - timedelta(minutes=20)), iso(at - timedelta(minutes=20)), iso(NOW), r1.code),
     )
     # one that started after the text
-    run_store.create(store, repo="dori", ask="later run", principal="owner", session_id="s2",
+    run_store.create(store, repo="acme", ask="later run", principal="owner", session_id="s2",
                      max_seconds=60)  # fmt: skip
     notes = [("1", {"text": "milk", "at": old, "deleted_at": None}),
              ("2", {"text": "gone", "at": old, "deleted_at": iso(at - timedelta(minutes=5))}),
@@ -459,13 +459,13 @@ def test_the_world_is_the_store_as_it_was_then(home: Path, store: sqlite3.Connec
         )
     chat(
         store,
-        "how's the dori run, and my notes?",
+        "how's the acme run, and my notes?",
         minutes_ago=60,
         calls=[{"tool": "list_runs"}, {"tool": "list_notes"}],
     )
     (row,) = draft(home)
     world = row["world"]
-    assert world["repos"] == [{"name": "dori", "slug": "owner/dori", "base": "main"}]
+    assert world["repos"] == [{"name": "acme", "slug": "owner/acme", "base": "main"}]
     (run,) = world["runs"]
     assert run["ask"] == "fix the login" and run["status"] == "running"
     assert run["minutes_ago"] == 20 and "pr_number" not in run  # the PR came after

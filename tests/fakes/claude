@@ -106,7 +106,7 @@ def _ask_mode() -> None:
     aap.add_argument("--append-system-prompt")
     aap.add_argument("--notes")
     aap.add_argument("--scenario", default="answer")
-    aap.add_argument("--answer", default="Mycelium is in ~/code/mycelium.")
+    aap.add_argument("--answer", default="Finances is in ~/code/finances.")
     aap.add_argument("--connectors", default=FAKE_CONNECTORS)
     aap.add_argument("--drop", default="")
     aap.add_argument("--sleep", type=float, default=0.0)

@@ -417,7 +417,7 @@ async def test_an_instances_config_dir_reaches_the_voice_and_skips_the_login(
         tried.append(True)
         return True
 
-    config_dir = tmp_path / "cori-claude"
+    config_dir = tmp_path / "team-claude"
     r = Rig(tmp_path, db, claude_config_dir=config_dir)
     assert (await r.voice.write(facts(), FALLBACK)).used
     assert r.calls[0][1]["CLAUDE_CONFIG_DIR"] == str(config_dir)

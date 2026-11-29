@@ -43,7 +43,7 @@ from resonant.store.db import utcnow
 from resonant.store.runs import Run
 
 NOW = datetime(2026, 10, 16, 14, 0, tzinfo=UTC)
-CTX = RunContext(repo="jhe/dori", base="main", branch="resonant/r4-fix-flaky")
+CTX = RunContext(repo="alice/acme", base="main", branch="resonant/r4-fix-flaky")
 
 
 def seen(cmd: str, ctx: RunContext = CTX) -> list[tuple[str, str, bool]]:
@@ -61,7 +61,7 @@ def seen(cmd: str, ctx: RunContext = CTX) -> list[tuple[str, str, bool]]:
         "git push origin HEAD",
         "git push --force-with-lease origin HEAD:resonant/r4-fix-flaky",
         "git push origin resonant/r9-other-run",  # another run's branch, same pattern
-        "git push https://github.com/jhe/dori.git HEAD",
+        "git push https://github.com/alice/acme.git HEAD",
         "git status && git log --oneline -3",
         "echo 'git push origin main'",
         "git commit -m 'push to main later'",
@@ -75,11 +75,11 @@ def test_pushes_to_the_base_branch_are_high_impact() -> None:
     assert seen("git push origin main") == [("push", "pushed to main", True)]
     assert seen("git push origin HEAD:main") == [("push", "pushed to main", True)]
     assert seen("git push origin +HEAD:refs/heads/main") == [("push", "force-pushed to main", True)]
-    assert seen("cd ~/code/dori && git push -f origin main") == [
+    assert seen("cd ~/code/acme && git push -f origin main") == [
         ("push", "force-pushed to main", True)
     ]
     # the base comes from the run; without one main and master count as base
-    develop = RunContext(repo="jhe/dori", base="develop")
+    develop = RunContext(repo="alice/acme", base="develop")
     assert seen("git push origin develop", develop) == [("push", "pushed to develop", True)]
     assert seen("git push origin main", develop) == [("push", "pushed branch main", False)]
     assert seen("git push origin master", RunContext()) == [("push", "pushed to master", True)]
@@ -103,8 +103,8 @@ def test_branch_deletes_tags_and_bulk_pushes() -> None:
 
 
 def test_a_push_to_another_repo_or_remote_is_flagged_without_its_credentials() -> None:
-    effects = seen("git push https://x-access-token:ghs_SECRET123@github.com/jhe/other.git HEAD")
-    assert effects == [("push", "pushed to jhe/other", False)]
+    effects = seen("git push https://x-access-token:ghs_SECRET123@github.com/alice/other.git HEAD")
+    assert effects == [("push", "pushed to alice/other", False)]
     assert seen("git push git@github.com:acme/site.git main") == [
         ("push", "pushed main on acme/site", True)
     ]
@@ -124,8 +124,8 @@ def test_a_push_to_another_repo_or_remote_is_flagged_without_its_credentials() -
     [
         ("gh pr merge 12 --squash", [("merge", "merged PR #12 with gh", True)]),
         (
-            "gh pr merge https://github.com/jhe/dori/pull/7 -R jhe/dori --admin",
-            [("merge", "merged PR #7 with gh in jhe/dori", True)],
+            "gh pr merge https://github.com/alice/acme/pull/7 -R alice/acme --admin",
+            [("merge", "merged PR #7 with gh in alice/acme", True)],
         ),
         ("gh pr merge --squash", [("merge", "merged a PR with gh", True)]),
         (
@@ -133,8 +133,8 @@ def test_a_push_to_another_repo_or_remote_is_flagged_without_its_credentials() -
             [("release", "published release v1.2", True)],
         ),
         ("gh release upload v1.2 dist/x.tgz", [("release", "uploaded to release v1.2", False)]),
-        ("gh repo create jhe/new --private", [("repo", "created repo jhe/new", False)]),
-        ("gh repo delete jhe/old --yes", [("repo", "deleted repo jhe/old", True)]),
+        ("gh repo create alice/new --private", [("repo", "created repo alice/new", False)]),
+        ("gh repo delete alice/old --yes", [("repo", "deleted repo alice/old", True)]),
         ("gh workflow run deploy.yml -f env=prod", [("deploy", "ran workflow deploy.yml", False)]),
         (
             "gh secret set API_KEY --body sk-live-123",
@@ -156,7 +156,7 @@ def test_gh(cmd: str, expected: list[tuple[str, str, bool]]) -> None:
 @pytest.mark.parametrize(
     ("cmd", "expected"),
     [
-        ("fly deploy -a dori-api", [("deploy", "deployed with fly (dori-api)", False)]),
+        ("fly deploy -a acme-api", [("deploy", "deployed with fly (acme-api)", False)]),
         ("flyctl deploy", [("deploy", "deployed with fly", False)]),
         ("npx vercel --prod", [("deploy", "deployed to vercel prod", False)]),
         ("vercel deploy", [("deploy", "deployed to vercel", False)]),
@@ -165,14 +165,14 @@ def test_gh(cmd: str, expected: list[tuple[str, str, bool]]) -> None:
         ("kubectl apply -f k8s/ --context prod", [("deploy", "kubectl apply on prod", False)]),
         ("kubectl delete pod x", [("deploy", "kubectl delete", True)]),
         ("kubectl get pods -A", []),
-        ("helm upgrade dori ./chart", [("deploy", "helm upgrade dori", False)]),
+        ("helm upgrade acme ./chart", [("deploy", "helm upgrade acme", False)]),
         ("terraform apply -auto-approve", [("deploy", "terraform apply", False)]),
         ("terraform destroy", [("deploy", "terraform destroy", True)]),
         ("terraform plan", []),
         ("pulumi up --yes", [("deploy", "pulumi up", False)]),
         (
-            "docker push ghcr.io/jhe/dori:1.2",
-            [("deploy", "pushed image ghcr.io/jhe/dori:1.2", False)],
+            "docker push ghcr.io/alice/acme:1.2",
+            [("deploy", "pushed image ghcr.io/alice/acme:1.2", False)],
         ),
         ("docker buildx build --push -t x .", [("deploy", "built and pushed an image", False)]),
         ("docker build -t x .", []),
@@ -283,7 +283,7 @@ def test_wrappers_compound_lines_and_nested_shells() -> None:
 
 
 def test_whats_shown_is_only_safe_characters() -> None:
-    [effect] = classify_command("gh repo create 'jhe/x\x1b[31m; rm -rf ~' --public", CTX)
+    [effect] = classify_command("gh repo create 'alice/x\x1b[31m; rm -rf ~' --public", CTX)
     assert "\x1b" not in effect.what and ";" not in effect.what and " rm" not in effect.what
     assert host_of("https://u:p@Example.COM:8443/x?y=1") == "example.com"
     assert host_of("not a url at all") is None
@@ -326,7 +326,7 @@ def test_mcp_tools_that_write() -> None:
 
 def test_reported_matches_a_did_note_by_its_keys() -> None:
     merge = SideEffect("merge", "merged PR #12 with gh", False, ("merge", "12"))
-    assert reported(merge, ["Merged PR #12 in dori with gh"])
+    assert reported(merge, ["Merged PR #12 in acme with gh"])
     assert not reported(merge, ["merged PR #13 with gh"])
     push = classify_command("git push origin main", CTX)[0]
     assert reported(push, ["pushed the hotfix to main"])
@@ -370,18 +370,18 @@ def test_the_did_line_marks_detected_effects_and_drops_ones_the_worker_noted(
         "merged PR #3 with gh (detected)",
         "pushed to main (detected)",
     ]
-    record_did(db, run.code, "merged PR #3 in dori with gh")  # the worker's own note
-    assert shown_did(db, run.code) == ["merged PR #3 in dori with gh", "pushed to main (detected)"]
+    record_did(db, run.code, "merged PR #3 in acme with gh")  # the worker's own note
+    assert shown_did(db, run.code) == ["merged PR #3 in acme with gh", "pushed to main (detected)"]
     line = reports(db).running(run, "<30m")
-    assert line.title.endswith("· did: merged PR #3 in dori with gh; pushed to main (detected)")
+    assert line.title.endswith("· did: merged PR #3 in acme with gh; pushed to main (detected)")
     end = reports(db).ended(replace(run, status="failed", failure="boom"), "R1 failed: boom",
                             urgent=True)  # fmt: skip
     assert (
         end.title
-        == "R1 failed: boom · did: merged PR #3 in dori with gh; pushed to main (detected)"
+        == "R1 failed: boom · did: merged PR #3 in acme with gh; pushed to main (detected)"
     )
     assert reports(db).also_line(run) == (
-        "Along the way: merged PR #3 in dori with gh; pushed to main (detected)."
+        "Along the way: merged PR #3 in acme with gh; pushed to main (detected)."
     )
 
 
@@ -501,8 +501,8 @@ async def test_a_notify_digest_rule_keeps_a_detected_push_out_of_texts(
         ('git push origin "$BRANCH"', []),
         ("git push origin v1.0", [("push", "pushed tag v1.0", False)]),
         (
-            "git push --repo=https://github.com/jhe/other main",
-            [("push", "pushed main on jhe/other", True)],
+            "git push --repo=https://github.com/alice/other main",
+            [("push", "pushed main on alice/other", True)],
         ),
         ("curl -sd '{}' https://a.example.com/x", [("http", "POST a.example.com (curl)", False)]),
         ("curl -d@f https://a.example.com", [("http", "POST a.example.com (curl)", False)]),

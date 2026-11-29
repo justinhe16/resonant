@@ -19,13 +19,13 @@ launchd labels, Ollama's and this instance's daemon (``Settings.daemon_label``),
   ``git pull --ff-only``. HEAD unchanged: ``Already up to date``, no restart. Otherwise
   ``uv sync --frozen``; a failed sync is reported and nothing restarts (the tree is at the
   new commit, the running process is unaffected). A good sync restarts as above.
-  PER-290: refused outright when ``ops.self_update`` is false (Cori: "code updates come from
+  PER-290: refused outright when ``ops.self_update`` is false (Team: "code updates come from
   personal Resonant"). With siblings installed (``instance.siblings``: other instances on
   this checkout), after a good sync: a pull that added a migration
   (``git diff --name-only <old> <new> -- <migrations>``) backs every store up first (this
   one's and each sibling's, with the running code); then each loaded sibling is restarted
   (its restart marker in its own store, ``launchctl kickstart -k``) and this instance last.
-  A stopped sibling stays stopped; one that fails is reported ("Cori didn't come back") and
+  A stopped sibling stays stopped; one that fails is reported ("Team didn't come back") and
   this instance still restarts. No siblings: exactly the steps above.
 - ``disk``: free space on ``/`` and ``RESONANT_HOME``.
 - ``recent_logs``: the last ``n`` (≤ 20) lines of ``logs/resonant.jsonl``, one short line
@@ -85,7 +85,7 @@ PULL_TIMEOUT_S = 60.0
 SYNC_TIMEOUT_S = 240.0
 # Every step of an update, plus slack, so the executor's timeout never fires first.
 _UPDATE_SELF_S = 4 * GIT_TIMEOUT_S + PULL_TIMEOUT_S + SYNC_TIMEOUT_S + 20.0  # 360 s
-# PER-290: with one sibling (Cori), the migration diff, two backups and its restart.
+# PER-290: with one sibling (Team), the migration diff, two backups and its restart.
 _SIBLINGS_S = GIT_TIMEOUT_S + 2 * sib.BACKUP_TIMEOUT_S + sib.PRINT_TIMEOUT_S + KICKSTART_TIMEOUT_S
 UPDATE_TIMEOUT_S = _UPDATE_SELF_S + _SIBLINGS_S
 # A pull that touches this dir carries a migration (each store migrates itself at start).

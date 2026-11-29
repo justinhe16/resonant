@@ -18,7 +18,7 @@ def principals() -> Principals:
                 "alice": {"role": "owner", "identities": ["imessage:+15550000001", "slack:U1"]},
                 "cofounder": {
                     "identities": ["slack:U2"],
-                    "grants": {"dori": ["request", "approve"]},
+                    "grants": {"acme": ["request", "approve"]},
                 },
             }
         }
@@ -34,17 +34,17 @@ def test_resolve(principals: Principals) -> None:
 
 def test_owner_can_everything(principals: Principals) -> None:
     assert principals.can("alice", "admin", None)
-    assert principals.can("alice", "approve", "trade-jev")
+    assert principals.can("alice", "approve", "trading-bot")
 
 
-def test_cofounder_scoped_to_dori(principals: Principals) -> None:
-    assert principals.can("cofounder", "request", "dori")
-    assert principals.can("cofounder", "approve", "dori")
-    assert not principals.can("cofounder", "request", "trade-jev")
+def test_cofounder_scoped_to_acme(principals: Principals) -> None:
+    assert principals.can("cofounder", "request", "acme")
+    assert principals.can("cofounder", "approve", "acme")
+    assert not principals.can("cofounder", "request", "trading-bot")
     assert not principals.can("cofounder", "approve", "life")
     assert not principals.can("cofounder", "request", None)  # global scope
-    assert not principals.can("cofounder", "admin", "dori")
-    assert not principals.can("stranger", "request", "dori")
+    assert not principals.can("cofounder", "admin", "acme")
+    assert not principals.can("stranger", "request", "acme")
 
 
 def test_exactly_one_owner() -> None:
@@ -70,7 +70,7 @@ def test_admin_not_grantable() -> None:
             {
                 "principals": {
                     "a": {"role": "owner"},
-                    "b": {"grants": {"dori": ["admin"]}},
+                    "b": {"grants": {"acme": ["admin"]}},
                 }
             }
         )

@@ -859,7 +859,7 @@ async def test_replayed_restart_does_not_restart_twice(make: Any) -> None:
 
 MEMBER = "cofounder"
 ROTATE = ToolSpec(
-    name="rotate", effect=Effect.WRITE, level=Level.L2, source="ext:dori", extension="dori"
+    name="rotate", effect=Effect.WRITE, level=Level.L2, source="ext:acme", extension="acme"
 )
 
 
@@ -870,11 +870,11 @@ def team() -> Principals:
                 OWNER: {"role": "owner", "identities": ["imessage:+15550000000"]},
                 MEMBER: {
                     "identities": ["imessage:+15550000001"],
-                    "grants": {"dori": ["request", "approve"]},
+                    "grants": {"acme": ["request", "approve"]},
                 },
                 "viewer": {
                     "identities": ["imessage:+15550000002"],
-                    "grants": {"dori": ["request"]},
+                    "grants": {"acme": ["request"]},
                 },
             }
         }
@@ -892,7 +892,7 @@ def make_team(make: Any) -> Harness:
 def rotate_call() -> dict[str, Any]:
     call: dict[str, Any] = {
         "tool": "rotate",
-        "extension": "dori",
+        "extension": "acme",
         "args": {},
         "step_no": 0,
         "call_index": 0,

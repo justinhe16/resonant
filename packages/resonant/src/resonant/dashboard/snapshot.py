@@ -17,7 +17,7 @@ the field's cap with a ``… [cut]`` marker). The caps are in the field types (`
 string of at most 64 characters, ``maxLength`` in the schema); nothing is longer than 800, and
 a test checks every free-text node of the schema. A model with text that came from outside the
 owner's conversation (a worker, an extension, a web page, or a member: PER-304, a task whose
-principal is not the owner, as every Slack member's message on Cori is) lists the names of
+principal is not the owner, as every Slack member's message on Team is) lists the names of
 those fields in ``outside``, so the page can say so. The relay's SQL refuses any
 secret-shaped text that still gets there (``redact.SECRET_SQL_FAMILY``), and the pusher scans
 the dump once more with the secrets it knows.
@@ -371,7 +371,7 @@ class RunItem(_Model):
     linear_ids: list[LinearId] = _list()  # as plain text: no workspace is configured
     detail: bool  # False past ``Limits.run_detail``: its text and history are left out
     outside: list[OutsideName] = _list()
-    # PER-306: who asked for it when that isn't the owner (a member or an approver on Cori);
+    # PER-306: who asked for it when that isn't the owner (a member or an approver on Team);
     # left out for the owner's own runs, and when no principals are loaded
     requested_by: Txt40 | None = _omit()
 
@@ -1713,7 +1713,7 @@ def build_snapshot(
     passes must also remove (the relay pusher's token and key). ``launch_agents`` is
     ``diagram.cached_scan()``'s list (None: not scanned); only the agents the diagram allows
     (``diagram.agent_allowed``) are shipped. ``owner`` is the owner principal's name: a task
-    of any other principal (a member, or a Slack workspace's default principal on Cori) has
+    of any other principal (a member, or a Slack workspace's default principal on Team) has
     its words marked ``outside`` (its title and label, its run's ask, its approvals' summary
     and changes; PER-304). None (no principals loaded): nothing is marked for that.
     ``slack`` is the live Slack adapter's ``health()`` (PER-306; None: no Slack adapter).

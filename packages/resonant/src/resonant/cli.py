@@ -600,7 +600,7 @@ def resume(
 )
 def job_guard(
     ctx: typer.Context,
-    job: Annotated[str, typer.Option(help="Job id, e.g. trade-jev/daily-session.")],
+    job: Annotated[str, typer.Option(help="Job id, e.g. trading-bot/daily-session.")],
 ) -> None:
     """Run a critical job's command unless the kill switch is engaged.
 
@@ -1926,7 +1926,7 @@ def notify_owner_test(
     ] = False,
 ) -> None:
     """Send a fixed test alert through personal Resonant (owner-run; it texts you). Run it on
-    the instance with notify_owner set, e.g. `resonant --instance cori notify-owner test`.
+    the instance with notify_owner set, e.g. `resonant --instance team notify-owner test`.
     A repeat sends nothing until `--clear` has closed the last one. Exit 0 when personal
     Resonant took it, else 1."""
     import asyncio

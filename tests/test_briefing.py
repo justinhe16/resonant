@@ -370,10 +370,10 @@ async def test_github_summary_is_an_updates_item_not_a_hard_coded_line() -> None
 
 
 def _forward(db: sqlite3.Connection, key: str, title: str, now: datetime) -> pulse_store.Item:
-    """An urgent forward from another instance (``instance:cori``), as the pulse stores it."""
+    """An urgent forward from another instance (``instance:team``), as the pulse stores it."""
     with atomic(db):
         _, item = pulse_store.upsert(
-            db, "instance:cori", key, title, "urgent", None, False, 24 * 3600, now
+            db, "instance:team", key, title, "urgent", None, False, 24 * 3600, now
         )
     return item
 
@@ -383,23 +383,23 @@ async def test_updates_skip_items_the_owner_already_heard_whatever_the_source() 
     # one re-reported with news since it was told is, first.
     async with harness() as h:
         yesterday = T0 - timedelta(hours=16)
-        heard = _forward(h.db, "cori/r1", "R1 failed: tests failed", yesterday)
-        moved = _forward(h.db, "cori/r2", "R2 failed: tests failed", yesterday)
+        heard = _forward(h.db, "team/r1", "R1 failed: tests failed", yesterday)
+        moved = _forward(h.db, "team/r2", "R2 failed: tests failed", yesterday)
         pulse_store.mark_told(h.db, [heard, moved], yesterday)  # told live by the pulse
-        _forward(h.db, "cori/r2", "R2 failed again: lint", T0 - timedelta(hours=1))
-        _forward(h.db, "cori/r3", "R3 failed: timeout", T0 - timedelta(hours=2))  # never told
+        _forward(h.db, "team/r2", "R2 failed again: lint", T0 - timedelta(hours=1))
+        _forward(h.db, "team/r3", "R3 failed: timeout", T0 - timedelta(hours=2))  # never told
         out = await bf.send_briefing(h.db, h.channel, OWNER, tz=TZ, now=T0)
         (text,) = h.channel.texts()
         lines = text.split("\n")
         assert lines[0] == "Updates:"
         assert "R1" not in text  # no "+N more" for it either
-        assert lines[1:] == ["[Cori] 🔴 R3 failed: timeout", "[Cori] 🔴 R2 failed again: lint"]
+        assert lines[1:] == ["[Team] 🔴 R3 failed: timeout", "[Team] 🔴 R2 failed again: lint"]
         assert out["sections"] == ["updates"]
 
 
 async def test_a_briefing_of_only_heard_items_is_the_empty_one() -> None:
     async with harness() as h:
-        heard = _forward(h.db, "cori/r1", "R1 failed: tests failed", T0 - timedelta(hours=16))
+        heard = _forward(h.db, "team/r1", "R1 failed: tests failed", T0 - timedelta(hours=16))
         pulse_store.mark_told(h.db, [heard], T0 - timedelta(hours=16))
         out = await bf.send_briefing(h.db, h.channel, OWNER, tz=TZ, now=T0)
         assert h.channel.texts() == [bf.nothing_line(date(2026, 10, 13))]
@@ -612,7 +612,7 @@ async def run_job(h: Harness, due: datetime, *, now: datetime | None = None) -> 
 
 MORNING = (
     "Morning. You've got stretch at 9:30am and call mom at 3pm. R1 couldn't finish adding "
-    "retries to the notion client in dori: its tests still fail."
+    "retries to the notion client in acme: its tests still fail."
 )
 
 
@@ -622,7 +622,7 @@ def seed_day(h: Harness) -> None:
     remind(h.db, local(10, 13, 15), "call mom", now=T0)
     remind(h.db, local(10, 13, 9, 30), "stretch", now=T0)
     run = runs_store.create(
-        h.db, repo="dori", ask="add retries to the notion client", principal=OWNER,
+        h.db, repo="acme", ask="add retries to the notion client", principal=OWNER,
         session_id="s", max_seconds=600,
     )  # fmt: skip
     runs_store.update(h.db, run.code, status="running")
@@ -633,7 +633,7 @@ def seed_day(h: Harness) -> None:
     )  # fmt: skip
     approval(h.db, "A7", T0)
     degrade(h.db, "imessage")
-    pulse_store.upsert(h.db, "dori", "k", "Dori recovered", "normal", None, False, 24 * 3600, T0)
+    pulse_store.upsert(h.db, "acme", "k", "Acme recovered", "normal", None, False, 24 * 3600, T0)
 
 
 async def test_the_briefing_is_prose_the_kept_lines_then_the_closing_line() -> None:
@@ -646,13 +646,13 @@ async def test_the_briefing_is_prose_the_kept_lines_then_the_closing_line() -> N
         out = await run_job(h, T0)
         assert out["sent"] is True
         assert h.channel.texts() == [
-            f"{MORNING}\n⚠ imessage degraded\n[dori] Dori recovered\n"
+            f"{MORNING}\n⚠ imessage degraded\n[acme] Acme recovered\n"
             "Needs you: approve A7; a look at R1."
         ]
         prompt = script.prompts[0]
         assert "A7" not in prompt and "SECRET" not in prompt  # approval codes never reach Claude
         assert "Tuesday" in prompt and "9:30am" in prompt and "stretch" in prompt
-        assert "degraded" not in prompt and "Dori recovered" not in prompt  # the tail is ours
+        assert "degraded" not in prompt and "Acme recovered" not in prompt  # the tail is ours
         assert not pulse_store.pending(h.db, ("urgent", "normal"), T0)  # items told, as before
 
 
@@ -682,14 +682,14 @@ async def test_the_empty_briefing_makes_no_call() -> None:
 async def test_a_briefing_of_only_health_and_updates_makes_no_call() -> None:
     async with harness() as h:
         degrade(h.db, "imessage")
-        pulse_store.upsert(h.db, "dori", "k", "Dori recovered", "normal", None, False, 3600, T0)
+        pulse_store.upsert(h.db, "acme", "k", "Acme recovered", "normal", None, False, 3600, T0)
         script = Script(MORNING)
         h.components.voice = scripted_voice(
             h.db, h.settings.home, script, clock=h.clock, timezone=TZ
         )
         await run_job(h, T0)
         assert script.calls == 0
-        assert h.channel.texts()[0] == ("⚠ imessage degraded\nUpdates:\n[dori] Dori recovered")
+        assert h.channel.texts()[0] == ("⚠ imessage degraded\nUpdates:\n[acme] Acme recovered")
 
 
 @pytest.mark.parametrize(

@@ -127,7 +127,7 @@ def test_parse_statuses_reads_instances_and_ignores_the_old_top_level():
     got = parse_statuses(
         {
             "instances": [
-                {"instance": "cori", "taken_at": None, "health": []},
+                {"instance": "team", "taken_at": None, "health": []},
                 {
                     "instance": "resonant",
                     "taken_at": "2026-10-16T12:00:00Z",
@@ -139,7 +139,7 @@ def test_parse_statuses_reads_instances_and_ignores_the_old_top_level():
         }
     )
     assert got == {
-        "cori": None,
+        "team": None,
         "resonant": Status(datetime(2026, 10, 16, 12, 0, tzinfo=UTC), ("brain",)),
     }
 
@@ -156,7 +156,7 @@ def test_parse_statuses_reads_each_instances_expiries():
     got = parse_statuses(
         {
             "instances": [
-                {"instance": "cori", "taken_at": "2026-11-23T12:00:00Z", "health": []},
+                {"instance": "team", "taken_at": "2026-11-23T12:00:00Z", "health": []},
                 {
                     "instance": "resonant",
                     "taken_at": "2026-11-23T12:00:00Z",
@@ -177,8 +177,8 @@ def test_parse_statuses_reads_each_instances_expiries():
             "health": [],
         }
     )  # fmt: skip
-    cori, mine = got["cori"], got["resonant"]
-    assert cori is not None and cori.secrets == ()
+    team, mine = got["team"], got["resonant"]
+    assert team is not None and team.secrets == ()
     assert mine is not None and mine.failing == ("secrets",)
     assert mine.secrets == (
         Expiry("runner/github_token", datetime(2026, 11, 21, 8, 0, tzinfo=UTC), -2),
@@ -193,9 +193,9 @@ def test_parse_statuses_reads_each_instances_expiries():
     "raw",
     [
         {"instances": {}},
-        {"instances": ["cori"]},
+        {"instances": ["team"]},
         {"instances": [{"taken_at": None}]},
-        {"instances": [{"instance": "cori", "taken_at": "yesterday"}]},
+        {"instances": [{"instance": "team", "taken_at": "yesterday"}]},
     ],
 )
 def test_parse_statuses_rejects_bad_shapes(raw: Any):
@@ -218,8 +218,8 @@ def test_rpc_source_new_shape():
 
 def test_table_source_reads_each_instance_filtered():
     send = FakeSend([{"taken_at": "2026-10-16T12:00:00Z", "health": []}])
-    got = TableSource(URL, "k", ("resonant", "cori"), send=send).latest()
-    assert set(got) == {"resonant", "cori"}
+    got = TableSource(URL, "k", ("resonant", "team"), send=send).latest()
+    assert set(got) == {"resonant", "team"}
     urls = [c["url"] for c in send.calls]
     assert len(urls) == 2
-    assert "instance=eq.resonant" in urls[0] and "instance=eq.cori" in urls[1]
+    assert "instance=eq.resonant" in urls[0] and "instance=eq.team" in urls[1]

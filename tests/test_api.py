@@ -293,12 +293,12 @@ async def test_notify_owner_needs_a_token_and_a_channel(db: sqlite3.Connection) 
 
     settings = load_settings()
     state = DaemonState(settings, db, Loop(db, {}, settings.loop, SlotPool(2, 1)), utcnow())
-    keychain = FakeKeychain(items={"core/notify_token_cori": "cori-token-0123456789"})
+    keychain = FakeKeychain(items={"core/notify_token_team": "team-token-0123456789"})
     state.components = cast(
         Components,
         SimpleNamespace(executor=SimpleNamespace(secrets=SecretStore(keychain)), runners={}),
     )
-    body = {"instance": "cori", "key": "k", "title": "t", "urgency": "urgent", "clear": False}
+    body = {"instance": "team", "key": "k", "title": "t", "urgency": "urgent", "clear": False}
     transport = httpx.ASGITransport(app=create_app(state))
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
         missing = await client.post("/api/notify-owner", json=body)
@@ -319,14 +319,14 @@ def _linked_state(db: sqlite3.Connection, upstream: httpx.AsyncBaseTransport | N
     from resonant.config import InstanceLink
 
     settings = load_settings().model_copy(
-        update={"instances": [InstanceLink(name="cori", url="http://127.0.0.1:7778")]}
+        update={"instances": [InstanceLink(name="team", url="http://127.0.0.1:7778")]}
     )
     loop = Loop(db, {}, settings.loop, SlotPool(2, 1))
     return DaemonState(settings, db, loop, started_at=utcnow(), instance_transport=upstream)
 
 
-def _cori_snapshot(name: str = "cori") -> dict[str, Any]:
-    rc = "https://claude.ai/code/session_" + "Cori123"
+def _team_snapshot(name: str = "team") -> dict[str, Any]:
+    rc = "https://claude.ai/code/session_" + "Team123"
     return {
         "schema": 2,
         "tier": "local",
@@ -348,7 +348,7 @@ async def test_instances_without_config_is_this_one_alone(
 ) -> None:
     async with _client(_app(db, tmp_path)) as client:
         r = await client.get("/api/instances")
-        proxied = await client.get("/api/instances/cori/dashboard")
+        proxied = await client.get("/api/instances/team/dashboard")
     assert r.json() == {
         "instances": [{"name": "resonant", "display_name": "Resonant", "self": True}]
     }
@@ -360,14 +360,14 @@ async def test_the_proxy_strips_links_and_codes(db: sqlite3.Connection, tmp_path
 
     def answer(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json=_cori_snapshot())
+        return httpx.Response(200, json=_team_snapshot())
 
     state = _linked_state(db, httpx.MockTransport(answer))
     async with _client(create_app(state, dashboard_dist=tmp_path)) as client:
         listed = (await client.get("/api/instances")).json()["instances"]
-        r = await client.get("/api/instances/cori/dashboard")
-    assert [(i["name"], i["self"]) for i in listed] == [("resonant", True), ("cori", False)]
-    assert listed[1]["display_name"] == "Cori"
+        r = await client.get("/api/instances/team/dashboard")
+    assert [(i["name"], i["self"]) for i in listed] == [("resonant", True), ("team", False)]
+    assert listed[1]["display_name"] == "Team"
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert str(seen[0].url) == "http://127.0.0.1:7778/api/dashboard"
     assert seen[0].method == "GET" and "cookie" not in seen[0].headers
@@ -391,32 +391,32 @@ async def test_an_unreachable_instance_says_since_when(
         calls["n"] += 1
         if calls["n"] <= 2:
             raise httpx.ConnectError("refused", request=request)
-        return httpx.Response(200, json=_cori_snapshot())
+        return httpx.Response(200, json=_team_snapshot())
 
     state = _linked_state(db, httpx.MockTransport(answer))
     async with _client(create_app(state, dashboard_dist=tmp_path)) as client:
-        first = await client.get("/api/instances/cori/dashboard")
-        second = await client.get("/api/instances/cori/dashboard")
+        first = await client.get("/api/instances/team/dashboard")
+        second = await client.get("/api/instances/team/dashboard")
         own = await client.get("/api/dashboard")  # personal's view is unaffected
-        third = await client.get("/api/instances/cori/dashboard")
+        third = await client.get("/api/instances/team/dashboard")
     assert first.status_code == 502 and second.status_code == 502
-    assert first.json()["detail"] == "cori isn't answering"
+    assert first.json()["detail"] == "team isn't answering"
     assert first.json()["since"] == second.json()["since"]  # since the first failure
     assert own.status_code == 200 and own.json()["instance"]["name"] == "resonant"
-    assert third.status_code == 200 and "cori" not in state.instance_down
+    assert third.status_code == 200 and "team" not in state.instance_down
 
 
 @pytest.mark.parametrize(
     ("response", "detail"),
     [
-        (httpx.Response(500, json={}), "cori answered HTTP 500"),
+        (httpx.Response(500, json={}), "team answered HTTP 500"),
         (
             httpx.Response(302, headers={"location": "http://evil.example/"}),
-            "cori answered HTTP 302",
+            "team answered HTTP 302",
         ),
-        (httpx.Response(200, content=b"<html>"), "cori didn't send JSON"),
-        (httpx.Response(200, json=[1, 2]), "cori didn't send a snapshot"),
-        (httpx.Response(200, json=_cori_snapshot("resonant")), "answers as resonant, not cori"),
+        (httpx.Response(200, content=b"<html>"), "team didn't send JSON"),
+        (httpx.Response(200, json=[1, 2]), "team didn't send a snapshot"),
+        (httpx.Response(200, json=_team_snapshot("resonant")), "answers as resonant, not team"),
     ],
 )
 async def test_the_proxy_refuses_anything_but_the_instances_snapshot(
@@ -424,7 +424,7 @@ async def test_the_proxy_refuses_anything_but_the_instances_snapshot(
 ) -> None:
     state = _linked_state(db, httpx.MockTransport(lambda _r: response))
     async with _client(create_app(state, dashboard_dist=tmp_path)) as client:
-        r = await client.get("/api/instances/cori/dashboard")
+        r = await client.get("/api/instances/team/dashboard")
     assert r.status_code == 502 and detail in r.json()["detail"]
 
 
@@ -433,14 +433,14 @@ def test_instance_links_are_loopback_only() -> None:
 
     from resonant.config import InstanceLink, Settings
 
-    assert InstanceLink(name="cori", url="http://127.0.0.1:7778/").url == "http://127.0.0.1:7778"
+    assert InstanceLink(name="team", url="http://127.0.0.1:7778/").url == "http://127.0.0.1:7778"
     for url in ("http://example.com:7778", "https://127.0.0.1:7778", "http://127.0.0.1:7778/x"):
         with pytest.raises(ValidationError):
-            InstanceLink(name="cori", url=url)
+            InstanceLink(name="team", url=url)
     with pytest.raises(ValidationError):
-        InstanceLink(name="Cori!", url="http://127.0.0.1:7778")
+        InstanceLink(name="Team!", url="http://127.0.0.1:7778")
     base = load_settings().model_dump()
-    link = {"name": "cori", "url": "http://127.0.0.1:7778"}
+    link = {"name": "team", "url": "http://127.0.0.1:7778"}
     with pytest.raises(ValidationError, match="at most once"):
         Settings.model_validate({**base, "instances": [link, link]})
     with pytest.raises(ValidationError, match="this instance"):

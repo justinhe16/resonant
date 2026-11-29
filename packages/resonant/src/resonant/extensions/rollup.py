@@ -6,8 +6,8 @@ said like an employee's update rather than one line per event::
     R7 done: PR #16 (CI green) · https://github.com/…/pull/16
     Looks like R3 add retries (~5h quiet) got dropped. You should take a look.
     Waiting on you to merge: R5 fix login (#16, ~6h)
-    Review requested: dori#12 bump deps
-    Still working on: R8 api refactor, R9 docs pass (waiting for your answer), dori#41 cache
+    Review requested: acme#12 bump deps
+    Still working on: R8 api refactor, R9 docs pass (waiting for your answer), acme#41 cache
     Quiet: R2 cache layer (~9h)
 
 It combines Resonant's own runs (the ``core`` / ``run/<code>`` items of
@@ -63,7 +63,7 @@ draft PR is never a stall (it is often parked on purpose); it still counts as wo
 Rendering is pure (:func:`entries`): at most ``LINES_MAX`` lines under the header, each at
 most ``LINE_MAX``; a combined line names what fits and ends ``+N more`` (those items stay
 pending and ride the next pulse), and the pulse's own ``+N more`` counts news left out.
-Every name is code-built (``R4``, ``dori#12``) around text cleaned with
+Every name is code-built (``R4``, ``acme#12``) around text cleaned with
 ``notify.clean_text`` (the run's ask, a PR title), so none can pose as a prompt or reply.
 """
 
@@ -223,7 +223,7 @@ def _key(prefix: str, name: str) -> str:
 
 
 def stall_key(kind: str, name: str) -> str:
-    """``stall/run-r3`` or ``stall/pr:own/dori:12``."""
+    """``stall/run-r3`` or ``stall/pr:own/acme:12``."""
     return _key(STALL_PREFIX, f"{kind}{name}")
 
 

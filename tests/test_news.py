@@ -30,7 +30,7 @@ def message(conn: sqlite3.Connection, text: str, at: datetime) -> str:
 
 
 def ended_run(conn: sqlite3.Connection, status: str, *, told: bool) -> str:
-    created = run_store.create(conn, repo="dori", ask="fix the flaky test", principal=OWNER,
+    created = run_store.create(conn, repo="acme", ask="fix the flaky test", principal=OWNER,
                                session_id="s", max_seconds=60)  # fmt: skip
     run_store.update(conn, created.code, status="running")
     run_store.finish(conn, created.code, "failed" if status == "failed" else "done",
@@ -59,7 +59,7 @@ def test_a_run_that_ended_since_the_last_message_is_news(db: sqlite3.Connection)
     asking = message(db, "anything new?", now + timedelta(minutes=1))
     text = news_reply(db, Settings(), OWNER, event_id=asking, now=now + timedelta(minutes=1))
     assert text is not None
-    assert text.startswith("New since we last talked:") and f"{code} (dori) failed" in text
+    assert text.startswith("New since we last talked:") and f"{code} (acme) failed" in text
     assert "Waiting on you:" not in text
 
 

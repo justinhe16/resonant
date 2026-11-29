@@ -265,7 +265,7 @@ def ago(seconds: float | None) -> str:
 
 
 def headline(code: str, repo: str | None, step: str, act: Activity | None, window_min: int) -> str:
-    """One deterministic line: ``R4 dori: running $ pytest -q · 14 calls in 10m · last
+    """One deterministic line: ``R4 acme: running $ pytest -q · 14 calls in 10m · last
     event 20s ago``."""
     bits = [f"{code} {repo or 'no repo'}: {step}"]
     if act is not None and act.calls_in_window is not None:

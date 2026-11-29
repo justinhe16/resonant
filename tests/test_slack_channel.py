@@ -48,7 +48,7 @@ from resonant_sdk import Effect, Event, Level, ToolSpec
 
 TEAM, BOT = "T0TEAM", "U0BOT"
 ALICE, BOB, CAROL = "U1ALICE", "U2BOB", "U3CAROL"
-SERVICE = "resonant-cori"
+SERVICE = "resonant-team"
 BOT_TOKEN = "xoxb-SENTINEL-bot-0000000000"
 APP_TOKEN = "xapp-SENTINEL-app-0000000000"
 WIPE = ToolSpec(name="wipe", effect=Effect.WRITE, level=Level.L1)
@@ -266,7 +266,7 @@ async def test_untagged_replies_route_only_in_followed_threads(w: World) -> None
     await w.socket.deliver(reply)
     assert [e.principal for e in w.events] == ["bob", "carol"]
     assert w.events[1].payload["thread"] == "C0GENERAL:1700000000.000100"
-    # untagged elsewhere: a top-level message, and a reply in a thread Cori never joined
+    # untagged elsewhere: a top-level message, and a reply in a thread Team never joined
     await w.socket.deliver(message(BOB, "lunch?", ts="1700000002.000100"))
     other = message(BOB, "hm", ts="1700000003.000100", thread_ts="1600000000.000100")
     await w.socket.deliver(other)
@@ -373,7 +373,7 @@ async def test_send_in_a_followed_thread_or_else_a_dm(w: World) -> None:
     post = w.web.posts[-1]
     assert (post.channel, post.thread_ts, post.text) == ("C0GENERAL", "1700000000.000100", "On it")
     assert ref == MessageRef("slack", f"C0GENERAL:{post.ts}", "C0GENERAL:1700000000.000100")
-    # a thread Cori doesn't follow is never posted to: the principal's DM instead
+    # a thread Team doesn't follow is never posted to: the principal's DM instead
     stray = MessageRef("slack", "C0RANDOM:1.000001", "C0RANDOM:1.000001")
     await w.slack.send("bob", "hello", thread=stray)
     await w.slack.send("bob", "again")
@@ -409,7 +409,7 @@ async def test_unthreaded_room_takes_sends_with_no_thread_tagging_the_principal(
     assert (post.channel, post.thread_ts) == ("C0PULSE", None)
     assert post.text == f"<@{ALICE}> btw: the deploy finished"
     assert ref == MessageRef("slack", f"C0PULSE:{post.ts}", None)
-    # a thread Cori doesn't follow (or another channel's ref) also goes to the room
+    # a thread Team doesn't follow (or another channel's ref) also goes to the room
     stray = MessageRef("slack", "C0RANDOM:1.000001", "C0RANDOM:1.000001")
     await w.slack.send("bob", "hello", thread=stray)
     await w.slack.send("bob", "again", thread=MessageRef("imessage", "x", None))
@@ -485,11 +485,11 @@ async def test_send_chunks_dedupes_and_links(db: sqlite3.Connection) -> None:
     await world.slack.send("bob", long, dedupe_key="k1")
     assert len(world.web.posts) == n  # deduped
     await world.slack.send(
-        "bob", "R12 opened https://github.com/justinhe16/resonant/pull/164 <ok> & done"
+        "bob", "R12 opened https://github.com/alice/resonant/pull/164 <ok> & done"
     )
     assert world.web.posts[-1].text == (
         "<https://dash.example.com#/runs/R12|R12> opened "
-        "<https://github.com/justinhe16/resonant/pull/164|PR #164> &lt;ok&gt; &amp; done"
+        "<https://github.com/alice/resonant/pull/164|PR #164> &lt;ok&gt; &amp; done"
     )
     await world.slack.stop()
 
@@ -530,7 +530,7 @@ async def test_post_room_posts_only_to_configured_rooms(w: World, db: sqlite3.Co
 
 
 async def test_a_failed_room_post_is_noted_in_health_until_the_room_works(w: World) -> None:
-    # PER-303: the bot removed from #voyager-pulse -> the slack check's detail says so (the
+    # PER-303: the bot removed from #team-pulse -> the slack check's detail says so (the
     # check stays ok: everything else still works); the next good post clears it
     w.web.fail("chat.postMessage", SlackCallError("chat.postMessage", "not_in_channel"))
     with pytest.raises(ChannelSendError):
@@ -775,7 +775,7 @@ async def test_the_owners_own_dm_thread_keeps_a_copy_per_approver(
 async def test_a_thread_no_longer_followed_falls_back_to_each_approvers_dm(
     gw: tuple[World, PolicyGate],
 ) -> None:
-    w, gate = gw  # no message in C0GENERAL:1700000000.000100: not a thread Cori posts in
+    w, gate = gw  # no message in C0GENERAL:1700000000.000100: not a thread Team posts in
     await ask(w, gate, ADD, thread="C0GENERAL:1700000000.000100")
     assert {p.channel for p in w.web.posts if p.buttons} == {"D2BOB", "D1ALICE"}
 

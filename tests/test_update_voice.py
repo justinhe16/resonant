@@ -32,7 +32,7 @@ from resonant.runners.voice import CallResult
 NOW = datetime(2026, 11, 25, 17, 0, tzinfo=UTC)
 TZ = "UTC"
 URL = "https://github.com/own/app/pull/41"
-RUN = replace(BASE_RUN, code="R7", repo="app", ask="Work Linear ticket DORI-1173: Backend Store")
+RUN = replace(BASE_RUN, code="R7", repo="app", ask="Work Linear ticket ACME-1173: Backend Store")
 
 
 def compose(raw: str, facts: Facts, fallback: str = "FALLBACK") -> voice.VoiceResult:
@@ -54,11 +54,11 @@ def test_a_start_update_is_facts_and_prose_alone() -> None:
     facts = update_facts(RUN, "started", audience="team")
     assert facts.kind == "update" and facts.plain and facts.audience == "team"
     assert item0(facts) == {"ref": "R7", "outcome": "started", "repo": "app",
-                    "ask": "Work Linear ticket DORI-1173: Backend Store"}  # fmt: skip
+                    "ask": "Work Linear ticket ACME-1173: Backend Store"}  # fmt: skip
     prompt = voice.prompt(facts, 600)
     assert voice.KIND_LINES["update"] in prompt and voice.TEAM_LINE in prompt
-    said = compose("R7 is picking up DORI-1173, the backend store ticket, now.", facts)
-    assert said.used and said.text == "R7 is picking up DORI-1173, the backend store ticket, now."
+    said = compose("R7 is picking up ACME-1173, the backend store ticket, now.", facts)
+    assert said.used and said.text == "R7 is picking up ACME-1173, the backend store ticket, now."
 
 
 def test_a_milestone_update_names_its_pr_and_target() -> None:

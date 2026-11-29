@@ -1,5 +1,5 @@
 """PER-352: the code-built lines under a brain turn's reply don't repeat its prose
-(``runners/reply_lines.py``). The texts are the shapes Cori's 2026-11-26/27 threads showed."""
+(``runners/reply_lines.py``). The texts are the shapes Team's 2026-11-26/27 threads showed."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def test_a_line_the_prose_reports_is_covered(line: str, prose: str) -> None:
         (MERGED, "Looked at #64; CI is green."),  # the number, not the action
         (REDEPLOY, "Staging is fine."),  # too few of its words
         (MERGED, "I'll merge #64 once CI is green."),  # still to come
-        ("Done: create issue DORI-5", "I created DORI-6 and linked DORI-5."),  # another id
+        ("Done: create issue ACME-5", "I created ACME-6 and linked ACME-5."),  # another id
         ("Did: restart R12", "Restarted 12 files."),  # 12 isn't R12
         (MERGED, "Asked the owner to merge #64."),  # waiting on someone
         ('Done: linear: save issue id="RES-12"', "Linear shows RES-12."),  # not the action

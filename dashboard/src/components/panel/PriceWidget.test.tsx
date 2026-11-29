@@ -8,7 +8,7 @@ import type { PriceWidget } from "@/types";
 const NOW = Date.parse("2026-10-16T15:00:00Z");
 const candles = fixture.candles as PriceWidget;
 const line = fixture.line as PriceWidget;
-const draw = (w: PriceWidget) => render(<Widget w={w} ext="trade-jev" now={NOW} />);
+const draw = (w: PriceWidget) => render(<Widget w={w} ext="trading-bot" now={NOW} />);
 const chart = () => screen.getByTestId("price-chart");
 const win = () => [Number(chart().getAttribute("data-lo")), Number(chart().getAttribute("data-hi"))];
 const width = () => {
@@ -202,7 +202,7 @@ describe("price widget", () => {
   it("a new candle keeps the owner's view: All stays all, a chip re-applies, a zoom stays", async () => {
     const u = userEvent.setup();
     const { rerender } = draw(candles);
-    const again = (w: PriceWidget) => rerender(<Widget w={w} ext="trade-jev" now={NOW} />);
+    const again = (w: PriceWidget) => rerender(<Widget w={w} ext="trading-bot" now={NOW} />);
     again(grown(1));
     expect(win()).toEqual([-0.5, 120.5]); // All follows
     await u.click(screen.getByRole("button", { name: "30m" }));

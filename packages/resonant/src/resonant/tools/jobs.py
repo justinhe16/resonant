@@ -11,7 +11,7 @@
   ``schedule``) watches a Slack channel instead (``resonant/channel_watchers.py``): one run per
   message that matches ``filter`` (``contains``, ``from``, ``regex``, ``ask``,
   ``include_replies``). The bot must already be in the channel (``conversations.info``), else
-  "invite @Cori to #support first". ``output`` ``thread`` (the default) is the matched
+  "invite @Team to #support first". ``output`` ``thread`` (the default) is the matched
   message's thread.
 - ``list_jobs`` (L0, grant ``jobs``): every live job with its state, last run and next due.
 - ``pause_job{id}``, ``resume_job{id}``, ``delete_job{id}``, ``run_job_now{id}`` (L3: do,
@@ -167,7 +167,7 @@ def _clip(text: str, limit: int) -> str:
 
 def summary_action(intent: Intent) -> str | None:
     """The approval heading for ``add_job``, code-built from every argument that decides what
-    runs: ``add job "flaky CI": every Monday at 09:00, start a run in dori: "check flaky CI
+    runs: ``add job "flaky CI": every Monday at 09:00, start a run in acme: "check flaky CI
     …", output to this thread``."""
     if intent.extension is not None or intent.tool != ADD_JOB.name:
         return None

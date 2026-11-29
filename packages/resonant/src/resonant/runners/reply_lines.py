@@ -10,11 +10,11 @@ line before the reply. The rules here are the same for every instance and channe
   prose, with no negation and nothing still to come in it (``couldn't``, ``asked``,
   ``I'll``, ``once``), has the line's action word (a 4-letter prefix match:
   ``merge`` / ``merged``) and every number or code the line names (``#64``, ``R12``,
-  ``DORI-1173``, each a whole token); a line with none, or a sentence that names other
+  ``ACME-1173``, each a whole token); a line with none, or a sentence that names other
   numbers or codes too, needs two thirds of its other words as well. Anything else
   stays, so a change the prose doesn't mention is never hidden.
 - **Runs a turn started or continued get one line** (:func:`runs_line`), listing those the
-  prose doesn't name by code: ``Started R13 (voyager-ios) and R14 (voyager-web).`` The run
+  prose doesn't name by code: ``Started R13 (ios) and R14 (web).`` The run
   tools' own text (``Started.text``, ``Continued.text``: ``/runs to check, /cancel R5 to
   stop``) is for a slash command's reply, not a turn's.
 - **The progress line** (``Did: …``, Claude's own changes) keeps only the items the prose
@@ -36,7 +36,7 @@ _NO_REPO = "no repo (scratch dir)"
 
 # the label, then an extension's ``linear:`` (its name isn't the action)
 _LABEL = re.compile(r"^(?:Done|Did|Approved)\s*:\s*(?:[a-z][\w-]*:\s+)?", re.IGNORECASE)
-# an id is one token, prefix and all (``r12``, ``dori-1173``, ``#64``): ``12 files`` isn't R12
+# an id is one token, prefix and all (``r12``, ``acme-1173``, ``#64``): ``12 files`` isn't R12
 _TOKEN = re.compile(r"[a-z]+-\d+|[a-z]+\d+|#?\d+|[a-z]+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _NEGATION = re.compile(
@@ -81,7 +81,7 @@ def names_run(prose: str | None, code: str) -> bool:
 
 def runs_line(runs: Sequence[RunMention], prose: str | None) -> str | None:
     """One line for the runs the prose doesn't name, or None when it names them all:
-    ``Started R13 (voyager-ios) and R14 (voyager-web); continuing R12 (voyager-service).``"""
+    ``Started R13 (ios) and R14 (web); continuing R12 (api).``"""
     groups: dict[str, list[str]] = {}
     for r in runs:
         if names_run(prose, r.code):
@@ -118,7 +118,7 @@ def covered(line: str, prose: str | None) -> bool:
         stems = {t[:PREFIX] for t in said if t.isalpha()}
         if verb[:PREFIX] not in stems or not ids <= said_ids:
             continue
-        # a sentence about other things too (``created DORI-6 and linked DORI-5``) needs the
+        # a sentence about other things too (``created ACME-6 and linked ACME-5``) needs the
         # line's words as well, like a line that names no id
         if ids and said_ids <= ids:
             return True

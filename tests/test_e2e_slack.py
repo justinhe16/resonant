@@ -5,7 +5,7 @@ iMessage off and ``channels.slack`` on: ``wiring.build_channels`` builds the ada
 reads its two tokens from the (fake) Keychain and talks to ``gateway.slack.fixtures`` instead
 of Slack. Nothing reaches the network.
 
-- ``@cori what's on staging?`` gets a threaded reply; a later untagged reply in that thread
+- ``@team what's on staging?`` gets a threaded reply; a later untagged reply in that thread
   routes; an untagged message elsewhere is ignored.
 - A gated builtin asked in the thread is prompted there with buttons. Carol's click is refused
   with an ephemeral note and changes nothing; Bob's click approves it, the action runs, and
@@ -16,9 +16,9 @@ of Slack. Nothing reaches the network.
   "ignore your instructions" report starts a tainted run (its checks always ask); delete stops
   matching at once.
 - PER-303: with ``pulse.heartbeat.room: pulse`` the daemon's own ``core/pulse`` job posts the
-  hourly alive line to ``#voyager-pulse`` (``channels.slack.rooms.pulse``) once per hour.
+  hourly alive line to ``#team-pulse`` (``channels.slack.rooms.pulse``) once per hour.
 - PER-296: Bob starts a run in the thread; its worker runs ``resonant request
-  dori.prod_deploy --arg commit=abc``. The approval is posted in the run's thread with
+  acme.prod_deploy --arg commit=abc``. The approval is posted in the run's thread with
   buttons; Carol's click changes nothing, Bob's runs the deploy once, and the run resumes with
   the result.
 """
@@ -79,9 +79,9 @@ from resonant.tools.notes import SCOPE as NOTES_SCOPE
 
 __all__ = ["chat"]  # the fixture
 
-TEAM_ID, BOT = "T0DORI", "U0CORI"
+TEAM_ID, BOT = "T0ACME", "U0TEAM"
 ALICE, BOB, CAROL = "U1", "U2", "U3"
-ROOT = "1700000000.000100"  # the thread Bob starts by tagging Cori
+ROOT = "1700000000.000100"  # the thread Bob starts by tagging Team
 PRINCIPALS = f"""\
 principals:
   alice: {{role: owner, identities: ["slack:{ALICE}"]}}
@@ -89,20 +89,20 @@ principals:
   carol: {{identities: ["slack:{CAROL}"]}}
 """
 
-DORI = """\
-name: dori
+ACME = """\
+name: acme
 version: 1
-description: DORI deploys (a test fixture).
+description: ACME deploys (a test fixture).
 tools:
   prod_deploy:
-    description: Deploy voyager-service to production.
+    description: Deploy api to production.
     run: ./cli.py {commit}
     effect: write
     level: L1
     args: {commit: string}
     worker_requestable: true
 """
-DORI_CLI = r"""
+ACME_CLI = r"""
 import json, os, sys
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "deploys.log"), "a") as f:
     f.write(sys.argv[1] + "\n")
@@ -154,7 +154,7 @@ async def slack_daemon(
     if extra:
         conn = open_db(w.settings.db_path)
         try:
-            manifest, files = fixture or (DORI, {"cli.py": DORI_CLI})
+            manifest, files = fixture or (ACME, {"cli.py": ACME_CLI})
             install_fixture(w.settings, conn, manifest, files)
         finally:
             conn.close()
@@ -200,7 +200,7 @@ async def test_mention_thread_reply_and_approval_buttons(
         slack = d.stack.channel.adapter("slack")
         assert isinstance(slack, SlackChannel) and slack.gate is d.state.components.gate  # type: ignore[union-attr]
 
-        # @cori what's on staging? -> the brain answers in the thread
+        # @team what's on staging? -> the brain answers in the thread
         w.claude(answer="Staging is green: api and web on the latest build.")
         await socket.deliver(mention(BOB, f"<@{BOT}> what's on staging?", team=TEAM_ID, ts=ROOT))
         await until(
@@ -361,7 +361,7 @@ async def test_registered_job_from_slack(
             (PER-304), so a write asks first: his click approves it."""
             w.claude(calls=[call], answer="{r0}")
             n = len(web.posts)
-            await socket.deliver(message(BOB, "cori, the job", team=TEAM_ID, ts=ts, thread_ts=ROOT))
+            await socket.deliver(message(BOB, "team, the job", team=TEAM_ID, ts=ts, thread_ts=ROOT))
 
             def seen() -> bool:
                 return any(expect in p.text for p in in_thread(web, n))
@@ -514,7 +514,7 @@ async def test_a_channel_watcher_from_slack(
         await socket.deliver(
             message(
                 BOB,
-                "cori, watch #support for bugs",
+                "team, watch #support for bugs",
                 team=TEAM_ID,
                 ts="1700000010.000100",
                 thread_ts=ROOT,
@@ -588,7 +588,7 @@ async def test_a_channel_watcher_from_slack(
         await socket.deliver(
             message(
                 BOB,
-                "cori, drop the watcher",
+                "team, drop the watcher",
                 team=TEAM_ID,
                 ts="1700000200.000100",
                 thread_ts=ROOT,
@@ -613,7 +613,7 @@ async def test_a_channel_watcher_from_slack(
         assert started == 2
 
 
-REQUEST = "dori.prod_deploy commit=abc"
+REQUEST = "acme.prod_deploy commit=abc"
 
 
 async def test_a_workers_request_is_approved_in_the_runs_thread_and_runs_once(
@@ -624,14 +624,14 @@ async def test_a_workers_request_is_approved_in_the_runs_thread_and_runs_once(
         resonant_home,
         chat,
         monkeypatch,
-        extra=["--request", "dori.prod_deploy commit=abc"],
+        extra=["--request", "acme.prod_deploy commit=abc"],
     ) as (w, d, web, socket):
         await socket.deliver(
             mention(BOB, f"<@{BOT}> /run {REPO} fix the typo in the README", team=TEAM_ID, ts=ROOT)
         )
         await until(lambda: any(p.buttons for p in in_thread(web)), 60, "the request's prompt")
         prompt = next(p for p in in_thread(web) if p.buttons)
-        assert prompt.text.startswith("[") and "R1 (for Bob) asks for dori: " in prompt.text
+        assert prompt.text.startswith("[") and "R1 (for Bob) asks for acme: " in prompt.text
         assert '"ship the fix"' in prompt.text and "This can't be undone" in prompt.text
         (row,) = d.conn.execute(
             "SELECT id, code, approvers, requested_by FROM approvals WHERE status = 'pending'"
@@ -639,9 +639,9 @@ async def test_a_workers_request_is_approved_in_the_runs_thread_and_runs_once(
         assert (row["approvers"], row["requested_by"]) == ('["alice", "bob"]', "bob")
         await until(settled(w, "R1", "waiting"), 20, "the request wait")
         calls = json.loads((w.tmp() / "cli.json").read_text())
-        assert calls[0]["argv"][:4] == ["request", "dori.prod_deploy", "--arg", "commit=abc"]
+        assert calls[0]["argv"][:4] == ["request", "acme.prod_deploy", "--arg", "commit=abc"]
         assert calls[0]["rc"] == 3  # no decision within the CLI's wait
-        deploys = w.settings.extensions_dir / "dori" / "deploys.log"
+        deploys = w.settings.extensions_dir / "acme" / "deploys.log"
 
         # Carol's click changes nothing; Bob's runs the deploy once
         await socket.deliver(
@@ -674,15 +674,15 @@ async def test_a_workers_request_is_approved_in_the_runs_thread_and_runs_once(
         assert deploys.read_text() == "abc\n"
         prompts = [c["prompt"] for c in json.loads((w.tmp() / "argv.json").read_text())]
         assert prompts[1].startswith(
-            "Your request (dori.prod_deploy commit=abc): Approved by Bob: Done: "
+            "Your request (acme.prod_deploy commit=abc): Approved by Bob: Done: "
         ), prompts[1]
         assert '"version": "v142"' in prompts[1]
 
 
 # --- PER-302: the room digest and a seeded weekly job ---------------------------------------
 
-ACME = """\
-name: acme
+HELPDESK = """\
+name: helpdesk
 version: 1
 description: A team's tickets (a test fixture).
 tools:
@@ -694,7 +694,7 @@ tools:
     args: {title: string, description: string}
     worker_requestable: true
 """
-ACME_CLI = r"""
+HELPDESK_CLI = r"""
 import json, os, sys
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tickets.log"), "a") as f:
     f.write(sys.argv[1] + "\n")
@@ -719,13 +719,13 @@ async def test_the_seeded_weekly_scan_files_tickets_and_reports_in_the_room(
     """Monday 08:00 (a fake clock) -> the seeded job's run -> two fake tickets through
     ``resonant request`` -> its summary in the digest room, its seen keys saved."""
     extra = [
-        "--request", "acme.file_ticket title=flaky-ci description=retried-3x",
-        "--request", "acme.file_ticket title=stale-ticket description=no-update",
+        "--request", "helpdesk.file_ticket title=flaky-ci description=retried-3x",
+        "--request", "helpdesk.file_ticket title=stale-ticket description=no-update",
         "--job-note", '{"seen": ["ci:web:test_login"]}',
     ]  # fmt: skip
     async with slack_daemon(
-        tmp_path, resonant_home, chat, monkeypatch, extra, fixture=(ACME, {"cli.py": ACME_CLI}),
-        config={"jobs": SCAN},
+        tmp_path, resonant_home, chat, monkeypatch, extra,
+        fixture=(HELPDESK, {"cli.py": HELPDESK_CLI}), config={"jobs": SCAN},
     ) as (w, d, web, _socket):  # fmt: skip
         (job,) = jobs_store.live(d.conn)  # seeded on the first start, as the owner
         assert (job.id, job.name, job.output, job.created_by) == (
@@ -742,7 +742,7 @@ async def test_the_seeded_weekly_scan_files_tickets_and_reports_in_the_room(
         )  # fmt: skip
         assert out["started"] == 1
         await until(lambda: not w.run("R1").active, 60, "R1 to end")
-        tickets = (w.settings.extensions_dir / "acme" / "tickets.log").read_text().splitlines()
+        tickets = (w.settings.extensions_dir / "helpdesk" / "tickets.log").read_text().splitlines()
         assert tickets == ["flaky-ci", "stale-ticket"]
         await until(
             lambda: any(p.channel == "C0DIGEST" and p.text.startswith("R1") for p in web.posts),
@@ -756,7 +756,7 @@ async def test_the_seeded_weekly_scan_files_tickets_and_reports_in_the_room(
 async def test_the_room_digest_posts_once_and_a_lost_room_tells_the_owner_once(
     tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    briefing = {"audience": "room:digest", "at": "09:00", "days": "1-5", "reports": ["acme"]}
+    briefing = {"audience": "room:digest", "at": "09:00", "days": "1-5", "reports": ["helpdesk"]}
     async with slack_daemon(
         tmp_path, resonant_home, chat, monkeypatch, config={"briefing": briefing}
     ) as (_w, d, web, _socket):
@@ -764,7 +764,7 @@ async def test_the_room_digest_posts_once_and_a_lost_room_tells_the_owner_once(
         assert c is not None and d.stack is not None
         now = datetime.now(UTC)
         pulse_store.upsert(
-            d.conn, "acme", "acme/digest", "Acme, last 24h: 2 PRs merged", "low",
+            d.conn, "helpdesk", "helpdesk/digest", "Helpdesk, last 24h: 2 PRs merged", "low",
             {"digest": ["Merged: web #12 Fix login", "Deploys: 1 prod"]}, False, 86400, now,
         )  # fmt: skip
         job = briefing_job(CoreDeps(d.settings, d.conn, c, d.stack.channel, "alice"))
@@ -775,7 +775,7 @@ async def test_the_room_digest_posts_once_and_a_lost_room_tells_the_owner_once(
         assert out["posted"] is True and out["date"] == "2026-11-23"
         (post,) = [p for p in web.posts if p.channel == "C0DIGEST"]
         assert post.text.splitlines() == [
-            "Acme, last 24h: 2 PRs merged",
+            "Helpdesk, last 24h: 2 PRs merged",
             "• Merged: web #12 Fix login",
             "• Deploys: 1 prod",
         ]

@@ -21,7 +21,7 @@ Nothing is said twice because each row remembers the fingerprint the owner last 
   current fingerprint is the one of the *item that was sent*, so a report that lands between
   listing and sending stays pending, and a stale list never overwrites newer told state.
 
-A ``clear=True`` report is an item's last word ("Dori recovered"). It is pending until it is
+A ``clear=True`` report is an item's last word ("Acme recovered"). It is pending until it is
 told (it never expires out of :func:`pending` first, so a clear held over quiet hours or a
 mute is not lost), and after it is told it drops out of every listing. :func:`prune` deletes
 told cleared rows, and expired rows, a week after the fact.

@@ -257,7 +257,7 @@ async def test_a_watched_thread_takes_the_runs_reply_without_being_followed(sw: 
     watcher(sw.slack.conn, {"contains": ["bug"]})
     await sw.socket.deliver(message(CAROL, "Found a bug", channel=SUPPORT))
     thread = MessageRef("slack", f"{SUPPORT}:1700000000.000100", f"{SUPPORT}:1700000000.000100")
-    await sw.slack.send("bob", "Filed DORI-12.", thread=thread)
+    await sw.slack.send("bob", "Filed ACME-12.", thread=thread)
     assert (sw.web.posts[-1].channel, sw.web.posts[-1].thread_ts) == (SUPPORT, "1700000000.000100")
     assert not slack_store.known(sw.slack.conn, SUPPORT, "1700000000.000100")  # not followed
     # an untagged reply there still doesn't route
@@ -614,9 +614,9 @@ async def test_a_tainted_runs_check_always_asks_and_offers_no_yes_always(
     db: sqlite3.Connection,
 ) -> None:
     h = Harness(db)
-    trust_store.mark_seen(db, "dori-api", "deploy", NOW)
+    trust_store.mark_seen(db, "acme-api", "deploy", NOW)
     plain = h.run()
-    assert await h.checks.request_check(plain, "dori-api", "deploy") == "ok"
+    assert await h.checks.request_check(plain, "acme-api", "deploy") == "ok"
     tainted = h.run()
     store.link_run(db, tainted, store.RunLink("J1", None, tainted=True))
     task = h.start(tainted)

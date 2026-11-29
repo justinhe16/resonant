@@ -149,7 +149,7 @@ export interface RunItem {
   /** false for runs past `limits.run_detail`: their texts and history are left out */
   detail: boolean;
   outside: string[];
-  /** PER-306: who asked when it isn't the owner (a member or approver on Cori) */
+  /** PER-306: who asked when it isn't the owner (a member or approver on Team) */
   requested_by?: string | null;
 }
 

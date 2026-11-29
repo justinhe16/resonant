@@ -163,12 +163,12 @@ def test_python_replaces_everything_the_sql_pattern_refuses(seed: int) -> None:
 
 def test_sql_pattern_leaves_ordinary_text_alone() -> None:
     for text in (
-        "fix the flaky test in dori",
+        "fix the flaky test in acme",
         "task-force-aaaaaaaaaaaaaaaaaaaaaaaa",
         "risk-assessment-aaaaaaaaaaaaaaaaaaaa",
         "ask-me-anything-aaaaaaaaaaaaaaaaaaaa",
         "resonant/r12-per-276-dashboard",
-        "https://github.com/me/dori/pull/9",
+        "https://github.com/me/acme/pull/9",
         "Bearer token",
         "AKIA short",
         "9f2c1e7ab3d4" * 5,

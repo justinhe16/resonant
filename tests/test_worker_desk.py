@@ -59,12 +59,12 @@ TEAM = {
     "principals": {
         "alice": {"role": "owner", "identities": ["slack:U1"]},
         "bob": {"role": "approver", "identities": ["slack:U2"]},
-        "carol": {"identities": ["slack:U3"], "grants": {"dori": {"request": ["prod_deploy"]}}},
+        "carol": {"identities": ["slack:U3"], "grants": {"acme": {"request": ["prod_deploy"]}}},
     }
 }
 PROD_DEPLOY = ToolSpec(
     name="prod_deploy",
-    description="Deploy DORI to production.",
+    description="Deploy ACME to production.",
     args_schema={
         "type": "object",
         "properties": {"commit": {"type": "string"}, "build": {"type": "integer"}},
@@ -73,8 +73,8 @@ PROD_DEPLOY = ToolSpec(
     },
     effect=Effect.WRITE,
     level=Level.L1,
-    source="ext:dori",
-    extension="dori",
+    source="ext:acme",
+    extension="acme",
     worker_requestable=True,
 )
 FILE_TICKET = ToolSpec(
@@ -82,8 +82,8 @@ FILE_TICKET = ToolSpec(
     args_schema={"type": "object", "properties": {"title": {"type": "string"}}},
     effect=Effect.WRITE,
     level=Level.L3,
-    source="ext:dori",
-    extension="dori",
+    source="ext:acme",
+    extension="acme",
 )
 THREAD = "C0GENERAL:1700000000.000100"
 
@@ -185,7 +185,7 @@ class Harness:
         tid = task_store.insert_task(self.db, NewTask(kind="run", runner="claude", priority=1))
         task_store.set_status(self.db, tid, "running")
         run = runs_store.create(
-            self.db, repo="voyager-service", ask="ship it", principal="alice", session_id="s",
+            self.db, repo="api", ask="ship it", principal="alice", session_id="s",
             max_seconds=600, requested_by=requested_by,
             channel_ref=ref(requested_by or "alice") if thread else None,
         )  # fmt: skip
@@ -196,7 +196,7 @@ class Harness:
         self, code: str, *args: tuple[str, str], tool: str = "prod_deploy", reason: str = ""
     ) -> asyncio.Task[Reply | None]:
         gone: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        req = ToolRequest("dori", tool, args, reason)
+        req = ToolRequest("acme", tool, args, reason)
         return asyncio.ensure_future(self.desk.handle(code, req, gone))
 
     async def prompted(self, n: int = 1) -> list[tuple[str, ApprovalPrompt]]:
@@ -229,19 +229,19 @@ async def test_an_approvers_click_runs_the_tool_once_and_the_cli_gets_the_result
     assert dm.thread is None
     assert prompt.require_code  # L1: a Slack button carries the code
     assert (
-        prompt.summary.startswith(f"{code} (for Bob) asks for dori: prod deploy ")
+        prompt.summary.startswith(f"{code} (for Bob) asks for acme: prod deploy ")
         and "hotfix 'login'" in prompt.summary
     )
     (q,) = qs.for_run(h.db, code)
     assert (q.kind, q.question, q.approval_id) == (
-        "request", "dori.prod_deploy build=7 commit=abc", prompt.approval_id
+        "request", "acme.prod_deploy build=7 commit=abc", prompt.approval_id
     )  # fmt: skip
     assert h.click(prompt.approval_id, "bob")
     reply = await asyncio.wait_for(call, 5)
     assert reply is not None and reply.exit == EXIT_OK, reply
     assert reply.text.startswith("Approved by Bob: Done: ") and '"version": 142' in reply.text
     assert h.executor.ran == [{"commit": "abc", "build": 7}]  # once, with the schema's types
-    assert did_list(h.db, code) == ["ran dori.prod_deploy build=7 commit=abc (approved by Bob)"]
+    assert did_list(h.db, code) == ["ran acme.prod_deploy build=7 commit=abc (approved by Bob)"]
 
 
 @pytest.mark.parametrize("how", ["deny", "expire"])
@@ -289,12 +289,12 @@ async def test_refusals_before_anything_is_asked(h: Harness) -> None:
     code = h.run("bob")
     reply = await h.request(code, ("title", "x"), tool="file_ticket")
     assert reply is not None and reply.exit == EXIT_USAGE
-    assert reply.text.startswith("Not requestable: dori.file_ticket. You may request: ")
-    assert "dori.prod_deploy" in reply.text
+    assert reply.text.startswith("Not requestable: acme.file_ticket. You may request: ")
+    assert "acme.prod_deploy" in reply.text
     for args, why in [
         ((("commit", "abc"), ("env", "prod")), "has no arg env"),
         ((("commit", "abc"), ("build", "seven")), "--arg build must be integer"),
-        ((), "the args don't fit dori.prod_deploy (required)"),
+        ((), "the args don't fit acme.prod_deploy (required)"),
     ]:
         reply = await h.request(code, *args)
         assert reply is not None and reply.exit == EXIT_USAGE and why in reply.text, reply
@@ -390,7 +390,7 @@ async def test_no_answer_yet_parks_the_cli_and_the_result_comes_on_resume(
     assert (code, f"answer:{qs.for_run(db, code)[0].id}") in h.woken
     resumed = h.desk.resume_text(code)
     assert resumed is not None and resumed.startswith(
-        "Your request (dori.prod_deploy commit=abc): Approved by Bob: Done: "
+        "Your request (acme.prod_deploy commit=abc): Approved by Bob: Done: "
     )
     assert h.executor.ran == [{"commit": "abc"}]
 
@@ -437,7 +437,7 @@ def test_only_extension_tools_are_worker_requestable() -> None:
         ToolSpec(name="x", effect=Effect.WRITE, worker_requestable=True)
     manifest = Manifest.model_validate(
         parse_yaml(
-            "name: dori\nversion: 1\ntools:\n  prod_deploy:\n    run: ./cli.py {commit}\n"
+            "name: acme\nversion: 1\ntools:\n  prod_deploy:\n    run: ./cli.py {commit}\n"
             "    effect: write\n    level: L1\n    args: {commit: string}\n"
             "    worker_requestable: true\n  status:\n    run: ./cli.py s\n    effect: read\n"
         )
@@ -450,7 +450,7 @@ def test_a_requestable_call_is_an_action_keyed_by_its_args(db: sqlite3.Connectio
     intent = Intent.for_tool(PROD_DEPLOY, task_id="t", principal="bob",
                              args={"commit": "abc", "build": 7})  # fmt: skip
     action = action_ids.for_intent(db, intent)
-    assert action is not None and action.key == "dori prod_deploy build=7 commit=abc"
+    assert action is not None and action.key == "acme prod_deploy build=7 commit=abc"
     plain = Intent.for_tool(FILE_TICKET, task_id="t", principal="bob", args={"title": "x"})
     assert action_ids.for_intent(db, plain) is None  # not requestable: no identity, as before
     assert action_ids.args_target({"x": "y" * 300}).startswith("sha256:")
@@ -478,7 +478,7 @@ def test_migration_033_keeps_questions_and_allows_requests(tmp_path: Path) -> No
     conn = open_db(tmp_path / "old.db")
     (q,) = qs.for_run(conn, "R1")
     assert (q.id, q.kind, q.question, q.approval_id) == (1, "ask", "which one?", None)
-    r = qs.ask(conn, "R1", "request", "dori.prod_deploy commit=abc", at=utcnow())
+    r = qs.ask(conn, "R1", "request", "acme.prod_deploy commit=abc", at=utcnow())
     qs.set_approval(conn, r.id, "A1")
     assert r.id == 2 and qs.by_approval(conn, "A1") == qs.get(conn, r.id)
     assert [x.id for x in qs.open_requests(conn)] == [2]

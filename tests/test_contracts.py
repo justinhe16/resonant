@@ -78,8 +78,8 @@ def test_tool_name_pattern(name: str) -> None:
 
 # --- Manifest --------------------------------------------------------------------------
 
-TRADE_JEV = """
-name: trade-jev
+TRADING_BOT = """
+name: trading-bot
 version: 1
 approvers: [alice]
 jobs:
@@ -105,13 +105,13 @@ health: {check: ./health.sh, every: 5m}
 secrets: [tradovate_session]
 """
 
-DORI = """
-name: dori
+ACME = """
+name: acme
 version: 1
 uses: oncall
 approvers: [alice, cofounder]
 oncall:
-  triggers: {slack_channel: "#dori-alerts"}
+  triggers: {slack_channel: "#acme-alerts"}
   autonomy: {unlock_after: 10m, deny_paths: [payments/, auth/]}
 """
 
@@ -123,46 +123,46 @@ def load(text: str, **patch: Any) -> Manifest:
 
 
 def test_example_manifests_parse() -> None:
-    tj = load(TRADE_JEV)
+    tj = load(TRADING_BOT)
     specs = {s.name: s for s in tj.tool_specs()}
     assert specs["get_pnl"].args_schema["properties"] == {"date": {"type": "string"}}
     assert specs["kill_switch"].effective_level is Level.L3
-    assert all(s.source == "ext:trade-jev" for s in specs.values())
-    dori = load(DORI)
-    assert dori.first_party_config == {
-        "triggers": {"slack_channel": "#dori-alerts"},
+    assert all(s.source == "ext:trading-bot" for s in specs.values())
+    acme = load(ACME)
+    assert acme.first_party_config == {
+        "triggers": {"slack_channel": "#acme-alerts"},
         "autonomy": {"unlock_after": "10m", "deny_paths": ["payments/", "auth/"]},
     }
 
 
 def test_unknown_keys_rejected() -> None:
     with pytest.raises(ValidationError, match="unknown keys"):
-        load(TRADE_JEV, schedule_all="nope")
+        load(TRADING_BOT, schedule_all="nope")
     with pytest.raises(ValidationError, match="unknown keys"):
-        load(DORI, uses="briefing")  # an `oncall:` block without uses: oncall
+        load(ACME, uses="briefing")  # an `oncall:` block without uses: oncall
     with pytest.raises(ValidationError):
-        load(TRADE_JEV, tools={"x": {"run": "./x", "effect": "read", "bogus": 1}})
+        load(TRADING_BOT, tools={"x": {"run": "./x", "effect": "read", "bogus": 1}})
 
 
 def test_version_required() -> None:
     with pytest.raises(ValidationError):
-        load(TRADE_JEV, version=2)
+        load(TRADING_BOT, version=2)
 
 
 def test_pay_not_l1_rejected() -> None:
     with pytest.raises(ValidationError, match="always L1"):
-        load(TRADE_JEV, tools={"buy": {"run": "./buy", "effect": "pay", "level": "L3"}})
+        load(TRADING_BOT, tools={"buy": {"run": "./buy", "effect": "pay", "level": "L3"}})
 
 
 def test_undeclared_placeholder_rejected() -> None:
     with pytest.raises(ValidationError, match="undeclared args"):
-        load(TRADE_JEV, tools={"x": {"run": "./x {date}", "effect": "read"}})
+        load(TRADING_BOT, tools={"x": {"run": "./x {date}", "effect": "read"}})
 
 
 def test_tool_secret_must_be_declared() -> None:
     tools = {"x": {"run": "./x", "effect": "write", "secrets": ["api_key"]}}
     with pytest.raises(ValidationError, match="not declared"):
-        load(TRADE_JEV, tools=tools)
+        load(TRADING_BOT, tools=tools)
 
 
 def test_mcp_tools_typed() -> None:
@@ -175,7 +175,7 @@ def test_mcp_tools_typed() -> None:
             {"name": "send", "effect": "write", "commit": True},
         ],
     }
-    m = load(TRADE_JEV, mcp={"servers": {"gmail": server}})
+    m = load(TRADING_BOT, mcp={"servers": {"gmail": server}})
     send = next(s for s in m.tool_specs() if s.name == "send")
     assert send.commit and send.effective_level is Level.L2  # write default (GT-1)
     assert m.mcp is not None
@@ -183,15 +183,15 @@ def test_mcp_tools_typed() -> None:
     assert isinstance(gmail, McpStdioServer) and gmail.command == "gmail-mcp"
     bad = {**server, "tools": [{"name": "send"}]}
     with pytest.raises(ValidationError):
-        load(TRADE_JEV, mcp={"servers": {"gmail": bad}})  # effect required
+        load(TRADING_BOT, mcp={"servers": {"gmail": bad}})  # effect required
 
 
 def test_bad_cron_and_duplicate_jobs() -> None:
     with pytest.raises(ValidationError, match="cron"):
-        load(TRADE_JEV, jobs=[{"id": "a", "schedule": "every day", "run": "./a"}])
+        load(TRADING_BOT, jobs=[{"id": "a", "schedule": "every day", "run": "./a"}])
     job = {"id": "a", "schedule": "0 * * * *", "run": "./a"}
     with pytest.raises(ValidationError, match="unique"):
-        load(TRADE_JEV, jobs=[job, job])
+        load(TRADING_BOT, jobs=[job, job])
 
 
 def test_approvers_must_hold_grant() -> None:
@@ -199,15 +199,15 @@ def test_approvers_must_hold_grant() -> None:
         {
             "principals": {
                 "alice": {"role": "owner"},
-                "cofounder": {"grants": {"dori": ["request", "approve"]}},
+                "cofounder": {"grants": {"acme": ["request", "approve"]}},
             }
         }
     )
-    assert approver_errors(load(DORI), principals) == []
-    assert approver_errors(load(TRADE_JEV, approvers=["cofounder"]), principals) == [
-        "approver 'cofounder' lacks the approve grant for 'trade-jev'"
+    assert approver_errors(load(ACME), principals) == []
+    assert approver_errors(load(TRADING_BOT, approvers=["cofounder"]), principals) == [
+        "approver 'cofounder' lacks the approve grant for 'trading-bot'"
     ]
-    assert approver_errors(load(TRADE_JEV, approvers=["ghost"]), principals) == [
+    assert approver_errors(load(TRADING_BOT, approvers=["ghost"]), principals) == [
         "approver 'ghost' is not a known principal"
     ]
 
@@ -234,7 +234,7 @@ def test_shipped_example_extension_is_valid() -> None:
 @pytest.mark.parametrize("run", ["./x {}", "./x {0}", "./x {date!r}", "./x {date:>10}"])
 def test_placeholders_must_be_plain_names(run: str) -> None:
     with pytest.raises(ValidationError, match="plain arg name"):
-        load(TRADE_JEV, tools={"x": {"run": run, "effect": "read", "args": {"date": "string"}}})
+        load(TRADING_BOT, tools={"x": {"run": run, "effect": "read", "args": {"date": "string"}}})
 
 
 def test_duplicate_yaml_keys_rejected() -> None:
@@ -246,8 +246,8 @@ def test_duplicate_yaml_keys_rejected() -> None:
 
 def test_job_tz_and_notify_events_validated() -> None:
     with pytest.raises(ValidationError, match="timezone"):
-        load(TRADE_JEV, jobs=[{"id": "a", "schedule": "0 * * * *", "tz": "Mars/X", "run": "./a"}])
+        load(TRADING_BOT, jobs=[{"id": "a", "schedule": "0 * * * *", "tz": "Mars/X", "run": "./a"}])
     with pytest.raises(ValidationError):
-        load(TRADE_JEV, notify={"on": []})
+        load(TRADING_BOT, notify={"on": []})
     with pytest.raises(ValidationError, match="slugs"):
-        load(TRADE_JEV, notify={"on": ["Fill Event"]})
+        load(TRADING_BOT, notify={"on": ["Fill Event"]})

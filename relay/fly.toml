@@ -19,12 +19,13 @@ primary_region = "iad"          # any region; the checker only talks to Supabase
   # Everything else (SUPABASE_URL, SUPABASE_ANON_KEY, RELAY_STATUS_TOKEN, NTFY_TOPIC,
   # NTFY_TOKEN, WEBHOOK_URL, SLACK_WEBHOOK_<INSTANCE>) is a `fly secrets` value, never here.
   #
-  # Instances (PER-305). Unset watches personal Resonant only, exactly as before. At Cori's
-  # go-live (docs/go-live.md step 15, "A second instance"), once she pushes (live 2026-11-24):
-  RELAY_INSTANCES = "resonant,cori"     # a listed instance that never pushed counts as stale
-  RELAY_NOTIFY_CORI = "ntfy,slack"      # optional: the default is ntfy (+ slack once the
-  #                                     # SLACK_WEBHOOK_CORI secret is set); listing slack
-  #                                     # without that secret refuses to start
+  # Instances (PER-305). Unset watches personal Resonant only, exactly as before. A deployment
+  # with more instances sets them as `fly secrets` (environment variables, like [env], but kept
+  # out of this public file), e.g. for a second instance named team:
+  #   fly secrets set RELAY_INSTANCES=resonant,team RELAY_NOTIFY_TEAM=ntfy,slack --app <your app>
+  # A listed instance that never pushed counts as stale. RELAY_NOTIFY_<NAME> is optional: the
+  # default is ntfy (+ slack once the SLACK_WEBHOOK_<NAME> secret is set); listing slack
+  # without that secret refuses to start.
   # Personal has no RELAY_NOTIFY_RESONANT: it stays on ntfy (and WEBHOOK_URL) only.
 
 [http_service]

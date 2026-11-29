@@ -79,8 +79,8 @@ class Rule:
 
 def describe(scope: str, action: str, effect: Effect) -> str:
     """A rule in words: ``ask before merge in trading``, ``don't ask before deploy in
-    dori-staging``, ``text right away on done in trading``, ``digest only for pr``. A tool
-    rule reads ``don't ask before running github.merge_pr in jhe/dori``."""
+    acme-staging``, ``text right away on done in trading``, ``digest only for pr``. A tool
+    rule reads ``don't ask before running github.merge_pr in alice/acme``."""
     if action == ANY:
         what = "anything"
     elif action.startswith(TOOL_PREFIX):

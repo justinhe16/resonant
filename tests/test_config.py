@@ -330,7 +330,7 @@ def test_team_example_config_is_valid(resonant_home: Path) -> None:
 
 
 def test_instance_name_must_be_a_slug(resonant_home: Path) -> None:
-    (resonant_home / "config.yaml").write_text("instance:\n  name: Cori.Bot\n")
+    (resonant_home / "config.yaml").write_text("instance:\n  name: Team.Bot\n")
     with pytest.raises(ValidationError, match="slug"):
         load_settings()
 
@@ -366,11 +366,11 @@ def test_personal_defaults_have_no_scope(resonant_home: Path) -> None:
 @pytest.mark.parametrize(
     ("env", "match"),
     [
-        ({"fly_token": "dori/fly"}, "env var name"),
-        ({"PATH": "dori/path"}, "set by Resonant"),
-        ({"CLAUDE_CONFIG_DIR": "dori/x"}, "set by Resonant"),
-        ({"GIT_ASKPASS": "dori/x"}, "set by Resonant"),
-        ({"RESONANT_HOME": "dori/x"}, "set by Resonant"),
+        ({"fly_token": "acme/fly"}, "env var name"),
+        ({"PATH": "acme/path"}, "set by Resonant"),
+        ({"CLAUDE_CONFIG_DIR": "acme/x"}, "set by Resonant"),
+        ({"GIT_ASKPASS": "acme/x"}, "set by Resonant"),
+        ({"RESONANT_HOME": "acme/x"}, "set by Resonant"),
         ({"FLY_API_TOKEN": "not a ref"}, "bad secret ref"),
         ({"FLY_API_TOKEN": "runner/claude_token"}, "Resonant's own"),
     ],
@@ -389,18 +389,18 @@ def test_scope_paths_must_be_absolute() -> None:
 
 @pytest.mark.parametrize(
     "root",
-    ["~/.resonant/logs", "~/code/voyager-web", "~", "~/resonant-runs", "~/.resonant-other/logs"],
+    ["~/.resonant/logs", "~/code/web", "~", "~/resonant-runs", "~/.resonant-other/logs"],
 )
 def test_a_non_default_instances_read_roots_stay_out_of_other_instances(
     resonant_home: Path, root: str
 ) -> None:
     (resonant_home / "config.yaml").write_text(
-        f"instance:\n  name: cori\nbrain:\n  read_roots: [{root}]\n"
+        f"instance:\n  name: team\nbrain:\n  read_roots: [{root}]\n"
     )
     with pytest.raises(ValidationError, match="read_roots"):
         load_settings()
 
 
 def test_personal_read_roots_are_not_restricted(resonant_home: Path) -> None:
-    s = load_settings(brain={"read_roots": ["~/code", "~/.resonant-cori/logs"]})
-    assert s.brain.read_roots == [Path.home() / "code", Path.home() / ".resonant-cori/logs"]
+    s = load_settings(brain={"read_roots": ["~/code", "~/.resonant-team/logs"]})
+    assert s.brain.read_roots == [Path.home() / "code", Path.home() / ".resonant-team/logs"]

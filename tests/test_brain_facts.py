@@ -61,16 +61,16 @@ async def call(handlers: dict[str, ToolHandler], tool: str, **args: Any) -> dict
 
 
 def test_remember_writes_one_file_with_frontmatter(store: FactStore) -> None:
-    fact, new = store.remember("mycelium-path", "mycelium is at ~/code/mycelium", "cloned 2026")
-    assert new and fact == Fact("mycelium-path", "mycelium is at ~/code/mycelium", "cloned 2026")
-    path = store.root / "mycelium-path.md"
+    fact, new = store.remember("finances-path", "finances is at ~/code/finances", "cloned 2026")
+    assert new and fact == Fact("finances-path", "finances is at ~/code/finances", "cloned 2026")
+    path = store.root / "finances-path.md"
     assert path.read_text() == (
-        "---\nname: mycelium-path\ndescription: mycelium is at ~/code/mycelium\n---\ncloned 2026\n"
+        "---\nname: finances-path\ndescription: finances is at ~/code/finances\n---\ncloned 2026\n"
     )
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(store.root.stat().st_mode) == 0o700
-    assert store.get("mycelium-path") == fact
-    assert [p.name for p in store.root.iterdir()] == ["mycelium-path.md"]  # no temp left
+    assert store.get("finances-path") == fact
+    assert [p.name for p in store.root.iterdir()] == ["finances-path.md"]  # no temp left
 
 
 def test_remember_replaces_same_name(store: FactStore) -> None:
@@ -160,7 +160,7 @@ def test_render_index(store: FactStore) -> None:
 
 
 def test_slugify() -> None:
-    assert slugify("Mycelium path!") == "mycelium-path"
+    assert slugify("Finances path!") == "finances-path"
     assert slugify("Café ☕ order") == "cafe-order"
     assert slugify("!!!") == ""
 

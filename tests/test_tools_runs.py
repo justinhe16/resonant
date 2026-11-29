@@ -37,8 +37,8 @@ from resonant_sdk import Effect, Level
 
 REPO = Path(__file__).resolve().parents[1]
 OWNER, MEMBER = "owner", "cofounder"
-REPOS = {"resonant": RunnerRepo(remote="github.com/own/resonant"), "dori": RunnerRepo(
-    remote="github.com/own/dori"
+REPOS = {"resonant": RunnerRepo(remote="github.com/own/resonant"), "acme": RunnerRepo(
+    remote="github.com/own/acme"
 )}  # fmt: skip
 
 
@@ -190,7 +190,7 @@ def test_start_run_repo_is_a_free_string_and_the_description_names_recent_repos(
     spec = components.registry.get(None, "start_run")
     assert spec is not None
     assert "enum" not in spec.args_schema["properties"]["repo"]
-    assert "Recent repos: dori, resonant." in spec.description
+    assert "Recent repos: acme, resonant." in spec.description
 
 
 def test_no_registered_repos_means_no_list(db: sqlite3.Connection) -> None:
@@ -215,7 +215,7 @@ def intent(components: Components, tool: str, args: dict[str, Any], **kw: Any) -
 
 
 def test_start_run_by_the_model_runs_with_no_approval(components: Components) -> None:
-    i = intent(components, "start_run", {"repo": "dori", "ask": "x"}, origin="inferred")
+    i = intent(components, "start_run", {"repo": "acme", "ask": "x"}, origin="inferred")
     assert isinstance(components.gate.evaluate(i), Allow)
 
 
@@ -223,7 +223,7 @@ def test_start_run_asks_when_autonomy_is_off(
     components: Components, db: sqlite3.Connection
 ) -> None:
     kv_set(db, "autonomy", "off")
-    i = intent(components, "start_run", {"repo": "dori", "ask": "x"}, origin="explicit")
+    i = intent(components, "start_run", {"repo": "acme", "ask": "x"}, origin="explicit")
     assert isinstance(components.gate.evaluate(i), NeedsApproval)
 
 
@@ -324,7 +324,7 @@ def test_dry_run_merge_names_the_pr(db: sqlite3.Connection, settings: Settings) 
 
 def test_members_cannot_request_run_tools(components: Components) -> None:
     for tool, args in (
-        ("start_run", {"repo": "dori", "ask": "x"}),
+        ("start_run", {"repo": "acme", "ask": "x"}),
         ("list_runs", {}),
         ("cancel_run", {"code": "R1"}),
         ("merge_run", {"code": "R1"}),
@@ -337,10 +337,10 @@ def test_members_cannot_request_run_tools(components: Components) -> None:
 
 
 async def test_start_run(components: Components, runner: FakeRunner) -> None:
-    out = await call(components, "start_run", {"repo": " dori ", "ask": "fix the typo"})
+    out = await call(components, "start_run", {"repo": " acme ", "ask": "fix the typo"})
     assert out["started"] is True and out["code"] == "R1"
-    assert out["text"] == "On it: R1 · dori. Up to 30m. /runs to check, /cancel R1 to stop."
-    assert runner.calls == [("start", "dori", "fix the typo", OWNER)]
+    assert out["text"] == "On it: R1 · acme. Up to 30m. /runs to check, /cancel R1 to stop."
+    assert runner.calls == [("start", "acme", "fix the typo", OWNER)]
     assert report_line(Intent.for_tool(components.registry.get(None, "start_run"), task_id="t",  # type: ignore[arg-type]
                                        principal=OWNER, args={}), out) == out["text"]  # fmt: skip
 
@@ -406,20 +406,20 @@ async def test_start_run_without_a_repo_is_a_scratch_run(
 async def test_start_run_report_now_reaches_the_runner(
     components: Components, runner: FakeRunner
 ) -> None:
-    out = await call(components, "start_run", {"repo": "dori", "ask": "x", "report": "now"})
+    out = await call(components, "start_run", {"repo": "acme", "ask": "x", "report": "now"})
     assert out["started"] is True and runner.reports == ["now"]
     assert tools.START_RUN.args_schema["properties"]["report"]["enum"] == ["now", "digest"]
 
 
 async def test_start_run_bad_arguments(components: Components, runner: FakeRunner) -> None:
     for args in (
-        {"repo": "dori"},
-        {"repo": "dori", "ask": "  "},
+        {"repo": "acme"},
+        {"repo": "acme", "ask": "  "},
         {"repo": 3, "ask": "x"},
-        {"repo": "dori", "ask": "x", "path": "/"},
-        {"repo": "dori", "ask": "x", "report": "loud"},
+        {"repo": "acme", "ask": "x", "path": "/"},
+        {"repo": "acme", "ask": "x", "report": "loud"},
         {"repo": "d" * (tools.REPO_MAX + 1), "ask": "x"},
-        {"repo": "dori", "ask": "x" * (MAX_ASK + 1)},
+        {"repo": "acme", "ask": "x" * (MAX_ASK + 1)},
     ):
         with pytest.raises(ToolFailed):
             await call(components, "start_run", args)
@@ -427,7 +427,7 @@ async def test_start_run_bad_arguments(components: Components, runner: FakeRunne
 
 async def test_not_set_up_replies(components: Components, db: sqlite3.Connection) -> None:
     # No runner at all (iMessage off).
-    out = await call(components, "start_run", {"repo": "dori", "ask": "x"})
+    out = await call(components, "start_run", {"repo": "acme", "ask": "x"})
     assert out["started"] is False
     assert out["text"].startswith("The runner isn't set up: ")
     assert "On the Mini:" in out["text"]
@@ -439,7 +439,7 @@ async def test_not_set_up_replies(components: Components, db: sqlite3.Connection
         db, missing="The runner isn't set up: secret runner/github-token. On the Mini: x."
     )
     components.runners["claude"] = cast(Any, fake)
-    out = await call(components, "start_run", {"repo": "dori", "ask": "x"})
+    out = await call(components, "start_run", {"repo": "acme", "ask": "x"})
     assert out == {"started": False, "text": fake.missing}
     assert render_runs(await call(components, "list_runs", {})) == fake.missing
 
@@ -573,7 +573,7 @@ async def test_merge_run(
 # --- commands ----------------------------------------------------------------------------
 
 
-KNOWN_REPOS = commands.ParseContext(is_repo=lambda w: w.lower() in ("resonant", "dori"))
+KNOWN_REPOS = commands.ParseContext(is_repo=lambda w: w.lower() in ("resonant", "acme"))
 
 
 def parse(text: str) -> Any:
@@ -588,17 +588,17 @@ def test_command_parsing() -> None:
         "start_run",
         {"repo": "Resonant", "ask": "fix the typo in the README", "report": "now"},
     )
-    assert parse('/run dori "tidy up"').args == {"repo": "dori", "ask": "tidy up", "report": "now"}
+    assert parse('/run acme "tidy up"').args == {"repo": "acme", "ask": "tidy up", "report": "now"}
     assert parse("/run tidy the docs").args == {"ask": "tidy the docs", "report": "now"}
-    assert parse("/run dori fix it --merge").args == {
-        "repo": "dori", "ask": "fix it", "report": "now", "merge": True,
+    assert parse("/run acme fix it --merge").args == {
+        "repo": "acme", "ask": "fix it", "report": "now", "merge": True,
     }  # fmt: skip
     assert parse("/runs").args == {} and parse("/runs r3").args == {"code": "R3"}
     assert parse("/cancel R3").args == {"code": "R3"}
     assert parse("/merge r12?").args == {"code": "R12"}
     for text, hint in (
         ("/run", "Usage: /run [<repo>] <ask> [--merge]"),
-        ("/run dori", "say what to do. Usage: /run [<repo>] <ask> [--merge]"),
+        ("/run acme", "say what to do. Usage: /run [<repo>] <ask> [--merge]"),
         ("/run ../x: do it", "that's not a repo name. Usage: /run [<repo>] <ask> [--merge]"),
         ("/cancel", "say which run, like R3. Usage: /cancel <R3>"),
         ("/merge A7", "that's not a run code like R3. Usage: /merge <R3>"),
@@ -640,18 +640,18 @@ async def test_fast_path_runs_reads_inline_and_writes_as_direct_calls(
     assert res is not None and res.reply_text.startswith("Runs (1 active):")
     for text, call_ in (
         (
-            "/run dori fix it",
-            {"tool": "start_run", "args": {"repo": "dori", "ask": "fix it", "report": "now"}},
+            "/run acme fix it",
+            {"tool": "start_run", "args": {"repo": "acme", "ask": "fix it", "report": "now"}},
         ),
         ("/cancel R1", {"tool": "cancel_run", "args": {"code": "R1"}}),
         ("/merge R1", {"tool": "merge_run", "args": {"code": "R1"}}),
     ):
-        matched = fp.match(text)  # the registry decides that dori is a repo
+        matched = fp.match(text)  # the registry decides that acme is a repo
         assert matched is not None
         res = await fp.run(matched, principal=OWNER, event_id="E2")
         assert res is not None and res.direct_call == call_ and res.intent == "run_project"
     assert runner.calls == []  # nothing ran inline
-    assert fp.is_repo("dori") and fp.is_repo("DORI") and fp.is_repo("foo/bar")
+    assert fp.is_repo("acme") and fp.is_repo("ACME") and fp.is_repo("foo/bar")
     assert fp.is_repo("https://github.com/foo/bar") and not fp.is_repo("fix")
 
 
@@ -663,23 +663,23 @@ async def test_slash_repos_lists_inline_and_repo_writes_are_direct_calls(
         repo_store.forget(db, repo.slug)
     res = await fp.run(parse("/repos"), principal=OWNER, event_id="E1")
     assert res is not None and res.reply_text.startswith("No repos yet.")
-    repo_store.add(db, "own/dori", base="main", source="owner", ci=True)
+    repo_store.add(db, "own/acme", base="main", source="owner", ci=True)
     repo_store.add(db, "up/lib", base="main", source="auto", mode="fork")
-    git_dir = settings.runner.code_dir / "dori" / ".git"  # a checkout of own/dori
+    git_dir = settings.runner.code_dir / "acme" / ".git"  # a checkout of own/acme
     git_dir.mkdir(parents=True)
-    (git_dir / "config").write_text('[remote "origin"]\n\turl = git@github.com:own/dori.git\n')
+    (git_dir / "config").write_text('[remote "origin"]\n\turl = git@github.com:own/acme.git\n')
     res = await fp.run(parse("/repos"), principal=OWNER, event_id="E2")
     assert res is not None and res.reply_text.splitlines() == [
         "Repos (2):",
         "- lib · up/lib · fork · not cloned",
-        f"- dori · own/dori · push, CI · {settings.runner.code_dir / 'dori'}",
+        f"- acme · own/acme · push, CI · {settings.runner.code_dir / 'acme'}",
     ]
     for text, call_ in (
         ("/repo add me/blog as b", {"tool": "add_repo", "args": {"repo": "me/blog", "name": "b"}}),
         ("/repo forget lib", {"tool": "forget_repo", "args": {"repo": "lib"}}),
         ("/repo new x", {"tool": "create_repo", "args": {"name": "x", "private": True}}),
-        ("/repo ci dori", {"tool": "add_ci", "args": {"repo": "dori"}}),
-        ("/repo ci dori merge", {"tool": "merge_ci_pr", "args": {"repo": "dori"}}),
+        ("/repo ci acme", {"tool": "add_ci", "args": {"repo": "acme"}}),
+        ("/repo ci acme merge", {"tool": "merge_ci_pr", "args": {"repo": "acme"}}),
     ):
         res = await fp.run(parse(text), principal=OWNER, event_id="E3")
         assert res is not None and res.direct_call == call_, text
@@ -691,7 +691,7 @@ async def test_fast_path_member_is_not_allowed(
     components: Components, runner: FakeRunner, db: sqlite3.Connection
 ) -> None:
     fp = fast(components, db)
-    for text in ("/run dori fix it", "/runs", "/cancel R1", "/merge R1", "/run dori"):
+    for text in ("/run acme fix it", "/runs", "/cancel R1", "/merge R1", "/run acme"):
         res = await fp.run(parse(text), principal=MEMBER, event_id="E1")
         assert res is not None and res.reply_text == "not allowed" and res.direct_call is None
     assert runner.calls == []
@@ -796,8 +796,8 @@ async def test_answer_and_message_worker(
     ("tool", "args"),
     [
         ("create_repo", {"name": "scratch"}),
-        ("add_ci", {"repo": "dori"}),
-        ("merge_ci_pr", {"repo": "dori"}),
+        ("add_ci", {"repo": "acme"}),
+        ("merge_ci_pr", {"repo": "acme"}),
     ],
 )
 def test_github_repo_writes_ask_from_chat_and_run_when_typed(
@@ -809,7 +809,7 @@ def test_github_repo_writes_ask_from_chat_and_run_when_typed(
     typed = components.gate.evaluate(intent(components, tool, args, origin="explicit"))
     assert isinstance(typed, Allow)
     if tool == "merge_ci_pr":
-        assert asked.summary.startswith("merge the add-CI PR in dori")
+        assert asked.summary.startswith("merge the add-CI PR in acme")
 
 
 @pytest.mark.parametrize(
@@ -839,6 +839,6 @@ def test_start_run_description_names_repos_and_linked_extensions(
     ctx = BuiltinContext(conn=db, state=cast(Any, None), registry=components.registry,
                          principals=components.principals)  # fmt: skip
     start = tools.specs_for(ctx)[0]
-    assert "Recent repos: " in start.description and "dori" in start.description
+    assert "Recent repos: " in start.description and "acme" in start.description
     assert start.description.endswith("Extensions with repos: trading.")
     assert "optional" in start.description and "fork" in start.description

@@ -16,7 +16,7 @@ owner's own text and the call's args; the model's say-so is never enough:
    ``merge_run``, which needs a run code: a read of Resonant's own run list (``list_runs``,
    ``RUN_LOOKUPS``) doesn't stop it, since the run is still bound to the owner's words below
    (``OwnerAsk.lookups``). Any other outside content (an extension's result: GitHub, Linear,
-   mycelium; Claude's own tools; a tainted turn or history) stops it.
+   finances; Claude's own tools; a tainted turn or history) stops it.
 4. **The gate's own rules**: the owner's call, an L2 change (never L1, pay or L3), autonomy
    on, not dry run, not past the task's unasked changes (``capped``), not one the owner
    already said no to (``PolicyGate._decide``).

@@ -36,11 +36,11 @@ EXPECTED_CORE = (
 )  # fmt: skip
 
 # A weekday 16:10 New York job that asks, an agent it declares, a repo it is about.
-TRADE_JEV: dict[str, Any] = {
-    "name": "trade-jev",
+TRADING_BOT: dict[str, Any] = {
+    "name": "trading-bot",
     "version": 1,
     "description": "Paper trading on the jev strategy.",
-    "repos": ["jhe/trade-jev"],
+    "repos": ["alice/trading-bot"],
     "jobs": [
         {
             "id": "close-summary",
@@ -58,8 +58,8 @@ TRADE_JEV: dict[str, Any] = {
                     "description": "Close every paper position."},
     },
     "launch_agents": [
-        {"label": "com.tradejev.paper", "description": "The paper trading loop, every minute."},
-        {"label": "com.tradejev.view", "description": "Serves the trading view on localhost."},
+        {"label": "com.tradingbot.paper", "description": "The paper trading loop, every minute."},
+        {"label": "com.tradingbot.view", "description": "Serves the trading view on localhost."},
     ],
 }  # fmt: skip
 
@@ -83,9 +83,9 @@ def _real(name: str) -> dict[str, Any]:
 AGENTS = [
     AgentState("com.resonant.daemon", plist=True, loaded=True, running=True, last_exit=0),
     AgentState("com.resonant.ollama", plist=True, loaded=True, running=True, last_exit=0),
-    AgentState("com.tradejev.paper", plist=True, loaded=True, running=True, last_exit=0),
-    AgentState("com.tradejev.tvtoken", plist=True, loaded=True, running=False, last_exit=0),
-    AgentState("com.dori.sync", plist=True, loaded=False, running=False),
+    AgentState("com.tradingbot.paper", plist=True, loaded=True, running=True, last_exit=0),
+    AgentState("com.tradingbot.tvtoken", plist=True, loaded=True, running=False, last_exit=0),
+    AgentState("com.acme.sync", plist=True, loaded=False, running=False),
     AgentState("com.apple.Safari.something", plist=False, loaded=True, running=True),
     AgentState("com.owner.private-thing", plist=True, loaded=True, running=True, last_exit=0),
     AgentState("homebrew.mxcl.postgresql", plist=True, loaded=True, running=False, last_exit=1),
@@ -164,10 +164,10 @@ def test_an_empty_store_still_has_the_skeleton(db: sqlite3.Connection) -> None:
 
 def test_the_graph_comes_from_the_installed_manifests(db: sqlite3.Connection) -> None:
     now = datetime(2026, 11, 2, 15, 0, tzinfo=UTC)
-    for m in (_real("github"), _real("linear"), TRADE_JEV):
+    for m in (_real("github"), _real("linear"), TRADING_BOT):
         _install(db, m, now)
-    repos.add(db, "jhe/trade-jev", base="main", source="test", name="trade-jev")
-    repos.add(db, "jhe/dori", base="main", source="test", name="dori")
+    repos.add(db, "alice/trading-bot", base="main", source="test", name="trading-bot")
+    repos.add(db, "alice/acme", base="main", source="test", name="acme")
     kv_set(db, "health.ext:linear", {"state": "degraded", "since": iso(now), "detail": "slow"})
     s = _build(db, now, launch_agents=AGENTS)
     nodes = _nodes(s)
@@ -194,35 +194,35 @@ def test_the_graph_comes_from_the_installed_manifests(db: sqlite3.Connection) ->
     assert watch.text.startswith("github/watch: every 10 min job (read, runs without asking)")
     assert (watch.ext, watch.job) == ("github", "watch")
 
-    job = nodes["job:trade-jev/close-summary"]
+    job = nodes["job:trading-bot/close-summary"]
     assert job.text == (
-        "trade-jev/close-summary: weekdays 16:10 EST job (read, runs without asking): reads "
+        "trading-bot/close-summary: weekdays 16:10 EST job (read, runs without asking): reads "
         "paper.db and adds the day's paper P&L to the hourly text."
     )
-    assert nodes["tool:trade-jev/flatten"].tags[-1] == "always asks for yes <code>"
-    assert nodes["repo:trade-jev/jhe/trade-jev"].parent == "ext:trade-jev"
+    assert nodes["tool:trading-bot/flatten"].tags[-1] == "always asks for yes <code>"
+    assert nodes["repo:trading-bot/alice/trading-bot"].parent == "ext:trading-bot"
 
     # Every extension hangs off the executor (tools) and, with jobs, the scheduler and pulse.
-    for name in ("github", "linear", "trade-jev"):
+    for name in ("github", "linear", "trading-bot"):
         assert ("core:executor", f"ext:{name}") in edges
     assert ("core:scheduler", "ext:github") in edges and ("ext:github", "core:pulse") in edges
     assert ("core:scheduler", "ext:linear") not in edges
 
-    # Processes: the daemon's own, what trade-jev declares (running or not), com.<repo>.* for
+    # Processes: the daemon's own, what trading-bot declares (running or not), com.<repo>.* for
     # a registered repo; never the owner's other agents.
     procs = {n.label: n for n in nodes.values() if n.kind == "process"}
     assert set(procs) == {
         "com.resonant.daemon", "com.resonant.ollama", "com.resonant.caffeinate",
-        "com.tradejev.paper", "com.tradejev.view", "com.tradejev.tvtoken", "com.dori.sync",
+        "com.tradingbot.paper", "com.tradingbot.view", "com.tradingbot.tvtoken", "com.acme.sync",
     }  # fmt: skip
     assert (procs["com.resonant.daemon"].health, procs["com.resonant.daemon"].state) == (
         "ok", "running")  # fmt: skip
     assert procs["com.resonant.caffeinate"].state == "not loaded"
-    assert procs["com.tradejev.view"].state == "not loaded"  # declared, not installed
-    assert procs["com.tradejev.tvtoken"].state == "idle"
-    assert procs["com.tradejev.paper"].text == "The paper trading loop, every minute."
-    assert procs["com.tradejev.paper"].ext == "trade-jev"
-    assert ("ext:trade-jev", "proc:com.tradejev.paper") in edges
+    assert procs["com.tradingbot.view"].state == "not loaded"  # declared, not installed
+    assert procs["com.tradingbot.tvtoken"].state == "idle"
+    assert procs["com.tradingbot.paper"].text == "The paper trading loop, every minute."
+    assert procs["com.tradingbot.paper"].ext == "trading-bot"
+    assert ("ext:trading-bot", "proc:com.tradingbot.paper") in edges
     assert ("proc:com.resonant.ollama", "core:router") in edges
     text = s.model_dump_json()
     assert "private-thing" not in text and "Safari" not in text and "postgresql" not in text
@@ -235,13 +235,13 @@ def test_the_graph_comes_from_the_installed_manifests(db: sqlite3.Connection) ->
 
 def test_health_and_last_runs_come_from_the_store(db: sqlite3.Connection) -> None:
     now = datetime(2026, 11, 2, 15, 0, tzinfo=UTC)
-    _install(db, TRADE_JEV, now)
-    ext_store.record_run(db, "trade-jev", "close-summary", at=now, outcome="failed", ok=False)
+    _install(db, TRADING_BOT, now)
+    ext_store.record_run(db, "trading-bot", "close-summary", at=now, outcome="failed", ok=False)
     kv_set(db, "health.imessage", {"state": "degraded", "since": iso(now), "detail": "no db"})
     nodes = _nodes(_build(db, now))
-    job = nodes["job:trade-jev/close-summary"]
+    job = nodes["job:trading-bot/close-summary"]
     assert job.last_run_at == now and job.last_outcome == "failed" and job.health == "degraded"
-    assert nodes["ext:trade-jev"].last_run_at == now
+    assert nodes["ext:trading-bot"].last_run_at == now
     assert nodes["core:gateway"].health == "degraded" and nodes["core:gateway"].check == "imessage"
 
 
@@ -259,8 +259,8 @@ def test_old_manifests_without_the_new_fields_still_draw(db: sqlite3.Connection)
 LISTING = (
     "PID\tStatus\tLabel\n"
     "412\t0\tcom.resonant.daemon\n"
-    "-\t0\tcom.tradejev.tvtoken\n"
-    "-\t78\tcom.tradejev.paper\n"
+    "-\t0\tcom.tradingbot.tvtoken\n"
+    "-\t78\tcom.tradingbot.paper\n"
     "9\t0\tcom.apple.thing\n"
     "x\ty\tbad label with spaces\n"
 )
@@ -270,19 +270,19 @@ def test_the_scan_reads_names_and_launchctl_only(tmp_path: Path) -> None:
     agents = tmp_path / "LaunchAgents"
     agents.mkdir()
     (agents / "com.resonant.daemon.plist").write_text("<plist>SECRET PATH</plist>")
-    (agents / "com.tradejev.view.plist").write_text("x")
+    (agents / "com.tradingbot.view.plist").write_text("x")
     (agents / "not a label!.plist").write_text("x")
     found = diagram.scan_launch_agents(agents, lambda: LISTING)
     assert found is not None
     by = {a.label: a for a in found}
     assert set(by) == {
-        "com.resonant.daemon", "com.tradejev.view", "com.tradejev.tvtoken",
-        "com.tradejev.paper", "com.apple.thing",
+        "com.resonant.daemon", "com.tradingbot.view", "com.tradingbot.tvtoken",
+        "com.tradingbot.paper", "com.apple.thing",
     }  # fmt: skip
     assert by["com.resonant.daemon"] == AgentState("com.resonant.daemon", True, True, True, 0)
-    assert by["com.tradejev.view"] == AgentState("com.tradejev.view", True, False, False, None)
-    assert diagram.agent_health(by["com.tradejev.paper"]) == ("degraded", "exited 78")
-    assert diagram.agent_health(by["com.tradejev.tvtoken"]) == ("ok", "idle")
+    assert by["com.tradingbot.view"] == AgentState("com.tradingbot.view", True, False, False, None)
+    assert diagram.agent_health(by["com.tradingbot.paper"]) == ("degraded", "exited 78")
+    assert diagram.agent_health(by["com.tradingbot.tvtoken"]) == ("ok", "idle")
     # Neither source readable: not scanned.
     assert diagram.scan_launch_agents(tmp_path / "missing", lambda: None) is None
 
@@ -297,13 +297,13 @@ def test_the_test_suite_never_asks_the_real_launchctl() -> None:
     [
         ("com.resonant.daemon", True),
         ("com.resonant.anything", True),
-        ("com.tradejev.declared", True),
-        ("com.tradejev.paper", True),  # repo trade-jev
-        ("com.dori.sync", True),  # repo dori (four letters, the shortest that counts)
+        ("com.tradingbot.declared", True),
+        ("com.tradingbot.paper", True),  # repo trading-bot
+        ("com.acme.sync", True),  # repo acme (four letters, the shortest that counts)
         ("com.apple.Safari", False),
         ("com.owner.personal", False),
-        ("org.tradejev.paper", False),
-        ("com.tradejevx.paper", False),
+        ("org.tradingbot.paper", False),
+        ("com.tradingbotx.paper", False),
         ("homebrew.mxcl.ollama", False),
         ("com.apple.Safari", False),  # a repo named apple claims nothing
         ("com.docker.helper", False),
@@ -311,8 +311,8 @@ def test_the_test_suite_never_asks_the_real_launchctl() -> None:
     ],
 )
 def test_only_known_agents_are_allowed(label: str, allowed: bool) -> None:
-    repo_names = ["trade-jev", "dori", "apple", "docker", "abc"]
-    assert diagram.agent_allowed(label, ["com.tradejev.declared"], repo_names) is allowed
+    repo_names = ["trading-bot", "acme", "apple", "docker", "abc"]
+    assert diagram.agent_allowed(label, ["com.tradingbot.declared"], repo_names) is allowed
 
 
 # --- sentences ----------------------------------------------------------------------------
@@ -347,7 +347,7 @@ RC = "https://claude.ai/code/session_" + "AbC123xyz"
 def test_descriptions_are_redacted_on_both_tiers(db: sqlite3.Connection) -> None:
     now = utcnow()
     leak = f"uses {SECRET} see {RC} ok"
-    manifest = json.loads(json.dumps(TRADE_JEV))
+    manifest = json.loads(json.dumps(TRADING_BOT))
     manifest["description"] = leak
     manifest["jobs"][0]["description"] = leak
     manifest["tools"]["positions"]["description"] = leak
@@ -374,7 +374,7 @@ def test_the_diagram_is_on_the_remote_tier_whole(db: sqlite3.Connection) -> None
 
 def test_the_trim_drops_diagram_children_and_keeps_edges_whole(db: sqlite3.Connection) -> None:
     now = utcnow()
-    for m in (_real("github"), _real("linear"), TRADE_JEV):
+    for m in (_real("github"), _real("linear"), TRADING_BOT):
         _install(db, m, now)
     data = to_remote(_build(db, now, launch_agents=AGENTS)).model_dump(mode="json")
     step1 = json.loads(json.dumps(data))
@@ -438,9 +438,9 @@ def test_the_groups_are_a_short_high_level_list() -> None:
 
 def test_every_node_is_in_a_group_or_under_a_parent(db: sqlite3.Connection) -> None:
     now = datetime(2026, 11, 2, 15, 0, tzinfo=UTC)
-    for m in (_real("github"), TRADE_JEV):
+    for m in (_real("github"), TRADING_BOT):
         _install(db, m, now)
-    repos.add(db, "jhe/trade-jev", base="main", source="test", name="trade-jev")
+    repos.add(db, "alice/trading-bot", base="main", source="test", name="trading-bot")
     s = _build(db, now, launch_agents=AGENTS)
     assert s.diagram is not None
     assert [g.id for g in s.diagram.groups] == [g.id for g in diagram.GROUPS]
@@ -452,7 +452,7 @@ def test_every_node_is_in_a_group_or_under_a_parent(db: sqlite3.Connection) -> N
             assert n.group in diagram.GROUP_IDS, n.id
     assert nodes["core:gateway"].group == "messages" and nodes["core:gate"].group == "toolcore"
     assert nodes["ext:github"].group == "extensions"
-    assert nodes["proc:com.tradejev.paper"].group == "processes"
+    assert nodes["proc:com.tradingbot.paper"].group == "processes"
     assert nodes["job:core/pulse"].parent == "core:scheduler"
     assert nodes["core:scheduler"].group == "scheduler"
     used = {n.group for n in nodes.values() if n.group}

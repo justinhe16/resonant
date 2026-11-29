@@ -32,7 +32,7 @@ Fine-grained tokens can't read check runs (the `ci` state then reads `none` or m
 
 ### Or: the instance's GitHub App (PER-336)
 
-An instance whose GitHub credential is its App (Cori) stores **no** `github/token`. Its config maps the secret to the App, and every call gets an installation token minted for that call's repo with only the permissions the tool declares (`github_app:` in `resonant.yaml`), revoked when the call ends ([docs/extensions.md §5](../../docs/extensions.md#secrets-minted-by-the-github-app-per-336)):
+An instance whose GitHub credential is its App (Team) stores **no** `github/token`. Its config maps the secret to the App, and every call gets an installation token minted for that call's repo with only the permissions the tool declares (`github_app:` in `resonant.yaml`), revoked when the call ends ([docs/extensions.md §5](../../docs/extensions.md#secrets-minted-by-the-github-app-per-336)):
 
 ```yaml
 # <instance home>/config.yaml
@@ -54,7 +54,7 @@ Store it on the Mini, in its terminal: `resonant secret set github/token`. Reson
 Optional: `~/.resonant/ext-data/github/config.json`.
 
 ```json
-{"author": "@me", "repos": ["justinhe16/resonant"]}
+{"author": "@me", "repos": ["alice/resonant"]}
 ```
 
 - `author`: whose PRs to list; `@me` (the default) is the token's user. Review requests are for the same user.
@@ -63,11 +63,11 @@ Optional: `~/.resonant/ext-data/github/config.json`.
 ## Quiet by default (GH-2)
 
 The manifest has no `notify:` block, so nothing this extension emits texts you right away. Instead:
-- The hourly pulse's `Workers:` section is a progress rollup (`resonant/extensions/rollup.py`): `Merged: … dori#40 fix login`, `Looks like dori#41 cache layer (~5h quiet) got dropped. You should take a look.`, `Review requested: app#9 bump deps`, and your recently active PRs under `Still working on:`. Each merge, review request and stall is said once; a stall again only after new activity and a new quiet stretch (`pulse.stall_after`, default `4h`). A PR that was already quiet when you installed the extension (or when you updated to this version) is never announced, nor is a draft. If `watch` hasn't succeeded in the last 30 minutes (expired token, `gh` gone, paused), the rollup says nothing about which PRs are active or quiet rather than guess.
-- CI is on demand: `/github prs`, "any of my PRs failing CI?", `show PR 40 in justinhe16/resonant`.
+- The hourly pulse's `Workers:` section is a progress rollup (`resonant/extensions/rollup.py`): `Merged: … acme#40 fix login`, `Looks like acme#41 cache layer (~5h quiet) got dropped. You should take a look.`, `Review requested: app#9 bump deps`, and your recently active PRs under `Still working on:`. Each merge, review request and stall is said once; a stall again only after new activity and a new quiet stretch (`pulse.stall_after`, default `4h`). A PR that was already quiet when you installed the extension (or when you updated to this version) is never announced, nor is a draft. If `watch` hasn't succeeded in the last 30 minutes (expired token, `gh` gone, paused), the rollup says nothing about which PRs are active or quiet rather than guess.
+- CI is on demand: `/github prs`, "any of my PRs failing CI?", `show PR 40 in alice/resonant`.
 - The 08:00 briefing still has the `github/summary` line, except when every count is 0 (then it is left out). After updating to the BF-1 version, run `resonant ext update github` so the installed copy reports the all-zero summary as quiet.
 
-To get a text again for one kind of event, teach a trust rule: "text me right away when CI fails in resonant" makes a `notify_now` rule with action `ci_failed` and scope `resonant` (the repo's registered name, its `owner/name` or its name), or scope `github` for every repo. Only a rule naming the event type counts: a `*` action never wakes these events. "just put dori's CI fixes in the digest" (`notify_digest`) does the reverse for a type that texts. `/rules` lists them and `/rules forget <n>` removes one. After updating to this version, run `resonant ext update github` on the Mini (it re-pins the new manifest).
+To get a text again for one kind of event, teach a trust rule: "text me right away when CI fails in resonant" makes a `notify_now` rule with action `ci_failed` and scope `resonant` (the repo's registered name, its `owner/name` or its name), or scope `github` for every repo. Only a rule naming the event type counts: a `*` action never wakes these events. "just put acme's CI fixes in the digest" (`notify_digest`) does the reverse for a type that texts. `/rules` lists them and `/rules forget <n>` removes one. After updating to this version, run `resonant ext update github` on the Mini (it re-pins the new manifest).
 
 ## How `watch` decides
 

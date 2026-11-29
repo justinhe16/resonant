@@ -253,32 +253,32 @@ async def test_a_first_deploy_asks_and_yes_always_means_the_next_one_does_not(
 ) -> None:
     """Irreversible, so a plain ``yes`` would ask again next time: only ``yes always`` (the
     rule it adds) keeps the second deploy from asking."""
-    check = ["--check", "dori-api:deploy:deploy dori-api to prod", "--check-flag=--irreversible"]
+    check = ["--check", "acme-api:deploy:deploy acme-api to prod", "--check-flag=--irreversible"]
     w = make_world(tmp_path, resonant_home, chat, monkeypatch, extra=check,
                    runner_opts={"ask_block_s": 0.5})  # fmt: skip
     async with running(w):
         assert (await w.say(f"/run {REPO} ship the fix")).startswith("On it: R1")
         prompt = await w.next_text()
         assert re.match(
-            r'\[\w\w\] R1 wants to deploy on dori-api: "deploy dori-api to prod" ', prompt
+            r'\[\w\w\] R1 wants to deploy on acme-api: "deploy acme-api to prod" ', prompt
         )
         assert (
             "irreversible" in prompt
-            and "yes always = don't ask before deploy in dori-api" in prompt
+            and "yes always = don't ask before deploy in acme-api" in prompt
         )
         assert prompt.endswith("Reply yes / yes always / no"), prompt
         await until(settled(w, "R1", "waiting"), 20, "the check's wait")
         await asyncio.sleep(1.1)  # chat.db times are whole seconds: reply after the prompt
         added = await ask(w, "yes always", starts("Rule added:"), "the rule")
-        assert added == "Rule added: don't ask before deploy in dori-api (rule 1)"
+        assert added == "Rule added: don't ask before deploy in acme-api (rule 1)"
         await text_like(w, lambda t: bare(t).startswith("R1 opened PR #41"), "R1 done")
         assert prompts(w, "R1")[1].startswith(
-            "Your check (deploy on dori-api: deploy dori-api to prod (irreversible)) is ok: "
+            "Your check (deploy on acme-api: deploy acme-api to prod (irreversible)) is ok: "
             "go ahead."
         )
         [rule] = trust_store.list_rules(w.conn)
         assert (rule.scope, rule.action, rule.effect, rule.created_from) == (
-            "dori-api", "deploy", "allow", "yes always",
+            "acme-api", "deploy", "allow", "yes always",
         )  # fmt: skip
 
         # the next deploy runs straight through: no prompt, the check answers ok at once
@@ -286,7 +286,7 @@ async def test_a_first_deploy_asks_and_yes_always_means_the_next_one_does_not(
         await ask(w, f"/run {REPO} ship the next fix", starts("On it: R2"), "R2 started")
         await text_like(w, opened("R2"), "R2 done")
         [call] = cli_calls(w, "R2")
-        assert call["argv"][:5] == ["check", "--system", "dori-api", "--action", "deploy"]
+        assert call["argv"][:5] == ["check", "--system", "acme-api", "--action", "deploy"]
         assert call["rc"] == 0, call
         assert not [t for t in w.texts()[before:] if "wants to" in t]
         assert len(prompts(w, "R2")) == 1  # one turn: it never waited
@@ -341,15 +341,15 @@ async def test_a_scratch_run_has_no_repo_no_token_and_reports_in_the_digest(
 ) -> None:
     w = make_world(tmp_path, resonant_home, chat, monkeypatch, scenario="scratch")
     async with running(w):
-        manual = "do a manual db update in dori: end acme's trial on friday"
+        manual = "do a manual db update in acme: end initech's trial on friday"
         w.claude(calls=[{"name": "start_run", "args": {"ask": manual}}], answer="Working on it.")
-        started = await ask(w, "do a manual db update in dori: end acme's trial on friday",
+        started = await ask(w, "do a manual db update in acme: end initech's trial on friday",
                             starts("Working on it."), "the ack")  # fmt: skip
         assert "On it: R1 ·" not in started and "/cancel R1" not in started
         await until(settled(w, "R1", "done"), 60, "R1 done")
         await until(line_is(w, "R1", starts("R1 done")), 20, "R1's digest line")
         run = w.run()
-        assert not run.repo and run.ask.startswith("do a manual db update in dori")
+        assert not run.repo and run.ask.startswith("do a manual db update in acme")
         scratch = w.settings.runner.code_dir / ".scratch" / "R1"
         assert json.loads((w.tmp() / "argv.json").read_text())[0]["cwd"] == str(scratch)
         assert (scratch / "notes.md").exists()

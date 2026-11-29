@@ -66,10 +66,10 @@ worker; the turn that sees it is tainted, as after a run's outcome.
 
 The heartbeat (PER-303, ``pulse.heartbeat: {room, quiet_hours}``; ``room: null``, the default,
 is off and changes nothing): after the owner step, whether or not it sent anything, the same
-job posts one code-built line to the room (``ChannelHub.post_room``, Cori's
-``channels.slack.rooms.pulse``, ``#voyager-pulse``): ``✓ Cori up · healthy · running R12, R14 ·
+job posts one code-built line to the room (``ChannelHub.post_room``, Team's
+``channels.slack.rooms.pulse``, ``#team-pulse``): ``✓ Team up · healthy · running R12, R14 ·
 next job J3 at 14:00`` (``idle``; the next job only once PER-298's ``registered_jobs`` exist),
-``⏸ Cori paused · …`` while paused, then ``⚠ <check>: degraded since <time>`` lines (at most 5,
+``⏸ Team paused · …`` while paused, then ``⚠ <check>: degraded since <time>`` lines (at most 5,
 ``+N more``) and ``Waiting: 2 approvals (oldest 40m)``; under 500 characters. It needs only the
 room (no owner, no iMessage), posts in the briefing hour, and inside the quiet hours unless
 ``quiet_hours: true``. With it on the job ``runs_while_paused`` and skips the owner step while
@@ -146,7 +146,7 @@ def manual_dedupe_key(local: datetime) -> str:
 
 
 def item_line(item: store.Item, max_chars: int = LINE_MAX) -> str:
-    """One item as a line: ``[dori] ✓ Dori recovered``, ``[trader] 🔴 PnL ...``; a core item
+    """One item as a line: ``[acme] ✓ Acme recovered``, ``[trader] 🔴 PnL ...``; a core item
     has no ``[name]`` prefix (its title carries its own symbol)."""
     mark = ""
     if item.cleared and item.source != CORE:
@@ -853,8 +853,8 @@ def heartbeat_text(
 ) -> str:
     """The heartbeat, code-built from the store (no voice), at most ``HEARTBEAT_MAX_CHARS``.
 
-    ``✓ Cori up · healthy · running R12, R14 · next job J3 at 14:00`` (``idle`` with no run;
-    the next job only when PER-298's registered jobs exist), ``⏸ Cori paused · …`` while
+    ``✓ Team up · healthy · running R12, R14 · next job J3 at 14:00`` (``idle`` with no run;
+    the next job only when PER-298's registered jobs exist), ``⏸ Team paused · …`` while
     paused. Then a ``⚠ <check>: degraded since <time>`` line per degraded or failing health row
     (at most 5, then ``+N more``; Slack's own ``slack`` row among them; PER-313: ``⚠ secrets:
     failing since …`` once a secret has expired) and ``Waiting: 2 approvals

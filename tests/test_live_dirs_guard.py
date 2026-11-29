@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from resonant.config import load_settings
@@ -61,25 +62,56 @@ def test_reads_and_temp_paths_are_not_flagged(
     assert live_dir_touches == []
 
 
-def test_every_instance_home_and_coris_dirs_are_caught(
-    real_home: Path, live_dir_touches: list[str]
-) -> None:
-    """PER-290: ``~/.resonant-<name>`` (any instance's home) and ``~/cori`` (Cori's run and
-    code dirs) are guarded like ``~/.resonant``."""
-    sys.audit("sqlite3.connect", str(real_home / ".resonant-cori" / "resonant.db"))
-    sys.audit("open", str(real_home / ".resonant-cori" / "config.yaml"), "w", os.O_WRONLY)
+def test_every_instance_home_is_caught(real_home: Path, live_dir_touches: list[str]) -> None:
+    """PER-290: ``~/.resonant-<name>`` (any instance's home) is guarded like ``~/.resonant``,
+    whether or not it exists."""
+    sys.audit("sqlite3.connect", str(real_home / ".resonant-team" / "resonant.db"))
+    sys.audit("open", str(real_home / ".resonant-team" / "config.yaml"), "w", os.O_WRONLY)
     sys.audit("os.mkdir", str(real_home / ".resonant-other" / "logs"), 0o700, -1)
-    sys.audit("os.mkdir", str(real_home / "cori" / "runs" / "R1"), 0o700, -1)
-    sys.audit("subprocess.Popen", "git", ["git", "status"], str(real_home / "cori" / "code"), None)
     caught = list(live_dir_touches)
     live_dir_touches.clear()
-    assert len(caught) == 5, caught
+    assert len(caught) == 3, caught
+
+
+def test_each_instance_s_run_and_code_dirs_are_derived(
+    tmp_path: Path, derive_instance_dirs: Callable[[str], list[str]]
+) -> None:
+    """PER-358: another instance's ``~/<name>`` comes from its home or its daemon plist, never
+    a name in the guard: ``~/.resonant-team`` means ``~/team``, an installed
+    ``com.resonant.ops.daemon`` means ``~/ops``; the default instance and non-names don't."""
+    home = tmp_path / "fake-home"
+    for d in (".resonant", ".resonant-team", ".resonant-", ".resonant-Bad", "team", "code"):
+        (home / d).mkdir(parents=True)
+    (home / ".resonant-file").write_text("not a home")
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    for plist in ("com.resonant.daemon", "com.resonant.ops.daemon", "com.resonant.team.daemon",
+                  "com.resonant.ollama", "com.other.x.daemon"):  # fmt: skip
+        (agents / f"{plist}.plist").write_text("")
+    assert derive_instance_dirs(str(home)) == ["ops", "team"]
+    assert derive_instance_dirs(str(tmp_path / "missing")) == []
+
+
+def test_the_derived_dirs_are_guarded(
+    real_home: Path,
+    protected_roots: tuple[str, ...],
+    derive_instance_dirs: Callable[[str], list[str]],
+    live_dir_touches: list[str],
+) -> None:
+    """Whatever instances this machine has, their ``~/<name>`` dirs are in the guard."""
+    names = derive_instance_dirs(str(real_home))
+    for name in names:
+        assert str(real_home / name) in protected_roots
+        sys.audit("os.mkdir", str(real_home / name / "runs" / "R1"), 0o700, -1)
+    caught = list(live_dir_touches)
+    live_dir_touches.clear()
+    assert len(caught) == len(names), caught
 
 
 def test_names_that_only_look_like_an_instance_home_are_not_flagged(
     real_home: Path, live_dir_touches: list[str]
 ) -> None:
     sys.audit("os.mkdir", str(real_home / ".resonant-"), 0o700, -1)  # no name after the dash
-    sys.audit("os.mkdir", str(real_home / "notes" / ".resonant-cori"), 0o700, -1)  # not ~/
-    sys.audit("os.mkdir", str(real_home / "coriander"), 0o700, -1)
+    sys.audit("os.mkdir", str(real_home / "notes" / ".resonant-team"), 0o700, -1)  # not ~/
+    sys.audit("os.mkdir", str(real_home / "teamwork"), 0o700, -1)
     assert live_dir_touches == []

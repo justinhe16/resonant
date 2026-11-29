@@ -2,7 +2,7 @@
 
 An action that Resonant can be asked for by more than one path (a run's ``resonant check``,
 the brain's tool call, a job) has one identity: the system, the verb and the target,
-``github merge jhe/dori#2`` (``Action.key``). Every approval for such an action records it
+``github merge alice/acme#2`` (``Action.key``). Every approval for such an action records it
 (``approvals.action_key`` / ``action_target``, migration 022), so:
 
 - Before a new approval for an action opens, the gate (``PolicyGate._ask``) and the trust
@@ -20,7 +20,7 @@ the brain's tool call, a job) has one identity: the system, the verb and the tar
   (an approved check for it)? Only a merge with no such record keeps the ⚠ alert.
 
 A worker-requestable extension tool (PER-296, ``resonant request``) is an action too: the
-extension, the tool and its args (``dori prod_deploy commit=abc``), so two runs asking for
+extension, the tool and its args (``acme prod_deploy commit=abc``), so two runs asking for
 the same deploy share one approval and the second is pointed to the first.
 
 The identities are code-built from registered tools' args and the run's registered repo,
@@ -62,7 +62,7 @@ _PLAIN = re.compile(r"[A-Za-z0-9._:/@+#-]+")  # a value shown bare; anything els
 
 @dataclass(frozen=True)
 class Action:
-    """One action's identity: ``github merge jhe/dori#2``."""
+    """One action's identity: ``github merge alice/acme#2``."""
 
     system: str
     verb: str
@@ -74,7 +74,7 @@ class Action:
 
 
 def pr_target(repo: object, number: object) -> str | None:
-    """``jhe/dori#2`` for a repo slug and PR number, or None if they aren't one."""
+    """``alice/acme#2`` for a repo slug and PR number, or None if they aren't one."""
     if not isinstance(repo, str) or isinstance(number, bool) or not isinstance(number, int):
         return None
     slug = repo.strip().lower()

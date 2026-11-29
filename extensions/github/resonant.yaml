@@ -10,7 +10,7 @@ version: 1
 description: Your GitHub pull requests; open PRs, CI failures and fixes, review requests.
 examples:
   - any of my PRs failing CI?
-  - show PR 40 in justinhe16/resonant
+  - show PR 40 in alice/resonant
   - what's waiting on my review on github
 secrets: [token]
 bins: [gh]                             # pinned at install, given as RESONANT_BIN_GH (never PATH)

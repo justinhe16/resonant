@@ -51,7 +51,7 @@ error raises.
 
 Another instance's alerts (PER-301). :meth:`Pulse.ingest_instance` (personal Resonant's
 ``POST /api/notify-owner``) stores an urgent item of source ``instance:<name>`` and takes the
-same urgent path (step 4), rendered ``[Cori] 🔴 <title>``, deduped by the item's fingerprint;
+same urgent path (step 4), rendered ``[Team] 🔴 <title>``, deduped by the item's fingerprint;
 each sent text is also recorded in ``system_texts`` (``outside``), so the brains can answer
 about it. On an instance with ``notify_owner`` (``bridge``), :meth:`Pulse.route` forwards each
 urgent item it would send to personal Resonant too (``notify_owner.OwnerBridge``).
@@ -116,13 +116,13 @@ def urgent_mark(item: items.Item) -> str:
 
 
 def instance_source(instance: str) -> str:
-    """The pulse source of another instance's alerts: ``instance:cori``."""
+    """The pulse source of another instance's alerts: ``instance:team``."""
     return INSTANCE_PREFIX + instance
 
 
 def source_label(source: str) -> str | None:
     """The code-built prefix name of a source: None for ``core``, the instance's name
-    capitalized for ``instance:<name>`` (``[Cori]``, as ``instance.display_name`` defaults),
+    capitalized for ``instance:<name>`` (``[Team]``, as ``instance.display_name`` defaults),
     else the extension name."""
     if source == "core":
         return None
@@ -133,7 +133,7 @@ def source_label(source: str) -> str | None:
 
 def render_item(item: items.Item, mark: str = "", max_chars: int = 300) -> str:
     """``[source] <mark> <title>`` for a stored item (its title is already cleaned, so it is
-    not cleaned again). ``core`` items get no prefix; ``instance:cori`` items ``[Cori]``."""
+    not cleaned again). ``core`` items get no prefix; ``instance:team`` items ``[Team]``."""
     text = f"{mark} {item.title}" if mark else item.title
     return render_clean(source_label(item.source), text, max_chars)
 
@@ -220,8 +220,8 @@ class Pulse:
     ) -> tuple[Outcome, str | None]:
         """PER-301: an urgent alert from another instance on this user (``POST
         /api/notify-owner``), stored as an item of source ``instance:<name>`` and sent like an
-        extension's urgent report: ``[Cori] 🔴 <title>`` once per fingerprint (``✓`` for
-        ``clear``), held while paused or muted (``/ext mute cori``) or over the per-hour cap.
+        extension's urgent report: ``[Team] 🔴 <title>`` once per fingerprint (``✓`` for
+        ``clear``), held while paused or muted (``/ext mute team``) or over the per-hour cap.
         A sent text is recorded in ``system_texts`` (kind ``pulse``, ``outside``) so the brains
         see it as Resonant's own turn. Returns the outcome and the hold reason."""
         source = instance_source(instance)

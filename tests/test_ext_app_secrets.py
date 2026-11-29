@@ -48,7 +48,7 @@ from resonant_sdk.tool import APP_READ_DEFAULT, AppToken
 REPO = Path(__file__).resolve().parents[1]
 GITHUB = REPO / "extensions/github"
 FAKE_GH = REPO / "tests/fixtures/fake_gh.py"
-DORI = "dori-app-code/voyager-web"
+ACME = "acme/web"
 STATIC = "static-pat-not-real-0123456789"
 HEAD = "a1b2c3d" + "0" * 33
 APP_CFG = {"app_id": APP_ID, "installation_id": INSTALLATION_ID}
@@ -99,7 +99,7 @@ async def test_lease_reads_the_keychain_when_nothing_is_minted() -> None:
 async def test_lease_mints_a_mapped_ref_and_releases_it_however_the_block_ends() -> None:
     minter = FakeMinter({"gh/token"})
     store = SecretStore(FakeKeychain(items={"gh/other": "other-value-1"}), minter=minter)
-    scope = MintScope(DORI, {"pull_requests": "write"})
+    scope = MintScope(ACME, {"pull_requests": "write"})
     with pytest.raises(RuntimeError):
         async with store.lease("gh", ["token", "other"], scope) as env:
             assert env == {
@@ -131,9 +131,9 @@ async def test_env_for_refuses_a_minted_ref() -> None:
 
 
 def test_mint_scope_from_the_spec_and_args() -> None:
-    assert mint_scope(None, {"repo": DORI}) == MintScope()
+    assert mint_scope(None, {"repo": ACME}) == MintScope()
     app = AppToken(repo="repo", permissions={"contents": "write"})
-    assert mint_scope(app, {"repo": DORI}) == MintScope(DORI, {"contents": "write"})
+    assert mint_scope(app, {"repo": ACME}) == MintScope(ACME, {"contents": "write"})
     assert mint_scope(app, {"repo": 7}).repo == ""  # never widened to every repo
     wide = mint_scope(AppToken(), {})
     assert wide.repo is None and dict(wide.permissions) == dict(APP_READ_DEFAULT)
@@ -152,14 +152,14 @@ def app_store(api: FakeGitHubApi) -> tuple[SecretStore, GitHubAppMinter]:
 
 async def test_minter_scopes_to_the_calls_repo_and_revokes_after() -> None:
     api = FakeGitHubApi()
-    api.account = "dori-app-code"
+    api.account = "acme"
     store, _ = app_store(api)
-    scope = MintScope(DORI, {"contents": "write", "pull_requests": "write"})
+    scope = MintScope(ACME, {"contents": "write", "pull_requests": "write"})
     async with store.lease("github", ["token"], scope) as env:
         assert env == {"RESONANT_SECRET_TOKEN": minted_token(1)}
         assert api.revoked == []
     (mint,) = api.mints
-    assert mint["repositories"] == ["voyager-web"]
+    assert mint["repositories"] == ["web"]
     assert mint["permissions"] == {
         "metadata": "read", "contents": "write", "pull_requests": "write",
     }  # fmt: skip
@@ -187,7 +187,7 @@ async def test_minter_refuses_a_grant_beyond_the_request_and_revokes_it() -> Non
     assert api.revoked == [minted_token(1)]
 
 
-@pytest.mark.parametrize("repo", ["", "voyager-web", "a/b/c", "dori/..", "-x/y z"])
+@pytest.mark.parametrize("repo", ["", "web", "a/b/c", "acme/..", "-x/y z"])
 async def test_minter_refuses_a_repo_that_isnt_owner_name_without_asking(repo: str) -> None:
     api = FakeGitHubApi()
     store, _ = app_store(api)
@@ -202,7 +202,7 @@ async def test_minter_failure_names_githubs_reason_and_no_value() -> None:
     api.fail_mint = (404, "Not Found")
     store, _ = app_store(api)
     with pytest.raises(SecretUnavailable) as caught:
-        async with store.lease("github", ["token"], MintScope(DORI, {"contents": "read"})):
+        async with store.lease("github", ["token"], MintScope(ACME, {"contents": "read"})):
             pytest.fail("never runs")
     assert "secret github/token unavailable: asking GitHub as the App failed (HTTP 404)" in str(
         caught.value
@@ -212,10 +212,10 @@ async def test_minter_failure_names_githubs_reason_and_no_value() -> None:
 
 async def test_a_failed_revoke_is_logged_and_never_raised(caplog: pytest.LogCaptureFixture) -> None:
     api = FakeGitHubApi()
-    api.account = "dori-app-code"
+    api.account = "acme"
     api.fail_revoke = True
     store, _ = app_store(api)
-    async with store.lease("github", ["token"], MintScope(DORI, {"pull_requests": "read"})):
+    async with store.lease("github", ["token"], MintScope(ACME, {"pull_requests": "read"})):
         pass
     assert "extension token not revoked" in caplog.text
     assert minted_token(1) not in caplog.text
@@ -371,7 +371,7 @@ class Instance:
 
 def gh_world(token: str, *tokens: str) -> dict[str, Any]:
     pr = {
-        "number": 159, "title": "Voyager onboarding", "url": f"https://github.com/{DORI}/pull/159",
+        "number": 159, "title": "Acme onboarding", "url": f"https://github.com/{ACME}/pull/159",
         "state": "OPEN", "isDraft": False, "author": {"login": "bob"},
         "headRefName": "onboarding", "headRefOid": HEAD, "baseRefName": "main",
         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
@@ -381,30 +381,30 @@ def gh_world(token: str, *tokens: str) -> dict[str, Any]:
     return {
         "token": token,
         "tokens": list(tokens),
-        "prs": {f"{DORI}#159": pr},
+        "prs": {f"{ACME}#159": pr},
         "api": {
-            f"repos/{DORI}/pulls/159/files": [
+            f"repos/{ACME}/pulls/159/files": [
                 {"filename": "a.ts", "status": "modified", "additions": 1, "deletions": 0,
                  "patch": "+a"}
             ],
-            f"repos/{DORI}/pulls/159/reviews": [
+            f"repos/{ACME}/pulls/159/reviews": [
                 {"user": {"login": "ana"}, "state": "APPROVED", "body": "ship it",
                  "submitted_at": "2026-11-24T10:00:00Z", "commit_id": HEAD}
             ],
-            f"repos/{DORI}/pulls/159/comments": [],
-            f"repos/{DORI}/issues/159/comments": [],
+            f"repos/{ACME}/pulls/159/comments": [],
+            f"repos/{ACME}/issues/159/comments": [],
             "installation/repositories": {"total_count": 3, "repositories": []},
         },
     }  # fmt: skip
 
 
 async def read_review_merge(inst: Instance) -> list[ToolResult]:
-    """Read PR 159's checks, reviews and diff, then merge it: what Bob asked Cori for."""
+    """Read PR 159's checks, reviews and diff, then merge it: what Bob asked Team for."""
     out = [
-        await inst.call("pr", {"repo": DORI, "number": 159}),
-        await inst.call("pr_comments", {"repo": DORI, "number": 159}),
-        await inst.call("pr_diff", {"repo": DORI, "number": 159}),
-        await inst.call("merge_pr", {"repo": DORI, "number": 159, "head_sha": HEAD}),
+        await inst.call("pr", {"repo": ACME, "number": 159}),
+        await inst.call("pr_comments", {"repo": ACME, "number": 159}),
+        await inst.call("pr_diff", {"repo": ACME, "number": 159}),
+        await inst.call("merge_pr", {"repo": ACME, "number": 159, "head_sha": HEAD}),
     ]
     for r in out:
         assert r.ok, (r.error, r.notice, r.reason)
@@ -412,7 +412,7 @@ async def read_review_merge(inst: Instance) -> list[ToolResult]:
     assert pr["author"] == "bob" and pr["ci"] == "passing" and pr["checks"][0]["name"] == "ci"
     assert comments["review_states"] == {"ana": "approved"}
     assert diff["files"][0]["patch"] == "+a"
-    assert merged["summary"] == "merged voyager-web#159 (squash) at a1b2c3d"
+    assert merged["summary"] == "merged web#159 (squash) at a1b2c3d"
     return out
 
 
@@ -427,7 +427,7 @@ async def test_an_instance_with_the_app_reads_reviews_checks_diff_and_merges(
     kc = FakeKeychain(items={GITHUB_APP_KEY_REF: private_pem_one_line()})  # no github/token
     inst = Instance(settings, db, tmp_path, kc)
     api = FakeGitHubApi()
-    api.account = "dori-app-code"
+    api.account = "acme"
     minter = inst.store.minter
     assert isinstance(minter, GitHubAppMinter) and minter.mints("github/token")
     # The wiring's App, pointed at the fake GitHub API.
@@ -436,8 +436,8 @@ async def test_an_instance_with_the_app_reads_reviews_checks_diff_and_merges(
 
     results = await read_review_merge(inst)
 
-    # One token per call, each for voyager-web only, each revoked once its call returned.
-    assert [m["repositories"] for m in api.mints] == [["voyager-web"]] * 4
+    # One token per call, each for web only, each revoked once its call returned.
+    assert [m["repositories"] for m in api.mints] == [["web"]] * 4
     assert api.revoked == api.tokens == [minted_token(n) for n in range(1, 5)]
     reads = [m["permissions"] for m in api.mints[:3]]
     assert all(set(p.values()) == {"read"} for p in reads)

@@ -1,5 +1,5 @@
 """Alert channels: ntfy (push to the phone), a generic JSON webhook (plan §1 D6) and a Slack
-Incoming Webhook for one instance (PER-305: Cori's alerts in #voyager-pulse)."""
+Incoming Webhook for one instance (PER-305: Team's alerts in #team-pulse)."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class Alert:
     at: datetime
     # The instance the incident is about; None for read_error (about the relay itself).
     instance: str | None = None
-    # One code-built line naming the instance ("Cori: no snapshot for 7m (last 14:02 UTC)"),
+    # One code-built line naming the instance ("Team: no snapshot for 7m (last 14:02 UTC)"),
     # what Slack posts. Empty means the title is used.
     summary: str = ""
 
@@ -80,7 +80,7 @@ class WebhookNotifier:
 
 
 class SlackWebhookNotifier:
-    """POSTs `{"text": "🔴 Cori: …"}` to one instance's Slack Incoming Webhook. The URL is a
+    """POSTs `{"text": "🔴 Team: …"}` to one instance's Slack Incoming Webhook. The URL is a
     secret (config.check_slack_webhook checked it); it is never logged, and http.HttpError
     messages never contain it."""
 

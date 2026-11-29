@@ -4,7 +4,7 @@ import { absolute } from "@/lib/time";
 import type { Normalized } from "@/types";
 
 /**
- * PER-306: the Resonant instances this page can show (personal Resonant, Cori). Locally the
+ * PER-306: the Resonant instances this page can show (personal Resonant, Team). Locally the
  * daemon lists them (`GET /api/instances`: itself first, then its `instances:` config) and
  * proxies each other one's snapshot over loopback (`/api/instances/<name>/dashboard`), so the
  * page stays same-origin. Remotely they are the rows of `snapshot_latest`. One instance (or
@@ -79,7 +79,7 @@ export async function loadLocalInstances(fetchImpl: typeof fetch = fetch): Promi
 }
 
 /** Another instance's snapshot through this daemon's loopback proxy. A 502 says since when it
- * hasn't answered: "Cori isn't answering (since 11/20/2026, 9:30:00 AM)". */
+ * hasn't answered: "Team isn't answering (since 11/20/2026, 9:30:00 AM)". */
 export async function loadProxied(
   inst: InstanceRef,
   signal?: AbortSignal,

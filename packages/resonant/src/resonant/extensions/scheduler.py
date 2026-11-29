@@ -386,7 +386,7 @@ _PR_CLOSED_EVENTS = frozenset({"pr_merged", "pr_closed"})
 
 
 def _closed_pr(ext: str, etype: str, data: object) -> str | None:
-    """``jhe/dori#2`` for the github watch's ``pr_merged``/``pr_closed``, else None."""
+    """``alice/acme#2`` for the github watch's ``pr_merged``/``pr_closed``, else None."""
     if ext != action_ids.GITHUB or etype not in _PR_CLOSED_EVENTS or not isinstance(data, dict):
         return None
     fields = cast(dict[str, object], data)

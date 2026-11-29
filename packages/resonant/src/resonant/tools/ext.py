@@ -226,8 +226,8 @@ def _core_jobs(ctx: BuiltinContext, now: datetime) -> list[dict[str, Any]]:
 
 
 def _instance_source(ctx: BuiltinContext, name: str) -> str | None:
-    """PER-301: ``/ext mute cori`` mutes the alerts another instance sends through
-    ``/api/notify-owner`` (pulse source ``instance:cori``), once it has sent one."""
+    """PER-301: ``/ext mute team`` mutes the alerts another instance sends through
+    ``/api/notify-owner`` (pulse source ``instance:team``), once it has sent one."""
     if not NAME_RE.fullmatch(name):
         return None
     source = instance_source(name)

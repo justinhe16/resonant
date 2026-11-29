@@ -136,13 +136,13 @@ def test_a_job_is_ext_slash_job(db: sqlite3.Connection) -> None:
 
 def test_a_watch_check(db: sqlite3.Connection) -> None:
     now = utcnow()
-    w = watches.create(db, principal=OWNER, what="PR 12 on dori merged", check_kind="tool",
+    w = watches.create(db, principal=OWNER, what="PR 12 on acme merged", check_kind="tool",
                        op="contains", interval_s=300, now=now, expires_at=now + timedelta(days=1),
                        extension="github", tool="pr_status", value="merged")  # fmt: skip
     tid = task_store.insert_task(
         db, _new("watch", "watch", checkpoint={"watch": w.id, "title": f"watch {w.code}"})
     )
-    assert _task(db, tid) == (f"Watch W{w.id}: PR 12 on dori merged", 0)
+    assert _task(db, tid) == (f"Watch W{w.id}: PR 12 on acme merged", 0)
 
 
 def test_a_run_is_its_run_title(db: sqlite3.Connection) -> None:

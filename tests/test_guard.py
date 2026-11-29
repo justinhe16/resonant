@@ -268,13 +268,13 @@ def test_the_pending_ask_guard_drops_only_asks_for_a_yes() -> None:
     ],
 )
 def test_denials_and_conditional_promises_dont_claim(reply: str) -> None:
-    # Cori 2026-11-25: an honest "nothing changed" answer was swapped for the fallback.
-    assert not claims_done(reply, "robot surf DORI-1173 please")
+    # Team 2026-11-25: an honest "nothing changed" answer was swapped for the fallback.
+    assert not claims_done(reply, "robot surf ACME-1173 please")
 
 
 def test_a_real_claim_next_to_a_conditional_still_counts() -> None:
     reply = "I started R4. Once it's done, I'll post the PR."
-    assert claims_done(reply, "robot surf DORI-1173 please")
+    assert claims_done(reply, "robot surf ACME-1173 please")
 
 
 # --- PER-340: brain.reply_guard ---------------------------------------------------------------

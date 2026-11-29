@@ -175,10 +175,10 @@ async def test_the_remote_tier_leaves_with_its_text(db: sqlite3.Connection) -> N
     assert fake.stored == [data]
 
 
-async def test_cori_pushes_as_cori_with_members_words_marked_and_scrubbed(
+async def test_team_pushes_as_team_with_members_words_marked_and_scrubbed(
     db: sqlite3.Connection,
 ) -> None:
-    """PER-304: a Cori daemon sends ``p_instance: cori`` and a snapshot that names it; a Slack
+    """PER-304: a Team daemon sends ``p_instance: team`` and a snapshot that names it; a Slack
     member's words are marked outside and go through the same redaction, and nothing
     secret-shaped is left in what is sent."""
     from resonant.loop.types import NewTask
@@ -193,8 +193,8 @@ async def test_cori_pushes_as_cori_with_members_words_marked_and_scrubbed(
     run = runs.create(db, repo="", ask=f"ship it, token {ghp}", principal="teammate",
                       session_id="s", max_seconds=60)  # fmt: skip
     runs.update(db, run.code, task_id=tid)
-    settings = load_settings(instance={"name": "cori"})
-    assert settings.instance.display_name == "Cori"
+    settings = load_settings(instance={"name": "team"})
+    assert settings.instance.display_name == "Team"
 
     async def snapshot(redactor: Redactor) -> Snapshot:
         return build_snapshot(db, settings, started_at=T0, now=utcnow(), version="abcdef12",
@@ -215,9 +215,9 @@ async def test_cori_pushes_as_cori_with_members_words_marked_and_scrubbed(
     [request] = fake.requests
     raw = request.content.decode()
     body = json.loads(raw)
-    assert body["p_instance"] == "cori"
+    assert body["p_instance"] == "team"
     data = body["p_data"]
-    assert data["instance"] == {"name": "cori", "display_name": "Cori"}
+    assert data["instance"] == {"name": "team", "display_name": "Team"}
     [task] = data["tasks"]["items"]
     assert task["outside"] == ["title"] and task["title"].startswith("deploy with ")
     [item] = data["runs"]["items"]

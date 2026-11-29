@@ -21,7 +21,7 @@ deleted. Anything else, such as a pre-migration copy taken by hand at deploy tim
 ``backups/pre-restore/`` copies ``restore`` makes, is never touched.
 
 Names per instance (PER-290): the default instance's copies are ``resonant-YYYY-MM-DD.db`` as
-always; any other instance names its copies ``<name>-YYYY-MM-DD.db`` (``cori-…``), and
+always; any other instance names its copies ``<name>-YYYY-MM-DD.db`` (``team-…``), and
 listing and pruning match only the instance's own prefix (``prefix_of``), so two instances
 may share a ``backup.extra_dir`` and each keeps and prunes only its own files.
 

@@ -57,7 +57,7 @@ CORE = [s for s in BUILTIN_SPECS if s.name in ("list_runs", "remember", "system_
 # The stable prefix with CORE and no facts. Changing BRAIN_SYSTEM or the prefix layout changes
 # this on purpose: update it in the same change.
 PINNED_PREFIX_HASH = (
-    "a94f9d56373d3762"  # PER-270: assistant turns include Resonant's own texts; <known>
+    "a0d3e2464b6d0344"  # PER-358: neutral example names in the core tool descriptions
 )
 
 
@@ -99,14 +99,14 @@ def test_prefix_is_byte_identical_across_turns(db: sqlite3.Connection, settings:
     (system, tools, facts) is the same bytes, so Ollama reuses its KV cache."""
     facts = FactStore(facts_dir(settings.home))
     facts.remember("tz", "owner is in LA")
-    first_id = message(db, "where is mycelium?")
+    first_id = message(db, "where is finances?")
     first = build_context(
-        db, settings, principal=OWNER, principals=PRINCIPALS, text="where is mycelium?",
+        db, settings, principal=OWNER, principals=PRINCIPALS, text="where is finances?",
         event_id=first_id, started_at=utcnow(), facts=facts, runner_missing=[],
     )  # fmt: skip
-    db.execute('UPDATE tasks SET checkpoint = \'{"reply": "~/code/mycelium"}\'')
+    db.execute('UPDATE tasks SET checkpoint = \'{"reply": "~/code/finances"}\'')
     run = runs.create(
-        db, repo="dori", ask="fix it", principal=OWNER, session_id="s", max_seconds=60
+        db, repo="acme", ask="fix it", principal=OWNER, session_id="s", max_seconds=60
     )
     runs.update(db, run.code, status="running")
     second_id = message(db, "and what's R1 doing?")
@@ -217,11 +217,11 @@ def test_member_gets_no_facts_and_a_header_briefing(
 ) -> None:
     facts = FactStore(facts_dir(settings.home))
     facts.remember("secret-plan", "owner only")
-    repo_store.add(db, "own/dori", base="main", source="test", name="dori")
+    repo_store.add(db, "own/acme", base="main", source="test", name="acme")
     current = message(db, "hi", principal=MEMBER)
     msgs = _context(db, settings, "hi", current, principal=MEMBER, facts=facts)
     joined = "\n".join(m["content"] for m in msgs)
-    assert "secret-plan" not in joined and "dori" not in joined and "Repos" not in joined
+    assert "secret-plan" not in joined and "acme" not in joined and "Repos" not in joined
 
 
 def test_no_event_means_no_history(db: sqlite3.Connection, settings: Settings) -> None:
@@ -234,10 +234,10 @@ def test_no_event_means_no_history(db: sqlite3.Connection, settings: Settings) -
 
 
 def _seed_world(db: sqlite3.Connection, tmp_path: Path) -> None:
-    repo_store.add(db, "own/dori", base="main", source="test", name="dori", ci=True)
+    repo_store.add(db, "own/acme", base="main", source="test", name="acme", ci=True)
     repo_store.add(db, "own/site", base="main", source="test", name="site", mode="fork")
     repo_store.set_path(db, "own/site", tmp_path / "elsewhere" / "site")
-    live = runs.create(db, repo="dori", ask="fix the <b>flaky</b> test", principal=OWNER,
+    live = runs.create(db, repo="acme", ask="fix the <b>flaky</b> test", principal=OWNER,
                        session_id="s1", max_seconds=60)  # fmt: skip
     runs.update(
         db,
@@ -252,18 +252,18 @@ def _seed_world(db: sqlite3.Connection, tmp_path: Path) -> None:
     runs.update(db, asking.code, status="waiting", wait_reason="question")
     questions.ask(db, asking.code, "ask", "Which db?\x1b[2J", options=["sqlite", "pg"],
                   at=utcnow())  # fmt: skip
-    done = runs.create(db, repo="dori", ask="bump deps", principal=OWNER, session_id="s3",
+    done = runs.create(db, repo="acme", ask="bump deps", principal=OWNER, session_id="s3",
                        max_seconds=60)  # fmt: skip
     runs.update(db, done.code, status="running")
-    runs.finish(db, done.code, "ready", pr_number=12, pr_url="https://github.com/own/dori/pull/12")
-    old = runs.create(db, repo="dori", ask="ancient", principal=OWNER, session_id="s4",
+    runs.finish(db, done.code, "ready", pr_number=12, pr_url="https://github.com/own/acme/pull/12")
+    old = runs.create(db, repo="acme", ask="ancient", principal=OWNER, session_id="s4",
                       max_seconds=60)  # fmt: skip
     runs.update(db, old.code, status="done", ended_at=utcnow() - timedelta(days=3))
     task_id = insert_task(db, NewTask(kind="chat", runner="local", priority=1, principal=OWNER))
     ap.insert_approval(
         db,
         ap.NewApproval(task_id=task_id, intent_hash="h", tool="merge_run", effect=Effect.WRITE,
-                       level=Level.L2, summary="merge R3: PR #12 in dori", approvers=(OWNER,),
+                       level=Level.L2, summary="merge R3: PR #12 in acme", approvers=(OWNER,),
                        code="K4", expires_at=utcnow() + timedelta(hours=1), requested_by=OWNER),
         utcnow(),
     )  # fmt: skip
@@ -276,16 +276,16 @@ def test_briefing_sections(db: sqlite3.Connection, settings: Settings, tmp_path:
     assert text.startswith("Resonant ") and ", up 3h 0m." in text
     assert "Dry run is on" in text  # the default
     # NULL path: code_dir/name; the slug is what the github tools take (BR-9)
-    assert f"dori (own/dori): {tmp_path / 'code' / 'dori'} (push, CI)" in text
+    assert f"acme (own/acme): {tmp_path / 'code' / 'acme'} (push, CI)" in text
     assert f"site (own/site): {tmp_path / 'elsewhere' / 'site'} (fork)" in text
-    assert 'R1 (dori) running · "fix the b flaky /b test" · for 12m' in text
+    assert 'R1 (acme) running · "fix the b flaky /b test" · for 12m' in text
     assert "Remote Control https://claude.ai/code/session_abc" in text
     assert "note: running pytest" in text
     assert "R2 (no repo) waiting (your answer) · " in text
     assert 'R2 (no repo) asks: "Which db?[2J" [sqlite / pg]' in text
-    assert 'R3 (dori) ready · "bump deps"' in text and "PR #12 https://github.com" in text
+    assert 'R3 (acme) ready · "bump deps"' in text and "PR #12 https://github.com" in text
     assert "R4" not in text  # ended three days ago
-    assert "merge R3: PR #12 in dori (L2, expires" in text
+    assert "merge R3: PR #12 in acme (L2, expires" in text
     assert "K4" not in text  # approval codes never reach the model
     assert "\x1b" not in text and "<" not in text and ">" not in text
     assert "Workers aren't set up" not in text
@@ -327,7 +327,7 @@ def test_briefing_health_flags_and_runner(db: sqlite3.Connection, settings: Sett
 def test_briefing_budget_trims_with_more(db: sqlite3.Connection, settings: Settings) -> None:
     now = utcnow()
     for i in range(40):
-        run = runs.create(db, repo="dori", ask=f"task {i} " + "w" * 200, principal=OWNER,
+        run = runs.create(db, repo="acme", ask=f"task {i} " + "w" * 200, principal=OWNER,
                           session_id=f"s{i}", max_seconds=60)  # fmt: skip
         runs.update(db, run.code, status="running")
     paths = [RepoPath(f"repo{i}", Path(f"/x/{'p' * 100}/{i}")) for i in range(30)]
@@ -342,8 +342,8 @@ def test_briefing_budget_trims_with_more(db: sqlite3.Connection, settings: Setti
 
 
 def test_repo_path() -> None:
-    assert repo_path("dori", None, Path("/c")) == Path("/c/dori")
-    assert repo_path("dori", Path("/own/dori"), Path("/c")) == Path("/own/dori")
+    assert repo_path("acme", None, Path("/c")) == Path("/c/acme")
+    assert repo_path("acme", Path("/own/acme"), Path("/c")) == Path("/own/acme")
 
 
 # --- since we last talked ------------------------------------------------------------------
@@ -351,14 +351,14 @@ def test_repo_path() -> None:
 
 def test_since_notes(db: sqlite3.Connection, settings: Settings) -> None:
     before = utcnow() - timedelta(minutes=5)
-    old = runs.create(db, repo="dori", ask="a", principal=OWNER, session_id="s0", max_seconds=60)
+    old = runs.create(db, repo="acme", ask="a", principal=OWNER, session_id="s0", max_seconds=60)
     runs.update(db, old.code, status="done", ended_at=before - timedelta(hours=1))
     for status, extra in (
         ("ready", {"pr_number": 7}),
         ("failed", {"failure": "tests failed\x1b"}),
         ("cancelled", {}),
     ):
-        run = runs.create(db, repo="dori", ask="a", principal=OWNER, session_id=status,
+        run = runs.create(db, repo="acme", ask="a", principal=OWNER, session_id=status,
                           max_seconds=60)  # fmt: skip
         runs.update(db, run.code, status="running")
         runs.finish(db, run.code, status, **extra)  # type: ignore[arg-type]
@@ -381,9 +381,9 @@ def test_since_notes(db: sqlite3.Connection, settings: Settings) -> None:
     notes = since_notes(db, owner=True, since=before, now=now, tz="UTC")
     joined = "\n".join(notes)
     assert "R1" not in joined  # ended before
-    assert "R2 (dori) is ready, PR #7" in joined
-    assert "R3 (dori) failed: tests failed" in joined and "\x1b" not in joined
-    assert "R4 (dori) was cancelled" in joined
+    assert "R2 (acme) is ready, PR #7" in joined
+    assert "R3 (acme) failed: tests failed" in joined and "\x1b" not in joined
+    assert "R4 (acme) was cancelled" in joined
     assert "R5 (no repo) was merged, PR #9" in joined
     assert 'R6 (no repo) asked: "which one?"' in joined and "old question" not in joined
     assert "Approval expired: restart Resonant" in joined and "K4" not in joined
@@ -397,14 +397,14 @@ def test_since_notes(db: sqlite3.Connection, settings: Settings) -> None:
 
 def test_since_notes_land_in_the_turn(db: sqlite3.Connection, settings: Settings) -> None:
     message(db, "first", reply="ok", at=utcnow() - timedelta(minutes=10))
-    run = runs.create(db, repo="dori", ask="a", principal=OWNER, session_id="s", max_seconds=60)
+    run = runs.create(db, repo="acme", ask="a", principal=OWNER, session_id="s", max_seconds=60)
     runs.update(db, run.code, status="running")
     runs.finish(db, run.code, "done")
     current = message(db, "back")
     assert last_talked(db, OWNER, before_event_id=current) is not None
     last = _context(db, settings, "back", current, now=utcnow() + timedelta(seconds=1))[-1]
     body = last["content"]
-    assert "News since we last talked:\n<since_last>\n- R1 (dori) finished" in body
+    assert "News since we last talked:\n<since_last>\n- R1 (acme) finished" in body
     assert body.index("</briefing>") < body.index("<since_last>") < body.index("Current time")
     # First contact: no previous message, no notes.
     lone = message(db, "hello", principal=MEMBER)
@@ -413,11 +413,11 @@ def test_since_notes_land_in_the_turn(db: sqlite3.Connection, settings: Settings
 
 def _told_run(db: sqlite3.Connection, status: runs.Status, told: bool) -> str:
     """A run that ended, with its end item in the pulse (as ``runners.reports`` writes it)."""
-    run = runs.create(db, repo="dori", ask="a", principal=OWNER, session_id="s", max_seconds=60)
+    run = runs.create(db, repo="acme", ask="a", principal=OWNER, session_id="s", max_seconds=60)
     runs.update(db, run.code, status="running")
     runs.finish(db, run.code, status)
     _change, item = pulse_store.upsert(
-        db, "core", pulse_store.run_key(run.code), f"{run.code} {status} · dori", "normal",
+        db, "core", pulse_store.run_key(run.code), f"{run.code} {status} · acme", "normal",
         None, True, 3600, utcnow(),
     )  # fmt: skip
     if told:
@@ -436,12 +436,12 @@ def test_a_told_run_moves_from_news_to_already_told(
     body = _context(db, settings, "any perms left?", current, now=utcnow() + timedelta(seconds=1))[
         -1
     ]["content"]
-    assert f"{news} (dori) finished" in body.split("<known>")[0]
+    assert f"{news} (acme) finished" in body.split("<known>")[0]
     news_part, known_part = body.split("<known>")
     assert told not in news_part.split("<briefing>")[0] and f"{told} failed" in known_part
     assert "Already told (the owner knows these" in body
     assert body.index("<since_last>") < body.index("<known>") < body.index("Current time")
-    assert f"{told} (dori) failed" in body.split("</briefing>")[0] and "owner told" in body
+    assert f"{told} (acme) failed" in body.split("</briefing>")[0] and "owner told" in body
     # a member sees neither the briefing lines nor the list
     lone = message(db, "hi", principal=MEMBER)
     other = _context(db, settings, "hi", lone, principal=MEMBER)[-1]["content"]

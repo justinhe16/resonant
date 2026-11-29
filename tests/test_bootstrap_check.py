@@ -821,7 +821,7 @@ def test_runner_remote_control_row(resonant_home: Path) -> None:
     assert rows["runner remote control"][0] == "SKIP"
 
 
-def test_coris_claude_config_dir_and_session_env_rows(resonant_home: Path, tmp_path: Path) -> None:
+def test_teams_claude_config_dir_and_session_env_rows(resonant_home: Path, tmp_path: Path) -> None:
     """PER-291: the config dir's skills, a FAIL for any MCP server configured there, the
     scoped credentials by name only, and no owner-login PASS with the dir set."""
     import json
@@ -838,13 +838,13 @@ def test_coris_claude_config_dir_and_session_env_rows(resonant_home: Path, tmp_p
     assert check.claude_config_row(personal)[0] == "SKIP"
     assert check.session_env_row(personal, none)[0] == "SKIP"
 
-    config_dir = tmp_path / "cori-claude"
+    config_dir = tmp_path / "team-claude"
     for skill in ("robot-surf", "linear-surf"):
         (config_dir / "skills" / skill).mkdir(parents=True)
     (config_dir / "settings.json").write_text("{}")
-    env = {"FLY_API_TOKEN": "dori/fly_staging_token", "VERCEL_TOKEN": "dori/vercel_token"}
-    cori = load_settings(runner={"claude_config_dir": config_dir, "session_env": env})
-    row = check.claude_config_row(cori)
+    env = {"FLY_API_TOKEN": "acme/fly_staging_token", "VERCEL_TOKEN": "acme/vercel_token"}
+    team = load_settings(runner={"claude_config_dir": config_dir, "session_env": env})
+    row = check.claude_config_row(team)
     assert row[:3] == ("PASS", False, "runner claude config dir")
     assert "no MCP servers" in row[3] and "linear-surf, robot-surf" in row[3]
     (config_dir / ".claude.json").write_text(json.dumps({
@@ -852,22 +852,22 @@ def test_coris_claude_config_dir_and_session_env_rows(resonant_home: Path, tmp_p
         "mcpServers": {"linear": {"command": "x"}},
         "projects": {"/x": {"mcpServers": {"supabase": {}}}},
     }))  # fmt: skip
-    row = check.claude_config_row(cori)
+    row = check.claude_config_row(team)
     assert row[0] == "FAIL" and "linear (.claude.json)" in row[3] and "supabase" in row[3]
     assert "hidden@example.com" not in row[3]  # names only
 
     def has(ref: str) -> bool | str:
-        return ref == "dori/vercel_token"
+        return ref == "acme/vercel_token"
 
-    row = check.session_env_row(cori, has)
+    row = check.session_env_row(team, has)
     assert row[0] == "FAIL"
-    assert row[3] == "not set up: FLY_API_TOKEN (resonant secret set dori/fly_staging_token)"
-    assert check.session_env_row(cori, every)[0] == "PASS"
+    assert row[3] == "not set up: FLY_API_TOKEN (resonant secret set acme/fly_staging_token)"
+    assert check.session_env_row(team, every)[0] == "PASS"
 
     def logged_in(settings: object) -> bool:
         return True
 
-    rows = {r[2]: r for r in check.runner_rows(cori, 14, none, login=logged_in)}
+    rows = {r[2]: r for r in check.runner_rows(team, 14, none, login=logged_in)}
     claude = rows["runner secret runner/claude_token (or runner/anthropic_key)"]
     assert claude[0] == "FAIL" and "log in" not in claude[3]  # never the owner's login
     assert rows["runner claude config dir"][0] == "FAIL"  # the MCP servers above
@@ -923,15 +923,15 @@ def test_expiry_rows_flag_unknown_and_expired(resonant_home: Path) -> None:
          "presence not checked"),
     ]  # fmt: skip
     conn.close()
-    cori_settings = load_settings(home=resonant_home.parent / "cori-home",
-                                  instance={"name": "cori"})  # fmt: skip
+    team_settings = load_settings(home=resonant_home.parent / "team-home",
+                                  instance={"name": "team"})  # fmt: skip
     keychain.fail_with = None
-    cori_store = SecretStore(FakeKeychain(service="resonant-cori",
+    team_store = SecretStore(FakeKeychain(service="resonant-team",
                                           items={"runner/github_app_key": "not-a-real-value"}),
-                             service="resonant-cori")  # fmt: skip
+                             service="resonant-team")  # fmt: skip
 
-    def cori_probe(refs: list[str]) -> sx.Probe:
-        return asyncio.run(sx.probe(cori_store, refs))
+    def team_probe(refs: list[str]) -> sx.Probe:
+        return asyncio.run(sx.probe(team_store, refs))
 
-    (row,) = check.expiry_rows(cori_settings, None, ["runner/github_app_key"], now, cori_probe)
-    assert "resonant --instance cori secret expiry runner/github_app_key" in row[3]
+    (row,) = check.expiry_rows(team_settings, None, ["runner/github_app_key"], now, team_probe)
+    assert "resonant --instance team secret expiry runner/github_app_key" in row[3]

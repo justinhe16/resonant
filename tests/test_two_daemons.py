@@ -1,11 +1,11 @@
 """PER-290: two daemons, one checkout.
 
-Personal Resonant and Cori run from the same checkout with different homes. Shared agents
+Personal Resonant and Team run from the same checkout with different homes. Shared agents
 stay personal Resonant's, a deploy restarts every sibling (each says "Back up" itself),
-personal Resonant's kill switch reaches Cori, backups in a shared ``extra_dir`` stay apart,
+personal Resonant's kill switch reaches Team, backups in a shared ``extra_dir`` stay apart,
 and neither brain can write the other's home. No real launchctl, git, uv or Keychain call:
 launchd and the ops runner are faked, and HOME is a temp dir (conftest), so
-``~/.resonant-cori`` is never the owner's.
+``~/.resonant-team`` is never the owner's.
 """
 
 from __future__ import annotations
@@ -56,9 +56,9 @@ HEAD = (GIT, "rev-parse", "--short=7", "HEAD")
 PULL = (GIT, "pull", "--ff-only")
 OLD, NEW = "a1b2c3d", "e4f5a6b"
 DIFF = (GIT, "diff", "--name-only", OLD, NEW, "--", MIGRATIONS_DIR)
-CORI_LABEL = "com.resonant.cori.daemon"
-PRINT_CORI = (LAUNCHCTL, "print", f"gui/{UID}/{CORI_LABEL}")
-KICK_CORI = (LAUNCHCTL, "kickstart", "-k", f"gui/{UID}/{CORI_LABEL}")
+TEAM_LABEL = "com.resonant.team.daemon"
+PRINT_TEAM = (LAUNCHCTL, "print", f"gui/{UID}/{TEAM_LABEL}")
+KICK_TEAM = (LAUNCHCTL, "kickstart", "-k", f"gui/{UID}/{TEAM_LABEL}")
 HELPER = (sys.executable, "-m", "resonant.ops.restart_later", "com.resonant.daemon", "3")
 PRINCIPALS = """\
 principals:
@@ -73,28 +73,28 @@ def ok(stdout: str = "") -> ProcResult:
 
 
 @pytest.fixture
-def cori_home(user_home: Path) -> Path:
-    """Cori installed beside personal Resonant: her home, store and LaunchAgent plist."""
-    home = user_home / ".resonant-cori"
+def team_home(user_home: Path) -> Path:
+    """Team installed beside personal Resonant: its home, store and LaunchAgent plist."""
+    home = user_home / ".resonant-team"
     home.mkdir()
-    (home / "config.yaml").write_text("instance:\n  name: cori\napi:\n  port: 7778\n")
+    (home / "config.yaml").write_text("instance:\n  name: team\napi:\n  port: 7778\n")
     open_db(home / "resonant.db").close()
     agents = user_home / "Library" / "LaunchAgents"
     agents.mkdir(parents=True)
-    plist = {"Label": CORI_LABEL, "EnvironmentVariables": {"RESONANT_HOME": str(home),
-             "RESONANT_INSTANCE": "cori"}}  # fmt: skip
-    (agents / f"{CORI_LABEL}.plist").write_bytes(plistlib.dumps(plist))
+    plist = {"Label": TEAM_LABEL, "EnvironmentVariables": {"RESONANT_HOME": str(home),
+             "RESONANT_INSTANCE": "team"}}  # fmt: skip
+    (agents / f"{TEAM_LABEL}.plist").write_bytes(plistlib.dumps(plist))
     return home
 
 
-def cori_settings(cori_home: Path, **kw: Any) -> Settings:
-    return load_settings(home=cori_home, **kw)
+def team_settings(team_home: Path, **kw: Any) -> Settings:
+    return load_settings(home=team_home, **kw)
 
 
 # --- siblings -----------------------------------------------------------------------------
 
 
-def test_siblings_come_from_the_launch_agents(cori_home: Path, user_home: Path) -> None:
+def test_siblings_come_from_the_launch_agents(team_home: Path, user_home: Path) -> None:
     agents = user_home / "Library" / "LaunchAgents"
     (agents / "com.resonant.daemon.plist").write_bytes(plistlib.dumps({"Label": "x"}))
     (agents / "com.resonant.ollama.plist").write_bytes(b"not a daemon")
@@ -104,10 +104,10 @@ def test_siblings_come_from_the_launch_agents(cori_home: Path, user_home: Path) 
     (agents / "com.resonant.junk.daemon.plist").write_bytes(b"\x00 not a plist")
     personal = instance.siblings("resonant")
     assert [(s.name, s.label, s.home, s.display_name) for s in personal] == [
-        ("cori", CORI_LABEL, cori_home, "Cori")
+        ("team", TEAM_LABEL, team_home, "Team")
     ]  # missing home and unreadable plist: skipped
     (user_home / ".resonant").mkdir()
-    assert [(s.name, s.home) for s in instance.siblings("cori")] == [
+    assert [(s.name, s.home) for s in instance.siblings("team")] == [
         ("resonant", user_home / ".resonant")  # no RESONANT_HOME in its plist: the default
     ]
 
@@ -147,19 +147,19 @@ def fake_launchd(monkeypatch: pytest.MonkeyPatch) -> FakeLaunchd:
 SHARED = {launchd.CAFFEINATE_LABEL, launchd.OLLAMA_LABEL}
 
 
-def test_cori_install_never_touches_the_shared_agents(
-    cori_home: Path, fake_launchd: FakeLaunchd, monkeypatch: pytest.MonkeyPatch
+def test_team_install_never_touches_the_shared_agents(
+    team_home: Path, fake_launchd: FakeLaunchd, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("RESONANT_HOME")
-    monkeypatch.setenv("RESONANT_INSTANCE", "cori")
+    monkeypatch.setenv("RESONANT_INSTANCE", "team")
     result = CliRunner().invoke(cli.app, ["daemon", "install"])
     assert result.exit_code == 0, result.output
-    assert fake_launchd.installed == [CORI_LABEL]
+    assert fake_launchd.installed == [TEAM_LABEL]
     assert fake_launchd.removed == []
     assert "personal Resonant owns them" in result.output
     result = CliRunner().invoke(cli.app, ["daemon", "uninstall"])
     assert result.exit_code == 0, result.output
-    assert fake_launchd.removed == [CORI_LABEL]
+    assert fake_launchd.removed == [TEAM_LABEL]
     assert not SHARED & set(fake_launchd.installed + fake_launchd.removed)
 
 
@@ -176,14 +176,14 @@ def test_personal_install_is_unchanged(fake_launchd: FakeLaunchd) -> None:
 
 
 @pytest.mark.parametrize("key", ["power:\n  keep_awake: true", "model:\n  manage: true"])
-def test_cori_refuses_the_shared_agents(cori_home: Path, key: str) -> None:
-    (cori_home / "config.yaml").write_text(f"instance:\n  name: cori\n{key}\n")
+def test_team_refuses_the_shared_agents(team_home: Path, key: str) -> None:
+    (team_home / "config.yaml").write_text(f"instance:\n  name: team\n{key}\n")
     with pytest.raises(ValidationError, match="personal Resonant owns it"):
-        cori_settings(cori_home)
+        team_settings(team_home)
 
 
-def test_cori_reads_the_shared_agents_as_off(cori_home: Path) -> None:
-    s = cori_settings(cori_home)
+def test_team_reads_the_shared_agents_as_off(team_home: Path) -> None:
+    s = team_settings(team_home)
     assert s.power.keep_awake is False and s.model.manage is False
     assert s.model.base_url == "http://127.0.0.1:11434/v1"  # the owner's Ollama
     personal = load_settings()
@@ -202,9 +202,9 @@ def test_the_team_example_turns_off_deploys_and_the_self_repo(user_home: Path) -
     assert s.power.keep_awake is False and s.model.manage is False
 
 
-def test_restart_ollama_is_personals(cori_home: Path) -> None:
-    db = open_db(cori_home / "resonant.db")
-    for settings, registered in ((cori_settings(cori_home), False), (load_settings(), True)):
+def test_restart_ollama_is_personals(team_home: Path) -> None:
+    db = open_db(team_home / "resonant.db")
+    for settings, registered in ((team_settings(team_home), False), (load_settings(), True)):
         loop = Loop(db, {}, settings.loop, SlotPool(2, 1))
         state = DaemonState(settings, db, loop, started_at=T0)
         secrets = SecretStore(FakeKeychain())
@@ -223,13 +223,13 @@ def personal_ops(
     return Ops(db, settings, runner, owner=OWNER, clock=lambda: T0, uid=UID), settings
 
 
-def scripted(*, migration: bool, cori_loaded: bool = True, kick: ProcResult | None = None
+def scripted(*, migration: bool, team_loaded: bool = True, kick: ProcResult | None = None
              ) -> FakeOpsRunner:  # fmt: skip
     runner = FakeOpsRunner().ok(*BRANCH, stdout="main\n").ok(*STATUS, stdout="")
     runner.on(*HEAD, results=[ok(OLD + "\n"), ok(NEW + "\n")])
     runner.ok(*DIFF, stdout=f"{MIGRATIONS_DIR}/031_x.sql\n" if migration else "")
-    runner.on(*PRINT_CORI, results=[ok() if cori_loaded else ProcResult(113, "", "nope")])
-    runner.on(*KICK_CORI, results=[kick or ok()])
+    runner.on(*PRINT_TEAM, results=[ok() if team_loaded else ProcResult(113, "", "nope")])
+    runner.on(*KICK_TEAM, results=[kick or ok()])
     return runner
 
 
@@ -242,8 +242,8 @@ class Sent:
         return None
 
 
-async def test_personal_update_backs_up_both_and_restarts_cori_then_itself(
-    cori_home: Path, tmp_path: Path, resonant_home: Path
+async def test_personal_update_backs_up_both_and_restarts_team_then_itself(
+    team_home: Path, tmp_path: Path, resonant_home: Path
 ) -> None:
     db = open_db(resonant_home / "resonant.db")
     runner = scripted(migration=True)
@@ -252,69 +252,69 @@ async def test_personal_update_backs_up_both_and_restarts_cori_then_itself(
     argvs = runner.argvs()
     assert argvs.count(PULL) == 1
     assert sum(1 for a in argvs if a[:2] == (UV, "sync")) == 1
-    assert argvs.index(DIFF) < argvs.index(PRINT_CORI) < argvs.index(KICK_CORI)
-    assert runner.spawned == [HELPER]  # personal restarts last, after Cori's kickstart
+    assert argvs.index(DIFF) < argvs.index(PRINT_TEAM) < argvs.index(KICK_TEAM)
+    assert runner.spawned == [HELPER]  # personal restarts last, after Team's kickstart
     assert out["migration"] is True
-    assert out["backups"] == [{"name": "Resonant", "ok": True}, {"name": "Cori", "ok": True}]
-    assert out["siblings"] == [{"name": "Cori", "state": "restarted"}]
+    assert out["backups"] == [{"name": "Resonant", "ok": True}, {"name": "Team", "ok": True}]
+    assert out["siblings"] == [{"name": "Team", "state": "restarted"}]
     # each store has its own copy, named as its own
     assert [p.name for _, p in backup.copies(resonant_home / "backups" / "daily")] == [
         "resonant-2026-11-20.db"
     ]
-    assert [p.name for _, p in backup.copies(cori_home / "backups" / "daily", "cori")] == [
-        "cori-2026-11-20.db"
+    assert [p.name for _, p in backup.copies(team_home / "backups" / "daily", "team")] == [
+        "team-2026-11-20.db"
     ]
     # each says "Back up" on its own channel, to its own owner
-    cori_db = open_db(cori_home / "resonant.db")
-    marker = restart_pending(cori_db)
+    team_db = open_db(team_home / "resonant.db")
+    marker = restart_pending(team_db)
     assert marker is not None and marker["commit"] == NEW and marker["by"] == ""
-    cori_channel, personal_channel = Sent(), Sent()
-    assert await back_up(cori_db, cori_channel, "cori-owner", clock=lambda: T0)
+    team_channel, personal_channel = Sent(), Sent()
+    assert await back_up(team_db, team_channel, "team-owner", clock=lambda: T0)
     assert await back_up(db, personal_channel, OWNER, clock=lambda: T0)
-    assert cori_channel.texts == [("cori-owner", f"Back up ({NEW}), down 0s")]
+    assert team_channel.texts == [("team-owner", f"Back up ({NEW}), down 0s")]
     assert personal_channel.texts == [(OWNER, f"Back up ({NEW}), down 0s")]
     reply = REPORTS["update_resonant"](out)
-    assert reply == f"Updated {OLD} → {NEW}, restarting…\nCori: restarting"
+    assert reply == f"Updated {OLD} → {NEW}, restarting…\nTeam: restarting"
 
 
 async def test_no_migration_no_backups(
-    cori_home: Path, tmp_path: Path, resonant_home: Path
+    team_home: Path, tmp_path: Path, resonant_home: Path
 ) -> None:
     db = open_db(resonant_home / "resonant.db")
     ops, _ = personal_ops(db, scripted(migration=False), tmp_path)
     out = await ops.update_resonant()
-    assert "backups" not in out and out["siblings"] == [{"name": "Cori", "state": "restarted"}]
-    assert not (cori_home / "backups").exists()
+    assert "backups" not in out and out["siblings"] == [{"name": "Team", "state": "restarted"}]
+    assert not (team_home / "backups").exists()
 
 
-async def test_a_stopped_cori_stays_stopped(cori_home: Path, tmp_path: Path) -> None:
+async def test_a_stopped_team_stays_stopped(team_home: Path, tmp_path: Path) -> None:
     db = open_db(tmp_path / "p.db")
-    runner = scripted(migration=False, cori_loaded=False)
+    runner = scripted(migration=False, team_loaded=False)
     ops, _ = personal_ops(db, runner, tmp_path)
     out = await ops.update_resonant()
-    assert KICK_CORI not in runner.argvs()
-    assert out["siblings"] == [{"name": "Cori", "state": "stopped"}]
-    assert restart_pending(open_db(cori_home / "resonant.db")) is None
-    assert (REPORTS["update_resonant"](out) or "").endswith("\nCori: stopped, not started")
+    assert KICK_TEAM not in runner.argvs()
+    assert out["siblings"] == [{"name": "Team", "state": "stopped"}]
+    assert restart_pending(open_db(team_home / "resonant.db")) is None
+    assert (REPORTS["update_resonant"](out) or "").endswith("\nTeam: stopped, not started")
     assert runner.spawned == [HELPER]
 
 
-async def test_cori_failing_to_restart_still_restarts_personal(
-    cori_home: Path, tmp_path: Path
+async def test_team_failing_to_restart_still_restarts_personal(
+    team_home: Path, tmp_path: Path
 ) -> None:
     db = open_db(tmp_path / "p.db")
     ops, _ = personal_ops(db, scripted(migration=False, kick=ProcResult(5, "", "x")), tmp_path)
     out = await ops.update_resonant()
-    assert out["siblings"] == [{"name": "Cori", "state": "failed", "detail": "exit 5"}]
+    assert out["siblings"] == [{"name": "Team", "state": "failed", "detail": "exit 5"}]
     assert out["restarting"] is True and ops.runner.spawned == [HELPER]  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType]
-    assert restart_pending(open_db(cori_home / "resonant.db")) is None  # no stale "Back up"
-    assert (REPORTS["update_resonant"](out) or "").endswith("\nCori didn't come back (exit 5)")
+    assert restart_pending(open_db(team_home / "resonant.db")) is None  # no stale "Back up"
+    assert (REPORTS["update_resonant"](out) or "").endswith("\nTeam didn't come back (exit 5)")
 
 
 async def test_a_sibling_with_a_missing_home_is_skipped(user_home: Path, tmp_path: Path) -> None:
     agents = user_home / "Library" / "LaunchAgents"
     agents.mkdir(parents=True)
-    (agents / f"{CORI_LABEL}.plist").write_bytes(
+    (agents / f"{TEAM_LABEL}.plist").write_bytes(
         plistlib.dumps({"EnvironmentVariables": {"RESONANT_HOME": str(user_home / "nope")}})
     )
     db = open_db(tmp_path / "p.db")
@@ -325,27 +325,27 @@ async def test_a_sibling_with_a_missing_home_is_skipped(user_home: Path, tmp_pat
     assert runner.spawned == [HELPER]
 
 
-# --- Cori's deploys come from personal Resonant -------------------------------------------
+# --- Team's deploys come from personal Resonant -------------------------------------------
 
 
-async def test_cori_refuses_code_updates(cori_home: Path, tmp_path: Path) -> None:
-    settings = cori_settings(cori_home, ops={"repo_path": tmp_path, "uv_path": UV,
+async def test_team_refuses_code_updates(team_home: Path, tmp_path: Path) -> None:
+    settings = team_settings(team_home, ops={"repo_path": tmp_path, "uv_path": UV,
                                              "self_update": False})  # fmt: skip
     db = open_db(settings.db_path)
     runner = FakeOpsRunner()
-    ops = Ops(db, settings, runner, owner="cori-owner", clock=lambda: T0, uid=UID)
+    ops = Ops(db, settings, runner, owner="team-owner", clock=lambda: T0, uid=UID)
     with pytest.raises(ToolFailed, match=SELF_UPDATE_OFF):
         await ops.update_resonant()  # /update, update_resonant and a worker's resonant update
     assert runner.calls == [] and runner.spawned == []
-    restarted = await ops.restart_resonant()  # resonant restart: Cori only
-    assert restarted["label"] == CORI_LABEL
-    assert runner.spawned == [(sys.executable, "-m", "resonant.ops.restart_later", CORI_LABEL, "3")]
+    restarted = await ops.restart_resonant()  # resonant restart: Team only
+    assert restarted["label"] == TEAM_LABEL
+    assert runner.spawned == [(sys.executable, "-m", "resonant.ops.restart_later", TEAM_LABEL, "3")]
 
 
-def test_cori_runtime_state_stays_hers(cori_home: Path) -> None:
+def test_team_runtime_state_stays_hers(team_home: Path) -> None:
     """``self_update: false`` is code deploys only: watchers and trust rules (and later the
-    registered jobs) are still hers to change through her gate."""
-    settings = cori_settings(cori_home, dry_run=False, ops={"self_update": False})
+    registered jobs) are still its own to change through its gate."""
+    settings = team_settings(team_home, dry_run=False, ops={"self_update": False})
     settings.principals_path.write_text(PRINCIPALS)
     db = open_db(settings.db_path)
     loop = Loop(db, {}, settings.loop, SlotPool(2, 1))
@@ -390,64 +390,64 @@ class CliOpsRunner(FakeOpsRunner):
         return ProcResult(result.exit_code, result.output, "")
 
 
-def cori_db(cori_home: Path) -> sqlite3.Connection:
-    return open_db(cori_home / "resonant.db")
+def team_db(team_home: Path) -> sqlite3.Connection:
+    return open_db(team_home / "resonant.db")
 
 
-async def test_personal_kill_pauses_cori_and_resume_resumes_her(cori_home: Path) -> None:
+async def test_personal_kill_pauses_team_and_resume_resumes_her(team_home: Path) -> None:
     runner = CliOpsRunner()
     fan = sib.kill_switch_fan_out("resonant", runner)
     assert fan is not None
-    assert await fan(True) == ["Cori: paused"]
+    assert await fan(True) == ["Team: paused"]
     (argv,) = runner.argvs()
-    assert argv[:4] == (sib.ENV, f"RESONANT_HOME={cori_home}", "RESONANT_INSTANCE=cori",
+    assert argv[:4] == (sib.ENV, f"RESONANT_HOME={team_home}", "RESONANT_INSTANCE=team",
                         sys.executable)  # fmt: skip
     assert shlex.join(argv).endswith("-m resonant pause --by sibling:resonant")
-    conn = cori_db(cori_home)
+    conn = team_db(team_home)
     assert killswitch.is_paused(conn) and killswitch.paused_by(conn) == "sibling:resonant"
     assert kv_get(conn, "autonomy") == "off"
-    assert await fan(False) == ["Cori: resumed"]
+    assert await fan(False) == ["Team: resumed"]
     assert not killswitch.is_paused(conn) and killswitch.paused_by(conn) is None
 
 
-async def test_an_approvers_pause_on_cori_survives_personal_resume(cori_home: Path) -> None:
-    conn = cori_db(cori_home)
-    killswitch.engage(conn, actor="slack:U123")  # an approver's Cori-only pause (PER-293)
+async def test_an_approvers_pause_on_team_survives_personal_resume(team_home: Path) -> None:
+    conn = team_db(team_home)
+    killswitch.engage(conn, actor="slack:U123")  # an approver's Team-only pause (PER-293)
     fan = sib.kill_switch_fan_out("resonant", CliOpsRunner())
     assert fan is not None
-    assert await fan(True) == ["Cori: paused"]
+    assert await fan(True) == ["Team: paused"]
     assert killswitch.paused_by(conn) == "slack:U123"  # the first source stays
-    assert await fan(False) == ["Cori: still paused (not paused by Resonant)"]
+    assert await fan(False) == ["Team: still paused (not paused by Resonant)"]
     assert killswitch.is_paused(conn) and killswitch.paused_by(conn) == "slack:U123"
 
 
-async def test_a_sibling_cli_failure_is_reported(cori_home: Path) -> None:
+async def test_a_sibling_cli_failure_is_reported(team_home: Path) -> None:
     fan = sib.kill_switch_fan_out("resonant", CliOpsRunner(fail=True))
     assert fan is not None
-    assert await fan(True) == ["Cori: couldn't pause (exit 1)"]
+    assert await fan(True) == ["Team: couldn't pause (exit 1)"]
     timeout = FakeOpsRunner().on(sib.ENV, results=[TimeoutError()])
     fan = sib.kill_switch_fan_out("resonant", timeout)
     assert fan is not None
-    assert await fan(True) == ["Cori: couldn't pause (timed out after 20s)"]
+    assert await fan(True) == ["Team: couldn't pause (timed out after 20s)"]
 
 
 def test_only_personal_fans_out() -> None:
-    assert sib.kill_switch_fan_out("cori", FakeOpsRunner()) is None
+    assert sib.kill_switch_fan_out("team", FakeOpsRunner()) is None
 
 
-def test_cli_kill_fans_out_and_personal_pauses_even_when_cori_fails(
-    cori_home: Path, resonant_home: Path, monkeypatch: pytest.MonkeyPatch
+def test_cli_kill_fans_out_and_personal_pauses_even_when_team_fails(
+    team_home: Path, resonant_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cli, "_siblings_runner", lambda: CliOpsRunner(fail=True))
     result = CliRunner().invoke(cli.app, ["kill"])
     assert result.exit_code == 0, result.output
-    assert "Cori: couldn't pause (exit 1)" in result.output
+    assert "Team: couldn't pause (exit 1)" in result.output
     assert killswitch.is_paused(open_db(resonant_home / "resonant.db"))
     monkeypatch.setattr(cli, "_siblings_runner", lambda: CliOpsRunner())
     CliRunner().invoke(cli.app, ["kill"])
-    assert killswitch.paused_by(cori_db(cori_home)) == "sibling:resonant"
+    assert killswitch.paused_by(team_db(team_home)) == "sibling:resonant"
     result = CliRunner().invoke(cli.app, ["resume"])
-    assert result.exit_code == 0 and "Cori: resumed" in result.output
+    assert result.exit_code == 0 and "Team: resumed" in result.output
 
 
 def test_pause_and_resume_if_by_on_the_cli(resonant_home: Path) -> None:
@@ -466,7 +466,7 @@ def test_pause_and_resume_if_by_on_the_cli(resonant_home: Path) -> None:
 async def test_a_pause_from_another_process_fires_the_hooks_on_the_next_tick(
     tmp_path: Path,
 ) -> None:
-    """Personal's fan-out writes Cori's ``paused`` from another process: her scheduler's next
+    """Personal's fan-out writes Team's ``paused`` from another process: its scheduler's next
     tick runs the pause hooks (runs cancelled, the brain session stopped), once."""
     from test_scheduler import FakeExtProcess, at_local, harness
 
@@ -498,16 +498,16 @@ async def test_personal_slash_kill_names_each_sibling(
 
     async def fan(paused: bool) -> list[str]:
         calls.append(paused)
-        return ["Cori: couldn't pause (exit 1)"] if paused else ["Cori: resumed"]
+        return ["Team: couldn't pause (exit 1)"] if paused else ["Team: resumed"]
 
     fast_router.fast_path.siblings = fan
     task = await fast_router.route(msg("/kill"))
     assert task is not None
-    assert task.checkpoint["fast_reply"] == f"{KILL_REPLY}\nCori: couldn't pause (exit 1)"
-    assert kv_get(db, "paused") is True  # personal paused whatever Cori said
+    assert task.checkpoint["fast_reply"] == f"{KILL_REPLY}\nTeam: couldn't pause (exit 1)"
+    assert kv_get(db, "paused") is True  # personal paused whatever Team said
     task = await fast_router.route(msg("/resume"))
     assert task is not None
-    assert task.checkpoint["fast_reply"] == f"{RESUME_REPLY}\nCori: resumed"
+    assert task.checkpoint["fast_reply"] == f"{RESUME_REPLY}\nTeam: resumed"
     assert calls == [True, False]
 
     async def broken(paused: bool) -> list[str]:
@@ -523,44 +523,44 @@ async def test_personal_slash_kill_names_each_sibling(
 # --- backups in a shared extra_dir ---------------------------------------------------------
 
 
-def test_two_instances_share_an_extra_dir(cori_home: Path, tmp_path: Path) -> None:
+def test_two_instances_share_an_extra_dir(team_home: Path, tmp_path: Path) -> None:
     extra = tmp_path / "extra"
     extra.mkdir()
     cfg = {"extra_dir": extra, "keep_daily": 2, "keep_weekly": 0}
     personal = load_settings(backup=cfg)
-    cori = cori_settings(cori_home, backup=cfg)
+    team = team_settings(team_home, backup=cfg)
     open_db(personal.db_path).close()
     # older copies of both, plus an unrelated file
     for d in (date(2026, 11, 1), date(2026, 11, 2), date(2026, 11, 3)):
         (extra / backup.backup_name(d)).write_bytes(b"old")
-        (extra / backup.backup_name(d, "cori")).write_bytes(b"old")
+        (extra / backup.backup_name(d, "team")).write_bytes(b"old")
     (extra / "notes.db").write_bytes(b"keep")
-    backup.create_backup(cori, now=T0)
+    backup.create_backup(team, now=T0)
     names = sorted(p.name for p in extra.iterdir() if not p.name.startswith("."))
     assert names == [
-        "cori-2026-11-03.db", "cori-2026-11-20.db", "notes.db",
-        "resonant-2026-11-01.db", "resonant-2026-11-02.db", "resonant-2026-11-03.db",
+        "notes.db", "resonant-2026-11-01.db", "resonant-2026-11-02.db",
+        "resonant-2026-11-03.db", "team-2026-11-03.db", "team-2026-11-20.db",
     ]  # fmt: skip
     backup.create_backup(personal, now=T0)
     names = sorted(p.name for p in extra.iterdir() if not p.name.startswith("."))
     assert names == [
-        "cori-2026-11-03.db", "cori-2026-11-20.db", "notes.db",
-        "resonant-2026-11-03.db", "resonant-2026-11-20.db",
+        "notes.db", "resonant-2026-11-03.db", "resonant-2026-11-20.db",
+        "team-2026-11-03.db", "team-2026-11-20.db",
     ]  # fmt: skip
-    assert [p.name for _, p in backup.copies(extra, backup.prefix_of(cori))] == [
-        "cori-2026-11-20.db", "cori-2026-11-03.db",
+    assert [p.name for _, p in backup.copies(extra, backup.prefix_of(team))] == [
+        "team-2026-11-20.db", "team-2026-11-03.db",
     ]  # fmt: skip
 
 
-def test_backup_list_shows_only_its_own(cori_home: Path, tmp_path: Path,
+def test_backup_list_shows_only_its_own(team_home: Path, tmp_path: Path,
                                         monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
-    daily = cori_home / "backups" / "daily"
+    daily = team_home / "backups" / "daily"
     daily.mkdir(parents=True)
-    (daily / "cori-2026-11-19.db").write_bytes(b"x")
+    (daily / "team-2026-11-19.db").write_bytes(b"x")
     (daily / "resonant-2026-11-19.db").write_bytes(b"x")
-    monkeypatch.setenv("RESONANT_HOME", str(cori_home))
+    monkeypatch.setenv("RESONANT_HOME", str(team_home))
     result = CliRunner().invoke(cli.app, ["backup", "list"])
-    assert "cori-2026-11-19.db" in result.output
+    assert "team-2026-11-19.db" in result.output
     assert "resonant-2026-11-19.db" not in result.output
 
 
@@ -584,44 +584,44 @@ def _write_never(policy: ShellPolicy, path: Path) -> bool:
 
 @pytest.fixture
 def homes(user_home: Path) -> Iterator[tuple[Path, Path]]:
-    personal, cori = user_home / ".resonant", user_home / ".resonant-cori"
-    for h in (personal, cori):
+    personal, team = user_home / ".resonant", user_home / ".resonant-team"
+    for h in (personal, team):
         (h / "ask").mkdir(parents=True)
-    yield personal, cori
+    yield personal, team
 
 
-def test_personals_brain_cant_write_coris_home(homes: tuple[Path, Path], user_home: Path) -> None:
-    personal, cori = homes
+def test_personals_brain_cant_write_teams_home(homes: tuple[Path, Path], user_home: Path) -> None:
+    personal, team = homes
     p = _policy(personal, user_home)
-    assert _write_never(p, cori / "config.yaml")
-    assert _write_never(p, cori / "ask" / "x")  # her scratch is not personal's
-    assert _never(p, f"rm {cori}/resonant.db", user_home)
-    assert _never(p, "sqlite3 resonant.db 'delete from kv'", cori)
-    assert _never(p, "echo x > ~/.resonant-cori/config.yaml", user_home)
+    assert _write_never(p, team / "config.yaml")
+    assert _write_never(p, team / "ask" / "x")  # its scratch is not personal's
+    assert _never(p, f"rm {team}/resonant.db", user_home)
+    assert _never(p, "sqlite3 resonant.db 'delete from kv'", team)
+    assert _never(p, "echo x > ~/.resonant-team/config.yaml", user_home)
     assert not _write_never(p, personal / "ask" / "notes.md")  # its own scratch: allowed
 
 
-def test_coris_brain_cant_write_personals_home(homes: tuple[Path, Path], user_home: Path) -> None:
-    personal, cori = homes
-    c = _policy(cori, user_home)
+def test_teams_brain_cant_write_personals_home(homes: tuple[Path, Path], user_home: Path) -> None:
+    personal, team = homes
+    c = _policy(team, user_home)
     assert _write_never(c, personal / "resonant.db")
     assert _never(c, f"cp x {personal}/config.yaml", user_home)
     assert _never(c, "touch ~/.resonant/x", user_home)
-    assert not _write_never(c, cori / "ask" / "notes.md")
+    assert not _write_never(c, team / "ask" / "notes.md")
 
 
 def test_a_sibling_home_anywhere_is_never_written(user_home: Path, tmp_path: Path) -> None:
-    odd = tmp_path / "elsewhere" / "cori-home"
+    odd = tmp_path / "elsewhere" / "team-home"
     odd.mkdir(parents=True)
     p = _policy(user_home / ".resonant", user_home, others=[odd])
     assert _write_never(p, odd / "config.yaml")
     assert not _write_never(_policy(user_home / ".resonant", user_home), odd / "config.yaml")
 
 
-def test_shell_policy_takes_the_installed_siblings(cori_home: Path, user_home: Path) -> None:
+def test_shell_policy_takes_the_installed_siblings(team_home: Path, user_home: Path) -> None:
     p = shell_policy(load_settings())
-    assert p.others == (str(cori_home.resolve()),)
-    assert _write_never(p, cori_home / "principals.yaml")
+    assert p.others == (str(team_home.resolve()),)
+    assert _write_never(p, team_home / "principals.yaml")
 
 
 # --- the restore guard sees only its own instance -------------------------------------------
@@ -645,28 +645,28 @@ class FakeProc:
 
 
 def test_restore_guard_ignores_the_other_instances_daemon(
-    cori_home: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
+    team_home: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import psutil
 
     procs = [
-        FakeProc(101, {"RESONANT_HOME": str(cori_home), "RESONANT_INSTANCE": "cori"}),
+        FakeProc(101, {"RESONANT_HOME": str(team_home), "RESONANT_INSTANCE": "team"}),
         FakeProc(102, {}),  # personal: ~/.resonant by default
         FakeProc(103, None),  # env unreadable: counts
     ]
     monkeypatch.setattr(psutil, "process_iter", lambda attrs: iter(procs))  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
     assert cli._daemon_pids(user_home / ".resonant") == [102, 103]  # pyright: ignore[reportPrivateUsage]
-    assert cli._daemon_pids(cori_home) == [101, 103]  # pyright: ignore[reportPrivateUsage]
+    assert cli._daemon_pids(team_home) == [101, 103]  # pyright: ignore[reportPrivateUsage]
 
 
-async def test_a_pause_older_than_sources_is_never_claimed(cori_home: Path) -> None:
-    conn = cori_db(cori_home)
+async def test_a_pause_older_than_sources_is_never_claimed(team_home: Path) -> None:
+    conn = team_db(team_home)
     with transaction(conn):
         kv_set(conn, "paused", True)  # paused before paused_by existed
     fan = sib.kill_switch_fan_out("resonant", CliOpsRunner())
     assert fan is not None
     await fan(True)
     assert killswitch.paused_by(conn) == killswitch.UNRECORDED_SOURCE
-    assert await fan(False) == ["Cori: still paused (not paused by Resonant)"]
+    assert await fan(False) == ["Team: still paused (not paused by Resonant)"]
     killswitch.release(conn, actor=OWNER)
-    assert await fan(False) == ["Cori: wasn't paused"]
+    assert await fan(False) == ["Team: wasn't paused"]

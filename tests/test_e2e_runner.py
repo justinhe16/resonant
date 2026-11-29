@@ -346,12 +346,12 @@ async def test_a_worker_check_waits_for_the_owners_yes_across_the_turn(
     CLI gives up waiting, the turn ends and the run parks with the approval still pending;
     the owner's "yes" resumes the session with the verdict."""
     w = make_world(tmp_path, resonant_home, chat, monkeypatch, scenario="happy",
-                   extra=["--check", "dori-api:deploy:deploy dori-api to prod"],
+                   extra=["--check", "acme-api:deploy:deploy acme-api to prod"],
                    runner_opts={"ask_block_s": 0.5})  # fmt: skip
     async with running(w):
         assert (await w.say(f"/run {REPO} fix the typo in the README")).startswith("On it: R1")
         prompt = await w.next_text()
-        assert prompt.startswith("[") and "R1 wants to deploy on dori-api" in prompt, prompt
+        assert prompt.startswith("[") and "R1 wants to deploy on acme-api" in prompt, prompt
         await until(settled(w, "R1", "waiting"), 20, "the check wait")
         assert w.run().wait_reason == "question"
         calls = json.loads((w.tmp() / "cli.json").read_text())
@@ -363,7 +363,7 @@ async def test_a_worker_check_waits_for_the_owners_yes_across_the_turn(
         assert bare(done).startswith("R1 opened PR #41 (CI green, ") and PR_URL in done, done
         prompts = [c["prompt"] for c in json.loads((w.tmp() / "argv.json").read_text())]
         assert prompts[1].startswith(
-            "Your check (deploy on dori-api: deploy dori-api to prod) is ok: go ahead."
+            "Your check (deploy on acme-api: deploy acme-api to prod) is ok: go ahead."
         )
 
 
