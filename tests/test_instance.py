@@ -162,17 +162,20 @@ def test_set_runner_dirs_win(
     assert s.runner.work_dir == (user_home / "cori" / "runs").resolve()  # still derived
 
 
-def test_cori_example_config_loads(
-    cori_home: Path, no_home_env: None, monkeypatch: pytest.MonkeyPatch
+def test_team_example_config_loads(
+    user_home: Path, no_home_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (cori_home / "config.yaml").write_text((REPO / "config" / "cori.example.yaml").read_text())
-    monkeypatch.setenv("RESONANT_INSTANCE", "cori")
+    home = user_home / ".resonant-team"
+    home.mkdir()
+    (home / "config.yaml").write_text((REPO / "config" / "team.example.yaml").read_text())
+    monkeypatch.setenv("RESONANT_INSTANCE", "team")
     s = load_settings()
-    assert (s.instance.name, s.instance.display_name, s.api.port) == ("cori", "Cori", 7778)
+    assert s.home == home
+    assert (s.instance.name, s.instance.display_name, s.api.port) == ("team", "Team", 7778)
     assert s.channels.imessage.enabled is False
     assert s.claude.max_concurrent == 5
     assert s.dry_run is False
-    assert s.keychain_service == "resonant-cori"
+    assert s.keychain_service == "resonant-team"
 
 
 # --- run dirs never overlap ---------------------------------------------------------------

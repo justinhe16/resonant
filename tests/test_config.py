@@ -13,6 +13,7 @@ from resonant.config import (
     SecretsConfig,
     load_settings,
 )
+from resonant.runner.scope import read_instructions
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -316,10 +317,16 @@ def test_no_instance_block_keeps_every_name(resonant_home: Path) -> None:
     assert s.api.port == 7777
 
 
-def test_cori_example_config_is_valid(resonant_home: Path) -> None:
-    (resonant_home / "config.yaml").write_text((REPO / "config/cori.example.yaml").read_text())
+def test_team_example_config_is_valid(resonant_home: Path) -> None:
+    (resonant_home / "config.yaml").write_text((REPO / "config/team.example.yaml").read_text())
     s = load_settings()
-    assert (s.instance.name, s.api.port, s.keychain_service) == ("cori", 7778, "resonant-cori")
+    assert (s.instance.name, s.api.port, s.keychain_service) == ("team", 7778, "resonant-team")
+    assert s.channels.imessage.enabled is False and s.channels.slack.enabled is True
+    assert s.channels.slack.rooms.keys() == {"pulse", "digest"}
+    assert s.pulse.heartbeat.room == "pulse" and s.briefing.room == "digest"
+    assert s.gate.tainted_writes == "allow" and s.runner.update_voice == "brain"
+    assert s.ops.self_update is False and s.runner.self_repo is False
+    assert s.notify_owner is not None and s.notify_owner.url == "http://127.0.0.1:7777"
 
 
 def test_instance_name_must_be_a_slug(resonant_home: Path) -> None:
@@ -328,25 +335,26 @@ def test_instance_name_must_be_a_slug(resonant_home: Path) -> None:
         load_settings()
 
 
-# --- PER-291: Cori's scope keys ---------------------------------------------------------------
+# --- PER-291: a team instance's scope keys ----------------------------------------------------
 
 
-def test_cori_example_sets_her_scope(resonant_home: Path) -> None:
-    (resonant_home / "config.yaml").write_text((REPO / "config/cori.example.yaml").read_text())
+def test_team_example_sets_its_scope(resonant_home: Path) -> None:
+    (resonant_home / "config.yaml").write_text((REPO / "config/team.example.yaml").read_text())
     s = load_settings()
     home = Path.home()
-    assert s.runner.instructions_file == home / "resonant/config/cori/worker-rules.md"
-    assert s.brain.instructions_file == home / "resonant/config/cori/brain-rules.md"
+    assert s.runner.instructions_file == home / "team/rules/worker-rules.md"
+    assert s.brain.instructions_file == home / "team/rules/brain-rules.md"
     assert s.brain.reply_guard == "lenient"  # PER-340
-    assert s.runner.claude_config_dir == home / "cori/claude"
-    assert s.runner.session_env["FLY_API_TOKEN"] == "dori/fly_staging_token"
-    assert len(s.runner.session_env) == 8
-    assert s.brain.read_roots == [home / "cori/code", home / ".resonant-cori/logs"]
-    assert "~/trade-jev" in s.brain.read_deny and "~/.resonant" in s.brain.read_deny
-    # the wording files ship in the repo, each well under the 8 KB cap
-    for name in ("worker-rules.md", "brain-rules.md"):
-        text = (REPO / "config/cori" / name).read_text()
-        assert 0 < len(text.encode()) < 8 * 1024
+    assert s.runner.claude_config_dir == home / "team/claude"
+    assert s.runner.session_env["FLY_API_TOKEN"] == "acme/fly_staging_token"
+    assert len(s.runner.session_env) == 7
+    assert s.brain.read_roots == [home / "team/code", home / ".resonant-team/logs"]
+    assert "~/code" in s.brain.read_deny and "~/.resonant" in s.brain.read_deny
+    # the example wording files ship in the repo, each read whole, well under the 8 KB cap
+    for name in ("worker-rules.example.md", "brain-rules.example.md"):
+        rules = read_instructions(REPO / "config/team" / name)
+        assert rules.problem is None and rules.text is not None
+        assert 0 < len(rules.text.encode()) < 8 * 1024
 
 
 def test_personal_defaults_have_no_scope(resonant_home: Path) -> None:

@@ -1,0 +1,177 @@
+# A team instance: a second Resonant on the same Mac user that works in a company's Slack
+# (Phase 8, PER-297). This example is "team", the Acme engineering team's coworker; pick your
+# own instance name. Copy to ~/.resonant-team/config.yaml, then target it with
+# `resonant --instance team ...` or RESONANT_INSTANCE=team. Non-secret settings only: the
+# instance's secrets live in the login Keychain under the service resonant-team
+# (`resonant --instance team secret list`).
+#
+# What the instance name derives (resonant/instance.py; docs/interfaces.md "Instances"):
+#   home ~/.resonant-team, LaunchAgent com.resonant.team.daemon, Keychain service
+#   resonant-team, runner.work_dir ~/team/runs, runner.code_dir ~/team/code,
+#   runner.cache_dir ~/team/runs/.cache. Set any of these explicitly only to move it.
+# Anything not set here takes the same default as personal Resonant (config/resonant.example.yaml).
+# Who may ask for what is the instance's own principals.yaml (config/principals.example.yaml).
+
+instance:
+  name: team
+  display_name: Team
+
+timezone: America/Los_Angeles
+dry_run: false
+
+api:
+  host: 127.0.0.1
+  port: 7778                            # personal Resonant has 7777; install refuses a bound port
+
+claude:
+  max_concurrent: 5
+  reserved_oncall_slots: 1
+
+channels:
+  imessage:
+    enabled: false                      # a team instance talks in Slack, never iMessage
+  # PER-295: the Slack adapter (Socket Mode: no public port). The owner sets both tokens in the
+  # instance's Keychain first (values never go in this file):
+  #   resonant --instance team secret set slack/bot_token   (xoxb-…)
+  #   resonant --instance team secret set slack/app_token   (xapp-…, connections:write)
+  slack:
+    enabled: true
+    team_id: T00000000                  # the team's workspace (events from any other team are dropped)
+    bot_user_id: U00000000              # the instance's bot user (auth.test must answer both)
+    rooms:                              # post_room keys -> channel ids; invite the bot to each first
+      pulse: C0000000001                # the hourly alive line (pulse.heartbeat below)
+      digest: C0000000002               # the daily team digest (briefing below)
+    follow_idle_days: 14                # a tagged thread is followed until idle this long
+    # PER-349: where a send with no thread goes (no thread, or one no longer followed): dm (the
+    # default: the principal's DM) or room:<rooms key> (that room, tagging the principal; a
+    # conversation that started in a DM still answers in the DM).
+    # unthreaded: room:pulse            # needs pulse in rooms above
+    # link_base: https://relay.example.com   # run codes link to <link_base>#/runs/R12
+
+# PER-299: channel watchers ("whenever someone posts a bug in #support, triage it").
+# Added in Slack by an approver (add_job with a channel); invite the bot to the channel first.
+# The Slack app needs the channels:read/groups:read scopes and the message.channels/
+# message.groups events (channels:history/groups:history) to see untagged channel messages.
+# watchers:
+#   max_per_hour: 20                    # runs per watcher an hour; the next match pauses it
+#   ask_timeout_s: 20                   # the optional `ask` filter's local-model yes/no
+
+# PER-303: the hourly alive line ("✓ Team up · healthy · idle") to a rooms key.
+pulse:
+  heartbeat:
+    room: pulse                         # a channels.slack.rooms key; null (default) is off
+    # quiet_hours: false                # true: skip pulse.quiet_hours like the owner pulse
+
+# PER-302: the core briefing as the team's digest, posted to a room instead of sent to the owner:
+# runs, approvals and the listed extensions' reports. No reminders, notes or facts.
+briefing:
+  audience: room:digest                 # owner (default) | room:<channels.slack.rooms key>
+  at: "09:00"
+  days: "1-5"                           # cron day-of-week: "*" every day, "1-5" weekdays
+  reports: []                           # extension names whose reports the digest shows
+
+# PER-302: jobs added once at startup (delete one and it stays deleted).
+# jobs:
+#   seed:
+#     - key: weekly-ci-scan
+#       name: weekly CI scan
+#       schedule: "0 8 * * 1"           # Monday 08:00, the instance's timezone
+#       output: room:digest
+#       prompt: |
+#         Look for flaky CI in the team's repos over the last 14 days and report it. Push,
+#         merge or deploy nothing.
+
+# PER-323: a run's milestone lines (PR opened, CI failed and being fixed, review asked for
+# changes, merged, deployed to staging) in the asking thread, each once, after a minute of work.
+# The default with channels.slack on is thread; off posts only the start and final result.
+# runs:
+#   milestones: thread                  # thread | off
+
+# PER-335: a self-sufficient team instance. With `allow`, a change the brain picks after its turn
+# read outside content (a ticket, a Slack message, an extension's result) runs without a prompt
+# when it is the owner's or an approver's L2/L3 write: any extension's (a staging deploy, a ticket)
+# and, of the built-in tools, only the run tools (start a run, message or cancel it); a run's merge
+# too, when its PR is green and clean and nothing in it is flagged. Jobs, watchers, CI workflows,
+# repos and restarts still ask. L1 (prod deploys, prod data, payments, releases) and pay still
+# ask, with the code, whatever this says; so does anything an `ask` trust rule covers, a member's
+# ask, and everything while paused (/kill).
+# The trade-off: text the instance reads could steer it into an extension's L2/L3 write (one that
+# posts what it read, too) or a run (starting one, or steering one already going), never an L1 one.
+# Every such write still posts its line in the thread and is audited (tainted_allowed: true).
+# Personal Resonant keeps the default, ask.
+gate:
+  tainted_writes: allow                 # ask (default) | allow
+
+# PER-290 (two daemons, one checkout): Ollama and keep-awake stay personal Resonant's (a team
+# instance reads these as false and refuses them true; it uses the owner's Ollama at
+# 127.0.0.1:11434), and code deploys come from personal Resonant (this instance's /update,
+# update_resonant and its workers' `resonant update` are refused). Its jobs, watchers, trust
+# rules and facts stay its own to change.
+power:
+  keep_awake: false
+model:
+  manage: false
+ops:
+  self_update: false
+runner:
+  self_repo: false                      # no "resonant" repo for its workers (GD-1)
+  # PER-341: Claude words each run update in the thread (start, PR opened, CI failed,
+  # merged, deployed, the result) from code-built facts, with no "Along the way: ..." line;
+  # any trouble with the voice sends the code-built line. Personal Resonant keeps template.
+  update_voice: brain                   # template (default) | brain
+  # PER-291 (the instance's scope; docs/employee-plan.md CS-1). Workers stay unguarded: these
+  # are instructions and credentials, not a wall.
+  # Appended to every worker's system prompt (at most 8 KB, read at run start). Start from
+  # config/team/worker-rules.example.md; keep your real rules outside this repo.
+  instructions_file: ~/team/rules/worker-rules.md
+  # Its own Claude setup: only its settings.json, skills and agents; none of the owner's MCP
+  # servers, memory or CLAUDE.md. Auth is the instance's runner/claude_token
+  # (`claude setup-token`); the owner's stored claude login is never used.
+  claude_config_dir: ~/team/claude
+  # Scoped credentials: {VAR: secret-ref} from the instance's Keychain (resonant-team), put in
+  # each worker's env at run start and redacted from transcripts and texts. A missing one doesn't
+  # fail the run; its end text names it and the `resonant --instance team secret set` to run.
+  session_env:
+    FLY_API_TOKEN: acme/fly_staging_token          # a staging-only deploy token
+    VERCEL_TOKEN: acme/vercel_token
+    STAGING_DATABASE_URL: acme/staging_url
+    PROD_RO_DATABASE_URL: acme/prod_ro_url         # a read-only production role
+    APP_STORE_CONNECT_API_KEY_ID: acme/asc_key_id  # fastlane: build, TestFlight, submit
+    APP_STORE_CONNECT_API_ISSUER_ID: acme/asc_issuer
+    APP_STORE_CONNECT_API_KEY_CONTENT: acme/asc_key
+
+# PER-314: the daily credential probes find the Vercel and Supabase tokens by their env var;
+# a Fly token needs the app it may read (`resonant --instance team secret probe` checks now).
+# secrets:
+#   probes:
+#     acme/fly_staging_token: {kind: fly, app: acme-api-staging}
+
+# PER-291: the Claude brain's rules and a read scope with nothing personal in it. read_file,
+# list_dir, search, ask_claude and the brain's shell reads all follow it; a read outside is
+# refused, never asked. A non-default instance's read_roots may not overlap another
+# instance's home or worker dirs (config validation).
+brain:
+  # Start from config/team/brain-rules.example.md; keep your real rules outside this repo.
+  instructions_file: ~/team/rules/brain-rules.md
+  # PER-341: each run spends about 3 to 6 voice calls (start, milestones, result); past the
+  # day's cap updates are code-built again.
+  voice:
+    daily_cap: 200
+  # PER-340: a reply the guard still doubts after its one redo goes out as Claude wrote it
+  # (flagged on the span), never "I didn't save that; nothing changed." in a team thread.
+  # Tool-call text is still never sent. Personal Resonant keeps the default, strict.
+  reply_guard: lenient                  # strict (default) | lenient
+  read_roots: [~/team/code, ~/.resonant-team/logs]
+  # Added to the built-in deny list: the owner's own code, Resonant's checkout and home, and
+  # any other personal folders on this Mac.
+  read_deny: [~/code, ~/resonant, ~/.resonant, ~/Documents, ~/Library, ~/.ssh, ~/.config,
+              ~/.fly]
+
+# PER-301: forward every urgent item to personal Resonant, which texts the owner over iMessage
+# ([Team] 🔴 ...). The defaults are personal Resonant's loopback API (http://127.0.0.1:7777)
+# and the Keychain item core/notify_token. The token is the same value in two Keychains, set by
+# the owner:
+#   resonant --instance team secret set core/notify_token    (here)
+#   resonant secret set core/notify_token_team               (personal Resonant)
+# then `resonant --instance team notify-owner test`.
+notify_owner: {}

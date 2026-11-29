@@ -24,7 +24,7 @@ name to its home; otherwise it is ``~/.resonant``. A home's ``config.yaml`` may 
 ``instance.name``; when it disagrees with the name asked for, loading refuses
 (``InstanceMismatch``) instead of running one instance's config under another's name.
 
-The ``api.port`` is not derived: each instance's config sets it (``config/cori.example.yaml``
+The ``api.port`` is not derived: each instance's config sets it (``config/team.example.yaml``
 uses 7778), and ``resonant daemon install`` refuses a port that is already bound
 (``port_in_use``).
 

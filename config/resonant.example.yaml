@@ -43,7 +43,7 @@ channels:
     poll_s: 2.0                           # fallback poll; chat.db-wal changes trigger reads
     inbound_per_minute: 120               # per principal; excess is dropped and audited
     max_body_chars: 4000                  # longer messages are truncated
-  # slack: see config/cori.example.yaml. PER-349: channels.slack.unthreaded: dm (default) |
+  # slack: see config/team.example.yaml. PER-349: channels.slack.unthreaded: dm (default) |
   # room:<rooms key> sets where a Slack send with no followed thread goes; iMessage ignores it.
 
 power:
@@ -52,7 +52,7 @@ power:
 gate:
   approval_ttl_s: 1800                  # an approval prompt stays answerable this long (60..86400)
   batch_max: 10                         # at most this many changes wait on one batch prompt (2..20)
-  tainted_writes: ask                   # PER-335: ask (default) | allow; see config/cori.example.yaml
+  tainted_writes: ask                   # PER-335: ask (default) | allow; see config/team.example.yaml
 
 trust:
   cost_ask_over_usd: 20.0               # a worker check costing more than this asks you; at or under, cost alone doesn't
@@ -140,7 +140,7 @@ pulse:
 #   rg_path: /opt/homebrew/bin/rg       # ripgrep for search; missing: a bounded Python search
 #   reply_guard: strict                 # PER-340: strict | lenient. strict: a reply the guard doubts
 #                                       #   twice becomes a short fallback; lenient: Claude's words go
-#                                       #   out, flagged (see config/cori.example.yaml)
+#                                       #   out, flagged (see config/team.example.yaml)
 #   ask_claude:                         # a Claude session per hard question (BR-5); it reads the
 #                                       #   same roots and deny list (its own tools stay read-only)
 #     enabled: true
@@ -215,7 +215,7 @@ pulse:
 #                                       #   in the Claude app (needs your claude login; off: don't ask)
 #   update_voice: template              # PER-341: template | brain. brain: Claude words a run's updates in
 #                                       #   its thread (brain.voice; code-built on any trouble), no
-#                                       #   "Along the way" line there (see config/cori.example.yaml)
+#                                       #   "Along the way" line there (see config/team.example.yaml)
 #   github_app: {app_id: 123456, installation_id: 12345678}   # public IDs; key: Keychain runner/github_app_key
 #   code_dir: ~/code                    # checkouts; worktrees in .worktrees/<name>/R<n>, scratch in .scratch/R<n>
 #   work_dir: ~/resonant-runs           # run dirs (the session's tmp, credentials; its home under thin)

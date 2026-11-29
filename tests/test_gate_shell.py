@@ -574,29 +574,29 @@ def test_a_grant_covers_only_the_action_that_was_shown(
 
 @pytest.mark.parametrize(
     "command",
-    ["cat ~/trade-jev/accounts.yaml", "cat ~/.resonant/config.yaml", "ls ~/code",
+    ["cat ~/Documents/accounts.yaml", "cat ~/.resonant/config.yaml", "ls ~/code",
      "grep -r token ~/resonant", "cat ~/.fly/config.yml"],
 )  # fmt: skip
-def test_coris_shell_reads_of_personal_files_are_refused_not_asked(
+def test_a_team_shell_reads_of_personal_files_are_refused_not_asked(
     resonant_home: Path, user_home: Path, command: str
 ) -> None:
     from resonant.components import shell_policy
     from resonant.config import load_settings
 
-    example = Path(__file__).resolve().parents[1] / "config" / "cori.example.yaml"
+    example = Path(__file__).resolve().parents[1] / "config" / "team.example.yaml"
     (resonant_home / "config.yaml").write_text(example.read_text())
     for path in (
-        "trade-jev/accounts.yaml",
+        "Documents/accounts.yaml",
         ".resonant/config.yaml",
         "code/x/README.md",
         "resonant/README.md",
         ".fly/config.yml",
-        "cori/code/voyager-web/README.md",
+        "team/code/web/README.md",
     ):
         (user_home / path).parent.mkdir(parents=True, exist_ok=True)
         (user_home / path).write_text("x\n")
     policy = shell_policy(load_settings())
-    cwd = user_home / "cori" / "code" / "voyager-web"
+    cwd = user_home / "team" / "code" / "web"
     v = policy.judge({"tool": "Bash", "command": command, "cwd": str(cwd)})
     assert v.kind == "never" and "outside the folders" in v.why
     ok = policy.judge({"tool": "Bash", "command": "cat README.md", "cwd": str(cwd)})

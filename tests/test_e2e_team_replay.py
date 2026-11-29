@@ -1,29 +1,29 @@
-"""PER-342: replays of Cori's 2026-11-25 Slack threads, end to end on the team paths.
+"""PER-342: replays of a team instance's Slack threads, end to end on the team paths.
 
-A day of regressions on the Cori instance (the Slack team bot) reached people before CI: the
+A day of regressions on a team instance (a Slack team bot) reached people before CI: the
 guard swapped correct replies for its canned fallback, run-start lines came twice, a stray
 ``On it.`` followed the run lines, and a bare ``yes`` was eaten by the approval handler. The
 other e2e files mostly play the owner on iMessage; these play a team thread.
 
-The world is Cori-shaped: the real daemon (router, gate, loop, ``ClaudeRunner`` with the fake
+The world is team-shaped: the real daemon (router, gate, loop, ``ClaudeRunner`` with the fake
 worker, tool bridge, executor) over ``e2e.FakeChannel("slack")`` only, with an owner
 (alice), an approver (bob) and a member (carol, a read-only github grant, so she reaches
 Claude); ``gate.tainted_writes: allow``; ``github/token`` minted per call by the instance's
 GitHub App (``FakeGitHubApi``) for the real ``extensions/github`` over the fake ``gh``; and
-Cori's own ``config/cori/brain-rules.md``. The brain is ``e2e/fake_claude.py`` acting out a
-plan through the real MCP relay. ``runner.update_voice`` stays ``template`` (code-built run
-lines). Nothing touches the real ~/.resonant, ~/code, Keychain, GitHub or claude.
+the example ``config/team/brain-rules.example.md``. The brain is ``e2e/fake_claude.py``
+acting out a plan through the real MCP relay. ``runner.update_voice`` stays ``template``
+(code-built run lines). Nothing touches the real ~/.resonant, ~/code, Keychain, GitHub or claude.
 
 1. robot-surf three tickets: one post, the reply as written, no ``On it.`` before a fast
    reply (#193, #195; PER-352: no start line per run).
-2. A retry after failed runs starts new runs; Cori's rule to retry reaches Claude (#190).
+2. A retry after failed runs starts new runs; the brain rules reach Claude (#190).
 3. An approver merges a PR no run opened: ``github.merge_pr``, App-minted (PER-335/336).
 4. A bare ``yes`` in a thread with nothing pending goes to the brain (#193).
 5. Guard replays: denials, conditional promises and an announced start go out unchanged
    (#190, #195); ``brain.reply_guard: lenient`` sends a flagged reply in Claude's words
    (PER-340).
 6. A member can't start a run (PER-293).
-7. PER-352, Cori's 2026-11-26/27 threads: two runs started in one turn are one post; a slow
+7. PER-352, the 2026-11-26/27 threads: two runs started in one turn are one post; a slow
    turn's ``On it.`` comes once, a fast one has none; approved commands aren't repeated.
 """
 
@@ -72,11 +72,11 @@ principals:
     identities: ["slack:{CAROL}"]
     grants: {{github: {{request: [pr]}}}}
 """
-RULES = Path(__file__).resolve().parents[1] / "config/cori/brain-rules.md"
-PR_REPO = "own/voyager-web"  # FakeGitHubApi's installation account is "own"
+RULES = Path(__file__).resolve().parents[1] / "config/team/brain-rules.example.md"
+PR_REPO = "own/web"  # FakeGitHubApi's installation account is "own"
 HEAD = "a1b2c3d" + "0" * 33
 CLAUDE = {"handler": "claude", "kind": "general", "message_type": "other", "say": "on it"}
-# What Cori's brain-rules say a robot-surf worker's ask is (never paraphrased)
+# A robot-surf worker's ask, as a team's brain rules may fix it (never paraphrased)
 SURF = (
     "Run /robot-surf {t}. Follow every step of the skill, including code review and lint. "
     "Open a pull request; do not merge, deploy or release."
@@ -90,11 +90,11 @@ def surf(ticket: str) -> dict[str, Any]:
 
 
 def thread(n: int) -> str:
-    return f"C0CORI:1764100000.{n:06d}"
+    return f"C0TEAM:1764100000.{n:06d}"
 
 
 @dataclass
-class Cori:
+class Team:
     w: World
     daemon: Daemon
     fake: FakeChannel
@@ -161,9 +161,9 @@ class Cori:
 def attach_brain(
     w: World, daemon: Daemon, notes: Path, *, reply_guard: str, ack_after_s: float
 ) -> AskRunner:
-    """``test_e2e_runner.attach_claude`` as Cori runs it (``wiring``): the Claude brain
-    session (only its turns are guarded; ``attach_claude``'s one-shot asks aren't), Cori's
-    brain-rules, the team's principals, ``brain.reply_guard``, and the fake's notes."""
+    """``test_e2e_runner.attach_claude`` as a team instance runs it (``wiring``): the Claude brain
+    session (only its turns are guarded; ``attach_claude``'s one-shot asks aren't), the
+    team's brain rules, the team's principals, ``brain.reply_guard``, and the fake's notes."""
     assert daemon.imessage is not None and daemon.state.components is not None
     brain = daemon.imessage.brain
     assert brain is not None
@@ -205,10 +205,10 @@ def attach_brain(
 
 
 def pr_state() -> dict[str, Any]:
-    """The fake ``gh``'s world: PR 159 in voyager-web, opened by a person (no run), green,
+    """The fake ``gh``'s world: PR 159 in web, opened by a person (no run), green,
     approved and CLEAN. Any App-minted token is accepted."""
     pr = {
-        "number": 159, "title": "Voyager onboarding", "url": f"https://github.com/{PR_REPO}/pull/159",
+        "number": 159, "title": "Onboarding", "url": f"https://github.com/{PR_REPO}/pull/159",
         "state": "OPEN", "isDraft": False, "author": {"login": "bob"},
         "headRefName": "onboarding", "headRefOid": HEAD, "baseRefName": "main",
         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
@@ -238,7 +238,7 @@ def install_github(w: World, tmp_path: Path) -> Path:
 
 
 @contextlib.asynccontextmanager
-async def cori(
+async def team(
     tmp_path: Path,
     home: Path,
     chat: FakeChatDB,
@@ -247,8 +247,8 @@ async def cori(
     scenario: str = "happy",
     reply_guard: str = "strict",
     ack_after_s: float = 8.0,
-) -> AsyncGenerator[Cori]:
-    """The Cori-shaped daemon (see the module docstring), stopped on exit. ``ack_after_s``:
+) -> AsyncGenerator[Team]:
+    """The team-shaped daemon (see the module docstring), stopped on exit. ``ack_after_s``:
     ``brain.claude_session.ack_after_s`` (when a slow turn's ``On it.`` is due)."""
     w = make_world(tmp_path, home, chat, mp, scenario=scenario)
     (home / "principals.yaml").write_text(TEAM)
@@ -280,7 +280,7 @@ async def cori(
     hub = daemon.stack.channel
     await until(lambda: hub.health()["last_read_at"] is not None, 10, "the channels to read")
     try:
-        yield Cori(w, daemon, fake, asks, notes, gh_state)
+        yield Team(w, daemon, fake, asks, notes, gh_state)
     finally:
         if not task.done():
             daemon.stop()
@@ -296,7 +296,7 @@ def start_lines(said: list[str]) -> list[str]:
     return [t for t in said if t.startswith("On it: starting R")]
 
 
-def passed(c: Cori) -> int:
+def passed(c: Team) -> int:
     """How many replies the guard checked; asserts it passed every one (no redo)."""
     spans = c.guard_spans()
     assert [(a["kind"], a["redone"]) for a in spans] == [("none", False)] * len(spans), spans
@@ -304,7 +304,7 @@ def passed(c: Cori) -> int:
 
 
 def no_noise(said: list[str]) -> None:
-    """Nothing Cori's threads showed on 2026-11-25: a canned guard line, a slash command's
+    """Nothing the team threads showed on 2026-11-25: a canned guard line, a slash command's
     start text (``On it: R7 · … /cancel R7 to stop.``), a queue ack after the run lines."""
     assert not [t for t in said if any(f in t for f in FALLBACKS)], said
     assert not [t for t in said if "/cancel" in t or "On it: R" in t], said
@@ -312,7 +312,7 @@ def no_noise(said: list[str]) -> None:
     assert NOTHING_WAITING not in said, said
 
 
-# --- 1. "robot-surf DORI-1173, DORI-1174 and DORI-1175" ---------------------------------------
+# --- 1. "robot-surf ACME-1173, ACME-1174 and ACME-1175" ---------------------------------------
 
 
 async def test_robot_surf_three_tickets_one_post_and_the_reply_as_written(
@@ -323,18 +323,18 @@ async def test_robot_surf_three_tickets_one_post_and_the_reply_as_written(
     nothing is appended. A fast reply has no ``On it.`` before it. #195: a run started is a
     change that ran, so the reply isn't swapped for the guard's fallback."""
     # first person, so the guard's claim check applies whatever the owner's words were
-    reply = "I started R1 (DORI-1173), R2 (DORI-1174), R3 (DORI-1175); I'll post PRs here."
-    async with cori(tmp_path, resonant_home, chat, monkeypatch) as c:
-        c.claude(calls=[surf("DORI-1173"), surf("DORI-1174"), surf("DORI-1175")], answer=reply)
+    reply = "I started R1 (ACME-1173), R2 (ACME-1174), R3 (ACME-1175); I'll post PRs here."
+    async with team(tmp_path, resonant_home, chat, monkeypatch) as c:
+        c.claude(calls=[surf("ACME-1173"), surf("ACME-1174"), surf("ACME-1175")], answer=reply)
         where = thread(1)
-        said = await c.ask(ALICE, "robot-surf DORI-1173, DORI-1174 and DORI-1175", where,
+        said = await c.ask(ALICE, "robot-surf ACME-1173, ACME-1174 and ACME-1175", where,
                            has(reply), "the reply")  # fmt: skip
         assert said[0] == reply and said.count(reply) == 1  # first, exactly as Claude wrote it
         assert start_lines(said) == [] and not [t for t in said if t.startswith("Started R")]
         no_noise(said)
         runs = c.runs()
         assert [r.code for r in runs] == ["R1", "R2", "R3"]
-        assert [r.ask for r in runs] == [SURF.format(t=f"DORI-117{i}") for i in (3, 4, 5)]
+        assert [r.ask for r in runs] == [SURF.format(t=f"ACME-117{i}") for i in (3, 4, 5)]
         assert all(r.principal == "alice" for r in runs)
         assert passed(c) == 1  # checked once, passed: never flagged, never redone
 
@@ -345,13 +345,13 @@ async def test_robot_surf_three_tickets_one_post_and_the_reply_as_written(
 async def test_a_retry_after_failed_runs_starts_new_runs(
     tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#190: asked to retry, Cori starts the work again instead of pointing at the failure.
+    """#190: asked to retry, the instance starts the work again instead of pointing at the failure.
     Code side: nothing refuses a start over an older failed run of the same ask, the reply
-    goes out as written, and Cori's rule to retry is in what Claude reads."""
-    async with cori(tmp_path, resonant_home, chat, monkeypatch, scenario="error") as c:
+    goes out as written, and the brain rules are in what Claude reads."""
+    async with team(tmp_path, resonant_home, chat, monkeypatch, scenario="error") as c:
         where = thread(2)
-        c.claude(calls=[surf("DORI-1173")], answer="Started R1 (DORI-1173); I'll post here.")
-        await c.ask(ALICE, "robot-surf DORI-1173", where,
+        c.claude(calls=[surf("ACME-1173")], answer="Started R1 (ACME-1173); I'll post here.")
+        await c.ask(ALICE, "robot-surf ACME-1173", where,
                     lambda s: any(t.startswith("R1 (") and " failed: " in t for t in s),
                     "R1's failure")  # fmt: skip
         assert c.runs()[0].status == "failed"
@@ -360,16 +360,16 @@ async def test_a_retry_after_failed_runs_starts_new_runs(
         # PER-347: one failure message per run, not the end text and a Couldn't finish that
         failures = [t for t in c.said(where) if "R1" in t and "failed" in t]
         assert len(failures) == 1 and not failures[0].startswith("Couldn't"), failures
-        reply = "I started R2 (DORI-1173) again; I'll post the PR here."
-        c.claude(calls=[surf("DORI-1173")], answer=reply)
-        said = await c.ask(ALICE, "retry DORI-1173", where, has(reply), "the reply")
+        reply = "I started R2 (ACME-1173) again; I'll post the PR here."
+        c.claude(calls=[surf("ACME-1173")], answer=reply)
+        said = await c.ask(ALICE, "retry ACME-1173", where, has(reply), "the reply")
         assert said[0] == reply and start_lines(said) == []  # PER-352: the reply says it
         no_noise(said)
         r1, r2 = c.runs()
         assert r1.ask == r2.ask and r2.code == "R2"
         assert c.seen()["results"][0].startswith("done:")  # the call ran, not "not run"
         system = c.seen()["argv"][c.seen()["argv"].index("--append-system-prompt") + 1]
-        assert "Never skip it because an earlier run failed" in system
+        assert RULES.read_text().strip() in system  # the instance's brain rules, verbatim
 
 
 # --- 3. an approver merges a PR no run opened -------------------------------------------------
@@ -378,11 +378,11 @@ async def test_a_retry_after_failed_runs_starts_new_runs(
 async def test_an_approver_merges_a_pr_no_run_opened_through_the_github_extension(
     tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Bob asks Cori to merge a PR a person opened (``merge_run`` has no run for it): the
+    """Bob asks the instance to merge a PR a person opened (``merge_run`` has no run for it): the
     brain reads it, then ``github.merge_pr`` runs on Bob's word (L2 after a tainting read,
     ``gate.tainted_writes: allow``) with a token the App minted for that repo alone."""
-    async with cori(tmp_path, resonant_home, chat, monkeypatch) as c:
-        reply = "Merged PR #159 in voyager-web."
+    async with team(tmp_path, resonant_home, chat, monkeypatch) as c:
+        reply = "Merged PR #159 in web."
         c.claude(calls=[
             {"name": "pr", "args": {"repo": PR_REPO, "number": 159}},
             {"name": "merge_pr", "args": {"repo": PR_REPO, "number": 159, "head_sha": HEAD}},
@@ -405,7 +405,7 @@ async def test_an_approver_merges_a_pr_no_run_opened_through_the_github_extensio
             "SELECT decision, requested_by FROM audit_log WHERE action = 'gate.evaluate' "
             "AND tool = 'merge_pr'")]  # fmt: skip
         assert ev["decision"] == "Allow" and ev["requested_by"] == "bob"
-        mints = [m for m in c.w.api.mints if m["repositories"] == ["voyager-web"]]
+        mints = [m for m in c.w.api.mints if m["repositories"] == ["web"]]
         assert mints and mints[-1]["permissions"]["contents"] == "write"
         assert c.conn.execute("SELECT 1 FROM approvals").fetchone() is None  # nobody asked
         assert c.runs() == []
@@ -417,16 +417,16 @@ async def test_an_approver_merges_a_pr_no_run_opened_through_the_github_extensio
 async def test_a_bare_yes_in_a_thread_with_nothing_pending_goes_to_the_brain(
     tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#193: Cori asked a question; the owner's bare ``yes`` answers it. With nothing waiting
-    for approval it reaches Claude like any message, never ``Nothing is waiting for
+    """#193: the instance asked a question; the owner's bare ``yes`` answers it. With nothing
+    waiting for approval it reaches Claude like any message, never ``Nothing is waiting for
     approval.``"""
-    async with cori(tmp_path, resonant_home, chat, monkeypatch) as c:
+    async with team(tmp_path, resonant_home, chat, monkeypatch) as c:
         where = thread(4)
-        question = "DORI-1173 is in voyager-web. Want me to start a worker on it?"
+        question = "ACME-1173 is in web. Want me to start a worker on it?"
         c.claude(answer=question)
-        await c.ask(ALICE, "can you look at DORI-1173", where, has(question), "the question")
-        reply = "Started R1 (DORI-1173); I'll post the PR here."
-        c.claude(calls=[surf("DORI-1173")], answer=reply)
+        await c.ask(ALICE, "can you look at ACME-1173", where, has(question), "the question")
+        reply = "Started R1 (ACME-1173); I'll post the PR here."
+        c.claude(calls=[surf("ACME-1173")], answer=reply)
         said = await c.ask(ALICE, "yes", where, has(reply), "the reply to the yes")
         no_noise(said)
         assert c.seen()["prompt"].rstrip().endswith("yes")  # Claude got the yes itself
@@ -442,9 +442,9 @@ async def test_honest_replies_go_out_unchanged(
 ) -> None:
     """#190: a denial and a conditional promise aren't claims of a change. #195: a reply
     after an announced start isn't an empty claim. Each goes out as written, never redone."""
-    async with cori(tmp_path, resonant_home, chat, monkeypatch) as c:
+    async with team(tmp_path, resonant_home, chat, monkeypatch) as c:
         for n, (text, reply) in enumerate([
-            ("robot-surf DORI-1173 DORI-1174 DORI-1175", "Nothing changed. I started no runs."),
+            ("robot-surf ACME-1173 ACME-1174 ACME-1175", "Nothing changed. I started no runs."),
             ("start them after the deploy", "Once that's done, I'll start them."),
         ], start=10):  # fmt: skip
             c.claude(answer=reply)
@@ -452,9 +452,9 @@ async def test_honest_replies_go_out_unchanged(
             assert said == [reply]
         assert c.runs() == [] and passed(c) == 2
         reply = "Started R1; I'll post the PR here."
-        c.claude(calls=[surf("DORI-1173")], answer=reply)
+        c.claude(calls=[surf("ACME-1173")], answer=reply)
         # the owner asks for a change, so the bare "Started …" is checked as a claim too
-        said = await c.ask(ALICE, "start a worker on DORI-1173", thread(12), has(reply),
+        said = await c.ask(ALICE, "start a worker on ACME-1173", thread(12), has(reply),
                            "the reply")  # fmt: skip
         assert said[0] == reply and start_lines(said) == []  # PER-352: the reply says it
         no_noise(said)
@@ -470,10 +470,10 @@ async def test_an_empty_claim_is_redone_then_strict_replaces_it_and_lenient_send
     mode: str,
 ) -> None:
     """PER-340: a claim with no change behind it is redone once either way; then ``strict``
-    (personal Resonant's default) sends the canned fallback and ``lenient`` (Cori) Claude's
-    own words, flagged in the span."""
+    (personal Resonant's default) sends the canned fallback and ``lenient`` (a team instance)
+    Claude's own words, flagged in the span."""
     claim = "PER-301 has been closed."
-    async with cori(tmp_path, resonant_home, chat, monkeypatch, reply_guard=mode) as c:
+    async with team(tmp_path, resonant_home, chat, monkeypatch, reply_guard=mode) as c:
         c.claude(answer=claim)
         said = await c.ask(ALICE, "close PER-301", thread(20), lambda s: bool(s), "a reply")
         lenient = mode == "lenient"
@@ -495,13 +495,13 @@ async def test_a_member_cant_start_a_run(
     """PER-293: carol reaches Claude (she has a read grant) but start_run isn't hers: the call
     is refused by code, no run is made, and she gets Claude's polite no. ``/run`` says who
     can start work."""
-    async with cori(tmp_path, resonant_home, chat, monkeypatch) as c:
+    async with team(tmp_path, resonant_home, chat, monkeypatch) as c:
         assert c.daemon.stack is not None and c.daemon.stack.brain is not None
         names = {s.name for s in c.daemon.stack.brain.tools_for("carol")}
         assert "pr" in names and "start_run" not in names and "merge_pr" not in names
         reply = "Only Alice or Bob can start work. Want me to look the ticket up instead?"
-        c.claude(calls=[surf("DORI-1173")], answer=reply)
-        said = await c.ask(CAROL, "robot-surf DORI-1173", thread(30), has(reply), "the reply")
+        c.claude(calls=[surf("ACME-1173")], answer=reply)
+        said = await c.ask(CAROL, "robot-surf ACME-1173", thread(30), has(reply), "the reply")
         assert said == [reply]
         (result,) = c.seen()["results"]
         assert "start_run" in result and not result.startswith("done:")
@@ -528,8 +528,8 @@ async def test_two_runs_started_in_one_turn_are_one_post(
     summary. Now the reply is the one post, and the runs its prose doesn't name by code are
     one code-built line under it (no ``/runs to check, /cancel R5 to stop``)."""
     reply = "Started two review runs on the PRs I kept; each comments its verdict on the PR."
-    async with cori(tmp_path, resonant_home, chat, monkeypatch) as c:
-        c.claude(calls=[surf("DORI-1174"), surf("DORI-1175")], answer=reply)
+    async with team(tmp_path, resonant_home, chat, monkeypatch) as c:
+        c.claude(calls=[surf("ACME-1174"), surf("ACME-1175")], answer=reply)
         said = await c.ask(ALICE, "spawn a review agent on them", thread(40),
                            lambda s: any(t.startswith(reply) for t in s), "the reply")  # fmt: skip
         repo = c.runs()[0].repo
@@ -545,9 +545,9 @@ async def test_a_run_with_a_follow_up_is_still_in_the_one_runs_line(
     """PER-354's ``follow_up`` on ``start_run`` doesn't change who says the run started: the
     reply's one line, no start line of its own."""
     reply = "Started a review run; I'll merge it if the review is clean."
-    call = surf("DORI-1174")
+    call = surf("ACME-1174")
     call["args"]["follow_up"] = "Merge the PR if the review says LGTM."
-    async with cori(tmp_path, resonant_home, chat, monkeypatch) as c:
+    async with team(tmp_path, resonant_home, chat, monkeypatch) as c:
         c.claude(calls=[call], answer=reply)
         said = await c.ask(ALICE, "review and merge it", thread(43),
                            lambda s: any(t.startswith(reply) for t in s), "the reply")  # fmt: skip
@@ -569,7 +569,7 @@ async def test_the_ack_is_sent_only_when_the_reply_is_slow(
     ``brain.claude_session.ack_after_s`` (8 s by default; 3 s here) and goes only when no
     reply is out by then: a fast reply arrives alone, a slow one after one ``On it.``."""
     reply = "Both reviews are still going. I'll post here when they finish."
-    async with cori(tmp_path, resonant_home, chat, monkeypatch, ack_after_s=3.0) as c:
+    async with team(tmp_path, resonant_home, chat, monkeypatch, ack_after_s=3.0) as c:
         c.claude(answer=reply, delay=5.0 if slow else 0)
         said = await c.ask(ALICE, "how are the reviews going?", thread(41 + slow), has(reply),
                            "the reply")  # fmt: skip

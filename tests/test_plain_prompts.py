@@ -225,7 +225,7 @@ def test_addressed_strips_the_plain_lines_for_that_approver() -> None:
 
 
 def test_team_brain_rules_carry_the_style_guide_and_load_under_the_cap() -> None:
-    path = REPO / "config/cori/brain-rules.md"
+    path = REPO / "config/team/brain-rules.example.md"
     assert 0 < len(path.read_bytes()) < MAX_INSTRUCTIONS_BYTES
     rules = read_instructions(path, what="brain")
     assert rules.problem is None and rules.text is not None
