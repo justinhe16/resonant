@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Fail when a known real person's name appears in a tracked file (the repo is public).
+"""Fail when a denied name appears in a tracked file (the repo is public).
 
-Tests, fixtures and doc examples use neutral names (alice, bob, carol). This guard keeps it
-that way without publishing the names it guards against:
+Denied names are real people's names and the names of a particular deployment (its instances,
+company, repos, programs and the owner's handle). Tests, fixtures and doc examples use neutral
+names instead (alice, bob, carol; the ``team`` instance; the ``acme`` company). This guard keeps
+it that way without publishing the names it guards against:
 
 - ``scripts/names_denylist.json`` holds a salt and the salted SHA-256 of each denied name
   (lowercase), never the names. It keeps the names out of a plain grep or code search; a
   determined reader could still try a dictionary of first names against the hashes.
+- Its ``allow`` list holds the same kind of hash for a few exact (case-insensitive)
+  whitespace-separated tokens that may contain a denied name (the README's clone URL).
+  Surrounding brackets, quotes and punctuation are stripped before hashing; an allowed token
+  is removed from the line before it is checked, so the rest of the line still is.
 - ``NAME_DENYLIST`` (env, e.g. a GitHub secret): optional extra names, comma- or
   whitespace-separated, checked in plain text and never printed.
 
@@ -16,6 +22,7 @@ Every tracked text file is split into letter runs, and each run also into its ca
 
     uv run python scripts/check_names.py              # check the repo
     uv run python scripts/check_names.py --hash NAME  # print the hash line to add a name
+                                                      # (or an exact token to allow)
 """
 
 from __future__ import annotations
@@ -38,6 +45,7 @@ SKIP_NAMES = frozenset({"uv.lock", "package-lock.json", "names_denylist.json"})
 
 _RUN = re.compile(r"[A-Za-z]+")
 _PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+_STRIP = "()[]{}<>\"'`,;.!?"
 
 
 def digest(salt: str, token: str) -> str:
@@ -45,17 +53,31 @@ def digest(salt: str, token: str) -> str:
 
 
 class Denylist:
-    def __init__(self, salt: str, hashes: set[str], plain: set[str]) -> None:
+    def __init__(
+        self, salt: str, hashes: set[str], plain: set[str], allow: set[str] | None = None
+    ) -> None:
         self.salt = salt
         self.hashes = hashes
         self.plain = plain
+        self.allow = allow or set()
         self._seen: dict[str, bool] = {}
 
     @classmethod
     def load(cls, path: Path, env: str | None) -> Denylist:
         data = json.loads(path.read_text())
         plain = {t.lower() for t in re.split(r"[\s,]+", env or "") if t}
-        return cls(str(data["salt"]), {str(h) for h in data["sha256"]}, plain)
+        allow = {str(h) for h in data.get("allow", [])}
+        return cls(str(data["salt"]), {str(h) for h in data["sha256"]}, plain, allow)
+
+    def strip_allowed(self, line: str) -> str:
+        """The line without its allowed tokens (exact, after stripping punctuation)."""
+        if not self.allow:
+            return line
+        for word in line.split():
+            core = word.strip(_STRIP)
+            if core and digest(self.salt, core) in self.allow:
+                line = line.replace(core, " ")
+        return line
 
     def denied(self, token: str) -> bool:
         low = token.lower()
@@ -104,7 +126,7 @@ def scan(root: Path, deny: Denylist) -> list[str]:
             continue  # binary
         text = raw.decode("utf-8", errors="replace")
         for n, line in enumerate(text.splitlines(), 1):
-            for tok in sorted({t.lower() for t in tokens(line)}):
+            for tok in sorted({t.lower() for t in tokens(deny.strip_allowed(line))}):
                 if deny.denied(tok):
                     found.append(f"{rel}:{n}: denied name {mask(tok)}")
     return found
@@ -127,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     if found:
         print(
-            f"{len(found)} real name(s) found; use neutral names (alice, bob, carol) instead.",
+            f"{len(found)} denied name(s) found; use neutral names (alice, bob, carol; team, acme)"
+            " instead.",
             file=sys.stderr,
         )
         return 1
