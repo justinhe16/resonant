@@ -304,6 +304,10 @@ KILL_REASON = "stopped by /kill"
 # PER-325: a run's start line is said within this long of its start or not at all: a later
 # step (a run that waited days) is past what the channel's 7-day send dedupe remembers.
 START_STALE = timedelta(days=1)
+# sync_ready_prs: ready runs ended this recently have their PR's state checked on GitHub, and
+# a merge done there is news (the digest's ``Merged:``) only when it is this recent.
+PR_SYNC_WINDOW = timedelta(days=30)
+PR_SYNC_NEWS = timedelta(hours=48)
 CHECK_CACHE = "sandbox-check.json"
 TOOL_NAMES = ("claude", "uv")
 MAX_FIX_ATTEMPTS = 3  # CI fixes the session may push after the first push
@@ -4679,6 +4683,80 @@ class ClaudeRunner:
                     await asyncio.to_thread(delete_run_dir, self.cfg.work_dir, run.code)
                 await self._remove_workspace(self._must_get(run.code))
 
+    async def sync_ready_prs(self) -> dict[str, int]:
+        """Bring ``ready`` runs in line with their PR's real state on GitHub. A run only
+        becomes ``merged`` through :meth:`_merge`; a PR merged (or closed) on GitHub directly
+        left the run ``ready`` and the rollup saying ``Waiting on you to merge`` forever. A
+        PR merged outside Resonant makes its run ``merged`` (its digest line is news only
+        when the merge is recent, ``PR_SYNC_NEWS``); one closed without a merge ends the run
+        ``cancelled`` (cleared silently: the owner closed it). Open PRs stay as they are.
+        Best effort: a PR GitHub can't be asked about is tried again next time. Returns
+        ``{checked, merged, closed}``."""
+        out = {"checked": 0, "merged": 0, "closed": 0}
+        ready = [
+            r for r in runs.ended_since(self.conn, "ready", self.clock() - PR_SYNC_WINDOW)
+            if r.pr_number is not None and r.repo
+        ]  # fmt: skip
+        if not ready:
+            return out
+        try:
+            secrets = await load_runner_secrets(self.secrets, claude=False)
+        except SecretError:
+            log.warning("ready runs' PRs not checked: the runner's secrets can't be read")
+            return out
+        if secrets.github_token is None and not await self._app_ready():
+            return out  # nothing to ask GitHub with (PER-334): nothing to do
+        for run in ready:
+            assert run.pr_number is not None
+            try:
+                state, at = await self.workspace.pr_state(run.repo, run.pr_number, secrets)
+            except Exception as e:  # one PR must not stop the others'
+                reason = Redactor(secrets.values()).text(str(e))
+                log.warning("ready run's PR not checked", extra={"run": run.code,
+                                                                 "reason": reason})  # fmt: skip
+                continue
+            out["checked"] += 1
+            if state == "OPEN":
+                continue
+            try:
+                if await self._end_outside(run.code, merged=state == "MERGED", at=at):
+                    out["merged" if state == "MERGED" else "closed"] += 1
+            except Exception:
+                log.exception("ready run not synced with its PR", extra={"run": run.code})
+        return out
+
+    async def _end_outside(self, code: str, *, merged: bool, at: datetime | None) -> bool:
+        """End ready run ``code`` whose PR was merged (``merged``) or closed on GitHub, not
+        through Resonant; ``at``: when. Under the run's merge lock, so a merge of ours that is
+        under way wins. False when the run is no longer ready."""
+        async with self._merge_locks.setdefault(code, asyncio.Lock()):
+            run = runs.get(self.conn, code)
+            if run is None or run.status != "ready":
+                return False
+            self._stop_watch(run)  # a merge watch waiting on it has nothing left to merge
+            with atomic(self.conn):
+                if merged:
+                    runs.update(self.conn, code, status="merged")
+                else:
+                    runs.update(self.conn, code, status="cancelled",
+                                failure="PR closed without merging")  # fmt: skip
+                audit(self.conn, "run.merged_outside" if merged else "run.pr_closed",
+                      run=code, pr=run.pr_number)  # fmt: skip
+                target = self._pr_target(run, run.pr_number) if run.pr_number else None
+                if target is not None:  # PER-269: the open asks for it are moot
+                    approvals_store.obsolete_for_target(self.conn, target, self.clock())
+            current = self._must_get(code)
+            if merged:
+                item = self.reports.ended(current, end_title(current), urgent=False)
+                if at is None or self.clock() - at >= PR_SYNC_NEWS:
+                    self.reports.told(item)  # an old merge isn't news
+            else:
+                self.reports.clear_silently(current)
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(delete_run_dir, self.cfg.work_dir, code)
+        await self._remove_workspace(current)
+        return True
+
     async def _remove_workspace(self, run: Run) -> None:
         """Remove the run's worktree (and its local branch) or scratch dir; never the checkout.
         Best effort: a failure is logged and the daily job tries again."""
@@ -4853,6 +4931,31 @@ def cleanup_job(deps: CoreDeps) -> CoreJob | None:
     return CoreJob(
         id=CLEANUP_JOB_ID, schedule=CLEANUP_SCHEDULE, run=run, catchup=timedelta(hours=12)
     )
+
+
+# --- the ready runs' PR sync job ------------------------------------------------------------
+
+PR_SYNC_JOB_ID = "run-pr-sync"
+PR_SYNC_SCHEDULE = "*/10 * * * *"
+
+
+def pr_sync_job(deps: CoreDeps) -> CoreJob | None:
+    """The ``CORE_JOBS`` factory of ``core/run-pr-sync``: every 10 minutes, ready runs whose
+    PR was merged or closed on GitHub directly end as such (:meth:`ClaudeRunner.sync_ready_prs`),
+    so the rollup stops saying ``Waiting on you to merge`` for them. None without the Claude
+    runner."""
+    from resonant.extensions.scheduler import CoreJob
+
+    runner = deps.components.runners.get(RUNNER_NAME)
+    if not isinstance(runner, ClaudeRunner):
+        return None
+
+    async def run(args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+        out = await runner.sync_ready_prs()
+        return dict(out) if out["merged"] or out["closed"] else {"quiet": True}
+
+    return CoreJob(id=PR_SYNC_JOB_ID, schedule=PR_SYNC_SCHEDULE, run=run,
+                   catchup=timedelta(minutes=10), quiet_idle=True)  # fmt: skip
 
 
 def _since(checkpoint: dict[str, Any]) -> datetime | None:

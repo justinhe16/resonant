@@ -1814,6 +1814,112 @@ async def test_merge_runs_through_the_workspace(h: Harness) -> None:
     assert isinstance(await h.runner.merge_run(code), Refused)  # only once
 
 
+# --- ready runs whose PR was merged or closed on GitHub directly ------------------------------
+
+
+def set_pr(h: Harness, number: int, **fields: Any) -> None:
+    """What GitHub now says of PR ``number`` (the fake gh's ``prs.json``)."""
+    prs = h.prs()
+    for pr in prs:
+        if pr["number"] == number:
+            pr.update(fields)
+    (h.gh_dir / "prs.json").write_text(json.dumps(prs))
+
+
+async def ready_run(h: Harness) -> str:
+    code = await h.start()
+    await h.drain()
+    assert h.run(code).status == "ready" and h.run(code).pr_number == 41
+    return code
+
+
+async def test_an_open_pr_keeps_its_run_ready(h: Harness) -> None:
+    code = await ready_run(h)
+    assert await h.runner.sync_ready_prs() == {"checked": 1, "merged": 0, "closed": 0}
+    assert h.run(code).status == "ready" and h.worktree(code).exists()
+    view = h.gh_calls("view")[-1]["argv"]
+    assert view[view.index("--json") + 1] == "state,mergedAt,closedAt"
+
+
+async def test_a_pr_merged_on_github_makes_its_run_merged(h: Harness) -> None:
+    """A PR merged outside Resonant (on GitHub): the run is merged, said in the digest's
+    ``Merged:`` once (a recent merge is news, never texted), and its worktree goes."""
+    code = await ready_run(h)
+    sent = len(h.chan.texts())
+    set_pr(h, 41, state="MERGED", mergedAt=iso(utcnow() - timedelta(minutes=5)))
+    assert await h.runner.sync_ready_prs() == {"checked": 1, "merged": 1, "closed": 0}
+    run = h.run(code)
+    assert run.status == "merged" and run.failure is None
+    assert not h.worktree(code).exists() and not h.code_dir(code).exists()
+    item = pulse_store.get(h.conn, "core", "run/r1")
+    assert item is not None and item.title.startswith("R1 merged: PR #41 · ")
+    assert item.changed  # news for the next pulse
+    assert len(h.chan.texts()) == sent  # the owner merged it: no text of its own
+    assert await h.runner.sync_ready_prs() == {"checked": 0, "merged": 0, "closed": 0}
+
+
+async def test_an_old_merge_on_github_is_not_news(h: Harness) -> None:
+    code = await ready_run(h)
+    set_pr(h, 41, state="MERGED", mergedAt=iso(utcnow() - timedelta(days=3)))
+    assert (await h.runner.sync_ready_prs())["merged"] == 1
+    assert h.run(code).status == "merged"
+    item = pulse_store.get(h.conn, "core", "run/r1")
+    assert item is not None and item.title.startswith("R1 merged: ") and not item.changed
+
+
+async def test_a_pr_closed_on_github_ends_its_run(h: Harness) -> None:
+    code = await ready_run(h)
+    set_pr(h, 41, state="CLOSED", closedAt=iso(utcnow()))
+    assert await h.runner.sync_ready_prs() == {"checked": 1, "merged": 0, "closed": 1}
+    run = h.run(code)
+    assert run.status == "cancelled" and run.failure == "PR closed without merging"
+    item = pulse_store.get(h.conn, "core", "run/r1")
+    assert item is not None and not item.changed  # cleared silently: the owner closed it
+
+
+async def test_a_pr_github_cant_be_asked_about_is_tried_again(h: Harness) -> None:
+    code = await ready_run(h)
+    (h.gh_dir / "prs.json").write_text("[]")  # gh pr view fails
+    assert await h.runner.sync_ready_prs() == {"checked": 0, "merged": 0, "closed": 0}
+    assert h.run(code).status == "ready"
+
+
+async def test_the_rollup_stops_waiting_on_a_pr_merged_on_github(h: Harness) -> None:
+    """The bug: a ready run whose PR was merged on GitHub stayed ``Waiting on you to merge``.
+    After the sync, the next rollup refresh clears its stall and it is said as merged."""
+    from resonant.extensions import rollup
+
+    code = await ready_run(h)
+    later = utcnow() + timedelta(hours=6)
+    rollup.refresh(h.conn, later)  # the ready run's quiet: waiting on the owner's merge
+    stall = pulse_store.get(h.conn, "core", "stall/run-r1")
+    assert stall is not None and not stall.cleared
+    items = [stall]
+    assert rollup.gather(h.conn, later, items).ready == {code}
+    set_pr(h, 41, state="MERGED", mergedAt=iso(utcnow()))
+    await h.runner.sync_ready_prs()
+    rollup.refresh(h.conn, later)
+    stall = pulse_store.get(h.conn, "core", "stall/run-r1")
+    assert stall is not None and stall.cleared
+    news = pulse_store.pending(h.conn, ["normal"], later)
+    lines = [line for line, _ in rollup.entries(news, (), rollup.gather(h.conn, later, news))]
+    assert any(line.startswith("Merged: R1 ") for line in lines), lines
+    assert not any("Waiting on you to merge" in line for line in lines), lines
+
+
+async def test_the_pr_sync_job_needs_the_claude_runner(h: Harness) -> None:
+    none = SimpleNamespace(components=SimpleNamespace(runners={}))
+    assert claude_mod.pr_sync_job(cast(Any, none)) is None
+    deps = SimpleNamespace(components=SimpleNamespace(runners={"claude": h.runner}))
+    job = claude_mod.pr_sync_job(cast(Any, deps))
+    assert job is not None and job.id == "run-pr-sync" and job.quiet_idle
+    code = await ready_run(h)
+    assert await job.run({}, cast(Any, None)) == {"quiet": True}  # open: nothing to record
+    set_pr(h, 41, state="MERGED", mergedAt=iso(utcnow()))
+    assert await job.run({}, cast(Any, None)) == {"checked": 1, "merged": 1, "closed": 0}
+    assert h.run(code).status == "merged"
+
+
 async def test_an_unattended_merge_is_strict_and_always_texted(h: Harness) -> None:
     """PER-272: a merge on a standing allow (``unattended``) needs green CI and a CLEAN merge
     state, refuses flagged paths, waits while CI runs, and the merge that waited is texted
@@ -2114,7 +2220,7 @@ async def test_the_daemon_registers_the_runner_and_the_cleanup_job(
         assert claude.max_runs == 4  # claude.max_concurrent 5, one slot reserved for on-call
         jobs = {(j.ext, j.job_id) for j in daemon.scheduler.jobs}
         # tests/conftest.py drops these from every other test's daemon: check they're wired
-        core = {"briefing", "pulse", "watches", "backup", "run-cleanup"}
+        core = {"briefing", "pulse", "watches", "backup", "run-cleanup", "run-pr-sync"}
         assert {("core", job) for job in core} <= jobs
         assert await claude.start() == 0  # nothing left over from a crash
         assert claude._unhook is not None  # pyright: ignore[reportPrivateUsage]
