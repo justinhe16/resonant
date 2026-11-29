@@ -2,7 +2,7 @@
 
 An extension teaches Resonant about one product or domain, such as a trading bot, an on-call rotation, or a home lab, without changing the core. It is usually its own repo containing a `resonant.yaml` manifest and the scripts or servers the manifest points at. The core never imports extension code. It reads the manifest, runs your commands as separate processes, and enforces policy around them.
 
-> **Status.** The manifest schema is v1, with Phase 3's additive fields (job effects and levels, `catchup`, `description`, `examples`) and MCP servers over stdio (MCP-1) and streamable HTTP (MCP-2, [dashboard-plan.md](dashboard-plan.md) D8). Everything in this guide is built except critical jobs, which are deferred: `ext add` refuses `critical: true` for now ([`followups.md`](followups.md)). [`extensions/github`](../extensions/github) is a real one.
+> **Status.** The manifest schema is v1, with Phase 3's additive fields (job effects and levels, `catchup`, `description`, `examples`) and MCP servers over stdio (MCP-1) and streamable HTTP (MCP-2, [dashboard-plan.md](dashboard-plan.md) D8). Everything in this guide is built except critical jobs, which are deferred: `ext add` refuses `critical: true` for now. [`extensions/github`](../extensions/github) is a real one.
 >
 > **Phase 3 extensions are first-party, owner-installed code** from this repo or a local git work tree. They run as the owner's macOS user. See [phase3-plan.md](phase3-plan.md) D13.
 
@@ -37,7 +37,7 @@ See [`extensions/example`](../extensions/example) for a complete, working refere
 
 Extensions run as `python -I -S`, so no package (the SDK included) is importable from them. The runtime helpers, `resonant_sdk/emit.py` (events, §7) and `resonant_sdk/secret.py` (secrets), are stdlib only: copy them next to your script. `-I` also keeps your script's directory off `sys.path`, so add it yourself before importing a sibling module.
 
-Use `resonant-sdk` in your own CI or dev environment only, never as a runtime dependency (install it there with `pip install "resonant-sdk @ git+https://github.com/justinhe16/resonant#subdirectory=packages/resonant-sdk"`). It gives you `Manifest` and `load_manifest` for validating, `ToolSpec`, `Effect`, `Level` and `Event`.
+Use `resonant-sdk` in your own CI or dev environment only, never as a runtime dependency (install it there with `pip install "resonant-sdk @ git+https://github.com/<owner>/resonant#subdirectory=packages/resonant-sdk"`). It gives you `Manifest` and `load_manifest` for validating, `ToolSpec`, `Effect`, `Level` and `Event`.
 
 ## 3. Manifest reference (`version: 1`)
 
@@ -61,7 +61,7 @@ Unknown keys are errors. YAML is parsed so that only `true`/`false` are booleans
 | `secrets` | list of names | Keychain secret names (`^[a-z][a-z0-9_]{0,31}$`) your tools and jobs may receive. Every tool's and job's `secrets` must be listed here. |
 | `bins` | list of `gh`/`git`, optional | Host binaries your own code runs (the github extension's `gh`). Each is pinned by its real absolute path at install and reaches every process of the extension as `RESONANT_BIN_<NAME>` (`RESONANT_BIN_GH`); run it by that path, never by a `PATH` lookup. Shown as an escalation at install. |
 | `repos` | list of `owner/name`, ≤ 20, optional | GitHub repos this extension is about (e.g. `me/trading-bot`). Saying "work on trading" in a request then means those repos: one link resolves to it, several ask which. Links are only a name for the repo; they grant nothing, and the repo is checked against GitHub when first used. `ext add`/`update` replace the links, `ext remove` drops them, and `/ext list` shows them. |
-| `launch_agents` | list of `{label, description}`, ≤ 10, optional | launchd agents your own setup installs (a trading loop, a token refresher), e.g. `{label: com.tradejev.paper, description: The paper trading loop.}`. Names only: Resonant never installs, loads or reads them, and they grant nothing. The dashboard's Diagram tab shows each one under your extension with whether it is running (PER-277). `label` is `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, unique; `description` is one line, ≤ 160 chars. |
+| `launch_agents` | list of `{label, description}`, ≤ 10, optional | launchd agents your own setup installs (a trading loop, a token refresher), e.g. `{label: com.tradingbot.paper, description: The paper trading loop.}`. Names only: Resonant never installs, loads or reads them, and they grant nothing. The dashboard's Diagram tab shows each one under your extension with whether it is running (PER-277). `label` is `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, unique; `description` is one line, ≤ 160 chars. |
 | `panels` | list, ≤ 8, optional | Dashboard panels: a command Resonant runs on a schedule and draws from the JSON it prints, described in §6a (PER-280). |
 
 ## 4. Tools
@@ -80,7 +80,7 @@ The gate weighs the level (the risk) against **who chose the action**. A slash c
 |---|---|---|
 | L0 | Act silently. Use it for reads and triage. | same |
 | L3 | Act, then report. Use it for reversible actions with a small blast radius. | same |
-| L2 | Act, then report. | Ask first, and a plain `yes` approves. For the owner the prompt also offers `yes always` (`[A7] … (yes always = don't ask before running github.merge_pr in jhe/dori). Reply yes / yes always / no`): that saves a standing allow for the tool on its repo (a `repo` argument) or your extension, and the owner's later chat calls run as L3. `/rules` lists it, `/rules forget <n>` removes it. Members and jobs always ask. |
+| L2 | Act, then report. | Ask first, and a plain `yes` approves. For the owner the prompt also offers `yes always` (`[A7] … (yes always = don't ask before running github.merge_pr in acme/api). Reply yes / yes always / no`): that saves a standing allow for the tool on its repo (a `repo` argument) or your extension, and the owner's later chat calls run as L3. `/rules` lists it, `/rules forget <n>` removes it. Members and jobs always ask. |
 | L1 | Always ask: `[D7] …? This can't be undone. Reply yes D7 / no`. Only `yes <code>` approves. | same |
 
 While the kill switch is on (`/kill`), everything above L0 asks first, and L1 still needs the code. There are no veto windows ("doing X in N min unless you stop") yet; they are deferred past Phase 3.
@@ -469,9 +469,9 @@ recover: {run: ./cli.py recover, timeout: 120s}
 ```
 
 - **When.** Your `health.check` fails (non-zero exit, timeout, a missing secret) **twice in a row**. An ok check resets the count, and so does a recover run: the next one needs two fresh failures.
-- **Limits.** At most one run per 15 minutes and 3 per local day per extension. The first trigger past the third texts once (`trade-jev: recovered 3 times today; not trying again until tomorrow`) and nothing more runs until the next day. Never while the kill switch is engaged or autonomy is off.
+- **Limits.** At most one run per 15 minutes and 3 per local day per extension. The first trigger past the third texts once (`trading-bot: recovered 3 times today; not trying again until tomorrow`) and nothing more runs until the next day. Never while the kill switch is engaged or autonomy is off.
 - **How it runs.** Like a job: your pinned command in the approved copy, a scratch environment (`HOME` = your data dir) with only the secrets `recover.secrets` lists, the same process runner (so `/kill` ends it) and `timeout`. Print one short line saying what you did, then exit 0; a non-zero exit is a failed recovery. Make it idempotent and safe to run when nothing is wrong.
-- **What you see.** One text, built by code: `trade-jev: recovering (health failed twice): <your first stdout line>` (redacted of your secrets, cleaned, URLs dropped, at most 160 chars), or `... recover failed (exit N)` / `(timed out)`. It follows the notice rules: held while paused or in quiet hours (the hourly pulse carries it), but it doesn't use the daily notice budget. Every run is audited `ext.recover` with `exit_code` and `duration_ms`.
+- **What you see.** One text, built by code: `trading-bot: recovering (health failed twice): <your first stdout line>` (redacted of your secrets, cleaned, URLs dropped, at most 160 chars), or `... recover failed (exit N)` / `(timed out)`. It follows the notice rules: held while paused or in quiet hours (the hourly pulse carries it), but it doesn't use the daily notice budget. Every run is audited `ext.recover` with `exit_code` and `duration_ms`.
 - **State** is one kv row per extension, `ext.recover.<name>` (streak, last run, today's count).
 - **Approval.** `ext add`/`ext update` list it under escalations: `! recover: may run ./cli.py recover on its own when health fails twice`. Adding or changing it is a manifest change that needs your typed confirmation again.
 
@@ -492,7 +492,7 @@ Your processes report what happened by emitting events: either an `"events"` lis
 
 ### Reports
 
-`from emit import report; report("dori/incident/inc-412", "Dori failing: checkout 5xx", urgency="urgent", state={"status": "triaging"})` tells the owner about a thing, by `key` (1..120 of `[a-z0-9/._:-]`). It is mentioned again only when its fingerprint changes: the hash of `state` when given, else of `title`, plus the urgency and `clear`, so a resolve or an escalation always counts. `state` is at most 16 KiB of JSON. Keep `state` coarse (bucket a PnL, leave timestamps out) or every report counts as news. `clear=True` marks it over; `ttl` (`30m`, `24h`; 1 minute to `168h`) is how long it stays open without a new report. Urgency is clamped to the manifest's `report.max_urgency`. An optional `tone` in the item's `data` (`report(..., tone="good")` in the item JSON: `{"text", "data": {..., "tone": "good"}}`) turns the urgent marker green (`[<name>] 🟢 <title>`) for good news such as a profit target hit. `"good"` is the only value with an effect; absent or anything else is the usual red, and it never changes urgency, routing or whether the item is texted at once. It affects urgent items only, and extensions still can't put their own emoji in text.
+`from emit import report; report("acme/incident/inc-412", "Acme failing: checkout 5xx", urgency="urgent", state={"status": "triaging"})` tells the owner about a thing, by `key` (1..120 of `[a-z0-9/._:-]`). It is mentioned again only when its fingerprint changes: the hash of `state` when given, else of `title`, plus the urgency and `clear`, so a resolve or an escalation always counts. `state` is at most 16 KiB of JSON. Keep `state` coarse (bucket a PnL, leave timestamps out) or every report counts as news. `clear=True` marks it over; `ttl` (`30m`, `24h`; 1 minute to `168h`) is how long it stays open without a new report. Urgency is clamped to the manifest's `report.max_urgency`. An optional `tone` in the item's `data` (`report(..., tone="good")` in the item JSON: `{"text", "data": {..., "tone": "good"}}`) turns the urgent marker green (`[<name>] 🟢 <title>`) for good news such as a profit target hit. `"good"` is the only value with an effect; absent or anything else is the usual red, and it never changes urgency, routing or whether the item is texted at once. It affects urgent items only, and extensions still can't put their own emoji in text.
 
 What the grant means (shown on the `ext add` review screen and in the `ext update` diff, and printed by `ext validate`):
 
@@ -532,7 +532,7 @@ The example is a noisy demo (a 5-minute incident job, an hourly fake PnL that ap
 `extensions/example` has two reporters. Its manifest asks for the highest grant, `report: {max_urgency: urgent}`, and `cli.py` imports `report` from a copy of `emit.py` next to it (a test keeps the copy identical to the SDK's).
 
 - **Normal, PnL-style.** The `pnl` job (`55 * * * *`) calls `report("example/pnl/today", "PnL -$1.8k today", urgency="normal", state={"bucket": -2000})`. The title carries the exact figure; `state` holds it rounded to $500, so only a move to another bucket counts as news. Nothing is texted: it is listed in the next hourly pulse (`[example] PnL -$1.8k today`) and not again in the briefing's `Updates:` unless it moved to another bucket since (the briefing lists only what the owner hasn't heard).
-- **Urgent, Dori-style.** Only job runs persist events (a tool's events are dropped), so the demo is a job plus a tool that feeds it. `/example incident failing` (L3: acts, then reports) writes `incident` in the extension's data dir. Within 5 minutes the `incident` job reports `example/incident/demo` with `urgency="urgent"` and `state={"status": "failing"}`, and you get `[example] 🔴 Demo service failing: checkout 5xx` at any hour, once, however many runs repeat that state. `/example incident resolved` makes the next run report `clear=True`, texted as `[example] ✓ Demo service recovered`; later runs repeat it silently, and `resolved` with no open `failing` does nothing. Run `/ext run example/incident` to skip the wait; do it once after install first, because a job's first run is a silent baseline.
+- **Urgent, incident-style.** Only job runs persist events (a tool's events are dropped), so the demo is a job plus a tool that feeds it. `/example incident failing` (L3: acts, then reports) writes `incident` in the extension's data dir. Within 5 minutes the `incident` job reports `example/incident/demo` with `urgency="urgent"` and `state={"status": "failing"}`, and you get `[example] 🔴 Demo service failing: checkout 5xx` at any hour, once, however many runs repeat that state. `/example incident resolved` makes the next run report `clear=True`, texted as `[example] ✓ Demo service recovered`; later runs repeat it silently, and `resolved` with no open `failing` does nothing. Run `/ext run example/incident` to skip the wait; do it once after install first, because a job's first run is a silent baseline.
 - **Low, github-style.** `github`'s `digest` job (07:50) reports `github/summary` with `urgency="low"` and `state={"open": 3, "failing": 1, "review_requested": 2}` under `report: {max_urgency: low}`. It never texts; it appears in the 08:00 briefing's `Updates:` when the counts change.
 
 ## 8. Permissions and approvers
@@ -599,7 +599,7 @@ The digest is sha256 over the sorted `(path, file/executable/symlink, sha256(con
 - [ ] Jobs are idempotent and safe to skip when paused.
 - [ ] Events carry `dedupe_key`.
 - [ ] Each approver holds the `approve` grant in `principals.yaml`.
-- [ ] Anything that moves money or places orders runs inside your extension with its own risk controls. Core only sees read tools, events and the kill switch, as trade-jev does.
+- [ ] Anything that moves money or places orders runs inside your extension with its own risk controls. Core only sees read tools, events and the kill switch, as a trading bot extension would.
 
 ## 11. Deferred designs
 
@@ -622,7 +622,7 @@ It must land before any third-party or network source, and needs its own securit
 
 ### Critical-job LaunchAgents and `job-guard`
 
-Deferred with their only consumer (trade-jev). `ext add` refuses `critical: true`. Critical jobs must be Allow-only (L0, or L3 with a report). `job-guard` stays the parent (no exec) so it can redact the job's output; it checks `autonomy` and `paused`, the extension row, the job and the pin, and fails closed (exit 75). The command comes from the approved manifest snapshot, never the plist.
+Deferred until an extension needs them (a trading bot is the expected first consumer). `ext add` refuses `critical: true`. Critical jobs must be Allow-only (L0, or L3 with a report). `job-guard` stays the parent (no exec) so it can redact the job's output; it checks `autonomy` and `paused`, the extension row, the job and the pin, and fails closed (exit 75). The command comes from the approved manifest snapshot, never the plist.
 
 **Done when.** A critical job fires with the daemon down, is skipped while paused, and refuses a tampered copy.
 

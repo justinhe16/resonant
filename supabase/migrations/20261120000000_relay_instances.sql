@@ -1,7 +1,7 @@
--- PER-304: the relay keyed by instance (Phase 8, Cori).
+-- PER-304: the relay keyed by instance (Phase 8, instances).
 --
 -- More than one Resonant daemon can push to this project now, each its own *instance*
--- (resonant/instance.py: `resonant`, the personal one, and e.g. `cori`). Every row says whose
+-- (resonant/instance.py: `resonant`, the default one, and e.g. `team`). Every row says whose
 -- it is, and each instance has its own ingest token: the token names the instance, so one
 -- instance's push can never land in another's rows (a bug or a mistaken config in one daemon
 -- can't overwrite the other), each token is rotated alone, and the rate limits and row caps
@@ -48,7 +48,7 @@
 -- `resonant`; the old page reads the one `snapshot_latest` row there is until a second
 -- instance pushes. Deploy order (docs/go-live.md step 15): 1. apply this file; 2. deploy Fly
 -- (PER-305/PER-306: a page that picks the instance); 3. update and restart both daemons; 4. the
--- owner adds Cori's token hash (supabase/README.md) and sets Cori's relay/supabase_key.
+-- owner adds the new instance's token hash (supabase/README.md) and sets its relay/supabase_key.
 --
 -- The secret pattern below is redact.SECRET_SQL_FAMILY, character for character (a test
 -- compares them); it is a Postgres ARE, `\y` a word boundary. Tests: tests/test_supabase_sql.py.

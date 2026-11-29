@@ -1,8 +1,8 @@
-> **Superseded in part by PER-256** (2026-10-22): the labeler, the intents and their toolsets described here are deleted; the local model only routes and Claude calls the tools. See [`brain-plan.md`](brain-plan.md#per-256-qwen-only-routes-claude-is-the-one-brain-2026-10-22).
-
 # Repos plan: the runner works on any repo, like a person at a computer
 
-> **Historical.** RP-1, RP-4, RP-5, RP-8 and RP-9 shipped. RP-9's secret-file name rules were later dropped by the thin guard (EM-1), and the remaining waves (RP-2, RP-3, RP-6, RP-7, the RP-10 grants) never shipped as planned: [`employee-plan.md`](employee-plan.md) replaced them (fork mode in EM-7, the router in EM-8). For what exists now, read `employee-plan.md`, [`architecture.md`](architecture.md) and [`interfaces.md`](interfaces.md).
+> Historical design doc: the repos plan, mostly replaced by [`employee-plan.md`](employee-plan.md); the labeler, intents and per-intent toolsets it describes were deleted by PER-256 ([`brain-plan.md`](brain-plan.md#per-256-qwen-only-routes-claude-is-the-one-brain-2026-10-22)), where the local model only routes and Claude calls the tools; see [`architecture.md`](architecture.md) and [`interfaces.md`](interfaces.md) for the current design.
+
+> **What shipped.** RP-1, RP-4, RP-5, RP-8 and RP-9 shipped. RP-9's secret-file name rules were later dropped by the thin guard (EM-1), and the remaining waves (RP-2, RP-3, RP-6, RP-7, the RP-10 grants) never shipped as planned: [`employee-plan.md`](employee-plan.md) replaced them (fork mode in EM-7, the router in EM-8). For what exists now, read `employee-plan.md`, [`architecture.md`](architecture.md) and [`interfaces.md`](interfaces.md).
 
 Status: RP-1, RP-4, RP-5, RP-8 and RP-9 are merged. The remaining waves are superseded by [`employee-plan.md`](employee-plan.md) (2026-10-15). Builds on [`phase5a-plan.md`](phase5a-plan.md).
 
@@ -11,7 +11,7 @@ Phase 5a lets the runner work only on repos named in `runner.repos` in the confi
 - The runner works on any repo you can push to. A repo it hasn't seen before is registered the first time it's used.
 - It can create new repos.
 - It can open pull requests on other people's public repos, through a fork.
-- Extensions can link their own repos (for example `trading` or `dori-oncall`), so "fix the trading bot" finds the right one.
+- Extensions can link their own repos (for example `trading` or `acme-oncall`), so "fix the trading bot" finds the right one.
 - All of this works in plain English and through slash commands.
 
 ## 1. Owner decisions
@@ -171,7 +171,7 @@ For a `fork` repo:
 - Fork repos aren't cloned at add time: their checkout is the owner's fork (`origin` the fork, `upstream` the original), which the first run makes with the `public_repo` token; a clone of the original at that path would be refused by that run.
 - The 120 s covers waiting for the checkout lock too; a run holding it (setting the checkout up) is reported as such, not as a slow clone. A path over Resonant's own dirs is refused up front. The size lookup has 10 s and isn't made for `create_repo` (a new repo is tiny).
 - Recording `repos.path` (rather than leaving NULL for the default place) is deliberate: a renamed repo keeps its checkout instead of cloning afresh under the new name. A later change of `runner.code_dir` doesn't move recorded checkouts, and a `runner.repos` entry restates its own `path` at every start (unset: NULL, the default place), as before.
-- Adding a registered repo that has no checkout (like one added before this change) clones it, so "add X" again is the fix. Replies: `Added mycelium (justinhe16/mycelium, base main, push): cloned to ~/code/mycelium.` `list_repos` carries each repo's `path` (or `not cloned`) and `/repos` shows it, so "where is X" needs no tool of its own.
+- Adding a registered repo that has no checkout (like one added before this change) clones it, so "add X" again is the fix. Replies: `Added finances (alice/finances, base main, push): cloned to ~/code/finances.` `list_repos` carries each repo's `path` (or `not cloned`) and `/repos` shows it, so "where is X" needs no tool of its own.
 
 ## 4. Tickets and waves
 
@@ -185,7 +185,7 @@ For a `fork` repo:
 | RP-9 | Sandbox: deny reads of secret files outside the run dir (`.env`, `.env.*`, `*.pem`, `id_*` SSH keys, `~/.aws`, `~/.config/gh`, `~/.netrc`, …) plus a `runner.deny_read` config list; new probes | 2 |
 | RP-5 | Extension `repos` in the SDK manifest, plus install/remove hooks and `/ext list` (D7) | 2 |
 | RP-6 | Router: the `repos` intent, the tools and slash commands, resolver wiring, few-shots, the parity test and eval rows (D8) | 4 |
-| RP-7 | e2e tests (fake `gh` for fork, merge on green and create), go-live step 14 rewrite (App setup), `test.md`, `architecture.md` and the artifact | 5 |
+| RP-7 | e2e tests (fake `gh` for fork, merge on green and create), go-live step 14 rewrite (App setup), the test checklist, `architecture.md` and the artifact | 5 |
 
 Every ticket follows the usual process: a worktree, a PR, a code-reviewer pass, then a squash merge.
 

@@ -39,7 +39,7 @@ EXPECTED_CORE = (
 TRADING_BOT: dict[str, Any] = {
     "name": "trading-bot",
     "version": 1,
-    "description": "Paper trading on the jev strategy.",
+    "description": "Paper trading on the orb strategy.",
     "repos": ["alice/trading-bot"],
     "jobs": [
         {

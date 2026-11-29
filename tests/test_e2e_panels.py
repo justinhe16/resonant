@@ -102,7 +102,7 @@ def main() -> int:
         print_panel([view("chart", "Chart", [price(
             x, candles=rows, title="NQZ6, 1-min", unit="pts",
             trades=[trade("long", x[2], 102.25, x[9], 109.5, pnl=145.0, currency="USD",
-                          label="jev", why="target"),
+                          label="orb", why="target"),
                     trade("short", x[25], 125.5)],
             markers=[marker(x[0], 99.25, "up", "ok", label="open")],
         )])])

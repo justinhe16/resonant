@@ -168,20 +168,20 @@ def test_clean_text_never_looks_like_an_approval_prompt() -> None:
         assert "[" not in out and "Reply yes" not in out and "yes K4" not in out.upper()
 
 
-JEV = (
-    "Paper NQZ6 Fri 11/6: Jev \u2212$575 (14 trades), hold +$0, imbalance \u2212$5,500, "
+PNL_LINE = (
+    "Paper NQZ6 Fri 11/6: Orb \u2212$575 (14 trades), hold +$0, imbalance \u2212$5,500, "
     "random \u2212$10,200"
 )
 
 
 def test_a_negative_pnl_keeps_its_sign() -> None:
     expected = (
-        "Paper NQZ6 Fri 11/6: Jev -$575 (14 trades), hold +$0, imbalance -$5,500, random -$10,200"
+        "Paper NQZ6 Fri 11/6: Orb -$575 (14 trades), hold +$0, imbalance -$5,500, random -$10,200"
     )
-    assert clean_text(JEV) == expected
-    assert render("trading-bot", JEV) == f"[trading-bot] {expected}"
+    assert clean_text(PNL_LINE) == expected
+    assert render("trading-bot", PNL_LINE) == f"[trading-bot] {expected}"
     # Pulse stores the cleaned title and sends it with render_clean (no second cleaning).
-    assert render_clean("trading-bot", clean_text(JEV)) == f"[trading-bot] {expected}"
+    assert render_clean("trading-bot", clean_text(PNL_LINE)) == f"[trading-bot] {expected}"
 
 
 @pytest.mark.parametrize(

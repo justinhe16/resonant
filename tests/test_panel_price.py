@@ -153,7 +153,7 @@ def test_aggregating_a_line_keeps_the_last_close_and_gap_buckets_stay_gaps() -> 
 def test_a_day_of_one_minute_candles_with_trades_fits_the_cap() -> None:
     x, rows = bars(1440)
     trades = [
-        p.trade("long", x[i], 25000.25, x[i + 5], 25004.0, pnl=75.0, currency="USD", label="jev")
+        p.trade("long", x[i], 25000.25, x[i + 5], 25004.0, pnl=75.0, currency="USD", label="orb")
         for i in range(0, 400, 20)
     ]
     got = run(one(p.price(x, candles=rows, trades=trades, title="NQZ6, 1-min")))
@@ -205,7 +205,7 @@ def test_open_and_closed_trades() -> None:
     x = [S0, S0 + 60, S0 + 120]
     t1 = T0 + timedelta(minutes=1)
     trades = [
-        p.trade("long", T0, 10.25, t1, 11.0, pnl=15.0, currency="USD", label="jev", why="target"),
+        p.trade("long", T0, 10.25, t1, 11.0, pnl=15.0, currency="USD", label="orb", why="target"),
         p.trade("short", S0 + 120, 11.0),  # open
     ]
     w = widget(one(p.price(x, line=[10, 11, 11], trades=trades)))
@@ -218,7 +218,7 @@ def test_open_and_closed_trades() -> None:
         "exit_px": 11.0,
         "pnl": 15.0,
         "currency": "USD",
-        "label": "jev",
+        "label": "orb",
         "why": "target",
     }
     assert still == {"side": "short", "entry_t": S0 + 120, "entry_px": 11.0}  # sparse
@@ -356,7 +356,7 @@ def ui_price_fixture() -> dict[str, Any]:
             px(10) + 7.25,
             pnl=145.0,
             currency="USD",
-            label="jev",
+            label="orb",
             why="target",
         ),
         p.trade(
@@ -367,10 +367,10 @@ def ui_price_fixture() -> dict[str, Any]:
             px(60) + 3.5,
             pnl=-70.0,
             currency="USD",
-            label="jev",
+            label="orb",
             why="stop",
         ),
-        p.trade("long", t[110], px(110), label="jev"),
+        p.trade("long", t[110], px(110), label="orb"),
     ]
     markers = [p.marker(t[5], px(5), "up", "ok", label="breakout"), p.marker(t[90], px(90))]
     raw = p.panel(

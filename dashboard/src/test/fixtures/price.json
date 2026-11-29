@@ -628,7 +628,7 @@
         "exit_px": 24976.5,
         "pnl": 145.0,
         "currency": "USD",
-        "label": "jev",
+        "label": "orb",
         "why": "target"
       },
       {
@@ -639,14 +639,14 @@
         "exit_px": 25000.25,
         "pnl": -70.0,
         "currency": "USD",
-        "label": "jev",
+        "label": "orb",
         "why": "stop"
       },
       {
         "side": "long",
         "entry_t": 1792147800,
         "entry_px": 25082.25,
-        "label": "jev"
+        "label": "orb"
       }
     ],
     "markers": [
