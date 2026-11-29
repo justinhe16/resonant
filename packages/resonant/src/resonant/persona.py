@@ -46,6 +46,7 @@ class Style:
     be_told: str  # "report=now only when they ask to <be_told> as soon as it's done"
     host: str  # the machine Resonant runs on, as a reply names it
     owner_of: str  # one-shot asks: "for <owner_of>" (owner-only)
+    tell_me: str  # a request quoted in the tool notes: "<tell_me> right away when ..."
 
 
 # The one per-channel table. Only the iMessage entry names a phone or the owner's Mac.
@@ -64,6 +65,7 @@ STYLES: dict[str, Style] = {
         be_told="be texted",
         host="the Mini",
         owner_of="the owner of this Mac",
+        tell_me="text me",
     ),
     "slack": Style(
         owner_where=", answering in Slack",
@@ -78,6 +80,7 @@ STYLES: dict[str, Style] = {
         be_told="hear",
         host="this machine",
         owner_of="the owner",
+        tell_me="tell me",
     ),
     "": Style(  # an unknown channel, or several: neutral
         owner_where="",
@@ -92,6 +95,7 @@ STYLES: dict[str, Style] = {
         be_told="hear",
         host="this machine",
         owner_of="the owner",
+        tell_me="tell me",
     ),
 }
 
@@ -110,9 +114,12 @@ class Persona:
     @classmethod
     def of(cls, name: str, channels: tuple[str, ...] | str, *, team: bool) -> Persona:
         """``channels``: the conversation's channel, or an instance's enabled channels (one:
-        that one; none or several: neutral, for a prompt that serves them all)."""
+        that one; none or several: neutral, for a prompt that serves them all; an owner-only
+        instance with iMessage among them: iMessage, so personal Resonant reads as before)."""
         if isinstance(channels, str):
             channel = channels
+        elif not team and "imessage" in channels:
+            channel = "imessage"  # an owner-only instance texts its owner, whatever else it has
         else:
             channel = channels[0] if len(channels) == 1 else ""
         return cls(name=name, channel=channel if channel in STYLES else "", team=team)
@@ -187,6 +194,8 @@ class Persona:
             "texts": s.texts,
             "sent": s.sent,
             "be_told": s.be_told,
+            "tell_me": s.tell_me,
+            "requester": "the person asking" if team else "the owner",
         }
 
     def fill(self, template: str) -> str:

@@ -364,7 +364,7 @@ SESSION_TEMPLATE = (
     "means it ran. Never say something changed unless a tool result in this answer says "
     "'done:'. Never ask {p:ask_whom} to approve or reply yes, and never say a change is queued "
     "or waiting, unless a result in this answer said 'asked the owner:': Resonant sends "
-    "approval prompts itself, so for a change the owner wants, call its tool. start_run "
+    "approval prompts itself, so for a change {p:requester} wants, call its tool. start_run "
     "already runs without asking when the owner asks you directly. When the owner's own "
     "message directly asks for one specific change (merge R3, file a ticket: <title>, "
     "don't ask me before X), set owner_asked: true on that call: Resonant checks their "
@@ -393,7 +393,7 @@ TOOL_NOTES_TEMPLATE = (
     "Tool notes. add_reminder: pass `at` as an ISO-8601 datetime with the UTC offset, worked "
     "out from the Current time line of the message; never guess a time the message doesn't "
     "give. start_run spawns a Claude worker for any job (code in a repo, ops, research, a "
-    "data fix): `ask` is what the owner wants done, in their words; `repo` the repo the "
+    "data fix): `ask` is what {p:requester} wants done, in their words; `repo` the repo the "
     "message names (leave it out when the job isn't tied to one, never guess one); merge=true "
     "only when they also ask to merge it; report=now only when they ask to {p:be_told} as soon "
     "as it's done. For cancel_run, continue_run and merge_run pass the run code (like R3) "
@@ -405,12 +405,12 @@ TOOL_NOTES_TEMPLATE = (
     "thread when it ends), else create_watch with then: follow_up. Don't promise without "
     "one. answer_worker "
     "answers a run's question, message_worker is 'tell R4 to ...', run_activity is 'what's R4 "
-    "doing'. Repos: list_repos, add_repo, forget_repo, create_repo (private unless the owner "
+    "doing'. Repos: list_repos, add_repo, forget_repo, create_repo (private unless {p:requester} "
     "says public), add_ci, merge_ci_pr. Trust rules: `scope` is a system, repo or area "
     "(staging, trading) or *, `action` a kind (deploy, merge, email, spend, delete) or *. "
     '"Don\'t ask me about deploys to staging" is allow_trust_rule(scope=staging, '
     'action=deploy); "ask before merging in trading" is add_trust_rule(scope=trading, '
-    'action=merge, effect=ask); "text me right away when trading runs finish" is '
+    'action=merge, effect=ask); "{p:tell_me} right away when trading runs finish" is '
     "add_trust_rule(scope=trading, action=done, effect=notify_now) (events: done, pr, merged, "
     "failed); remove_trust_rule takes a rule number from list_trust_rules; "
     '"don\'t ask for Linear tickets" is allow_tools(tools=[linear]).'

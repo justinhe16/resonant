@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -30,6 +32,13 @@ TEAM_PRINCIPALS = Principals(
         "bob": Principal(role="approver", identities=()),
     }
 )
+
+
+# Words only the iMessage entry of the style table may put in a prompt
+IMESSAGE_ONLY = (
+    "iMessage", "phone", "Mac mini", "this Mac", "the Mini", "texted", "text message",
+    "text me", " texts", "one text from",
+)  # fmt: skip
 
 
 def _golden(name: str) -> str:
@@ -85,8 +94,7 @@ def test_personal_wording_kept() -> None:
 def test_no_imessage_wording_off_imessage(persona: Persona) -> None:
     """Only the iMessage entry of the style table names a phone, iMessage or the Mac mini."""
     for part, text in _prompts(persona).items():
-        for phrase in ("iMessage", "phone", "Mac mini", "this Mac", "the Mini", "texted",
-                       "text message"):  # fmt: skip
+        for phrase in IMESSAGE_ONLY:
             assert phrase not in text, (persona, part, phrase)
 
 
@@ -114,7 +122,7 @@ def test_unknown_key_is_a_bug() -> None:
 def test_persona_of_channels() -> None:
     assert Persona.of("Resonant", ("imessage",), team=False) == PERSONAL
     assert Persona.of("Team", ("slack",), team=True) == TEAM
-    assert Persona.of("X", ("imessage", "slack"), team=False).channel == ""  # several: neutral
+    assert Persona.of("X", ("imessage", "slack"), team=True).channel == ""  # several: neutral
     assert Persona.of("X", (), team=False).channel == ""
     assert Persona.of("X", "fax", team=False).channel == ""  # not in the table
     assert PERSONAL.on("slack") == Persona(channel="slack")
@@ -176,3 +184,61 @@ def test_session_argv_carries_the_persona_then_the_instructions(tmp_path: Path) 
         system
         == ask.session_prompt(TEAM).replace("{max_chars}", str(cfg.reply_max_chars)) + "\n\nRULES"
     )
+
+
+def test_owner_only_keeps_imessage_with_other_channels() -> None:
+    """Personal Resonant with Slack enabled too still reads as before (iMessage, owner-only);
+    a team with both is neutral."""
+    assert Persona.of("Resonant", ("imessage", "slack"), team=False) == PERSONAL
+    assert Persona.of("Team", ("imessage", "slack"), team=True).channel == ""
+    both = load_settings(
+        channels={
+            "imessage": {"enabled": True},
+            "slack": {"enabled": True, "team_id": "T00000000", "bot_user_id": "U00000000"},
+        }
+    )
+    assert persona_of(both, OWNER_ONLY) == PERSONAL
+    assert persona_of(load_settings(), OWNER_ONLY).channel == ""  # no channel: neutral
+
+
+def test_renamed_owner_only_instance() -> None:
+    p = Persona(name="Max", channel="imessage")
+    assert brain_system(p).startswith(
+        "You are Max (built on Resonant), the owner's agent on their home Mac mini, texting "
+    )
+    assert ask.session_prompt(p).startswith("You are Max (built on Resonant), the owner's agent")
+    assert "through Max, their agent. You are Max's voice" in ask.ask_prompt(p, tools=True)
+
+
+def test_team_says_the_person_asking() -> None:
+    text = ask.session_prompt(TEAM)
+    assert "`ask` is what the person asking wants done" in text
+    assert "tell me right away when trading runs finish" in text
+    assert "text me" not in text
+    assert "`ask` is what the owner wants done" in ask.TOOL_NOTES
+    assert "text me right away" in ask.TOOL_NOTES
+
+
+def _asker(persona: Persona) -> Any:
+    return SimpleNamespace(persona=persona, conn=None)
+
+
+def test_ask_persona_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A one-shot ask: the instance's persona; on a multi-channel instance (neutral), its
+    asking conversation's channel when it has one."""
+    task = SimpleNamespace(origin_event_id="e1")
+
+    def get_task(conn: object, tid: str) -> object:
+        return task if tid == "t1" else None
+
+    def channel_of(conn: object, eid: str) -> str:
+        return "slack"
+
+    monkeypatch.setattr(ask, "get_task", get_task)
+    monkeypatch.setattr(ask, "channel_of", channel_of)
+    pick = cast(Any, ask.AskRunner._ask_persona)  # pyright: ignore[reportPrivateUsage]
+    neutral = Persona(name="Team", channel="", team=True)
+    assert pick(_asker(PERSONAL), {"requested_by": "t1"}) == PERSONAL  # one channel: its own
+    assert pick(_asker(neutral), {"requested_by": "t1"}) == TEAM  # the conversation's
+    assert pick(_asker(neutral), {"requested_by": "nope"}) == neutral  # no asking task
+    assert pick(_asker(neutral), {}) == neutral  # a watch: no asking task
