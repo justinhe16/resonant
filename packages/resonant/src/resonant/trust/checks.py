@@ -4,8 +4,8 @@ API for EM-3 (the worker CLI's per-run socket)::
 
     checks = TrustChecks(conn, channel, principals, approval_ttl_s=1800)
     answer = await checks.request_check(
-        "R4", system="dori-api", action="deploy", irreversible=False, cost_usd=0.0,
-        what="deploy dori-api to prod",
+        "R4", system="acme-api", action="deploy", irreversible=False, cost_usd=0.0,
+        what="deploy acme-api to prod",
     )  # "ok" | "denied"
 
 ``request_check`` never raises for a "no": it returns ``"denied"``. ``"busy"`` means the
@@ -28,20 +28,20 @@ What it does:
    and prompt path as the gate's approvals (``runners.approve.prompt_approvers``). The
    approval is plain-yes (L2-style, never ``require_code``) and its prompt reads::
 
-       [K4] R4 wants to deploy on dori-api: "deploy to prod" (new kind of action; yes
-       always = don't ask before deploy in dori-api). Reply yes / yes always / no
+       [K4] R4 wants to deploy on acme-api: "deploy to prod" (new kind of action; yes
+       always = don't ask before deploy in acme-api). Reply yes / yes always / no
 
    The action and system, which a ``yes always`` rule would cover, are always shown, and
    the worker's ``what`` is quoted. ``yes always`` is offered only when no rule asked (an
    owner's own ``ask`` rule is changed over chat, not overridden from a prompt) and the
-   system isn't an area of a system already seen or a rule's scope (``dori`` would cover
-   ``dori-prod``). At most ``MAX_PENDING`` checks per run wait at once. The approval's tool is
+   system isn't an area of a system already seen or a rule's scope (``acme`` would cover
+   ``acme-prod``). At most ``MAX_PENDING`` checks per run wait at once. The approval's tool is
    ``CHECK_TOOL``; the intent hash covers the run and the check, so a worker repeating
    the same check while it is pending reuses the one approval.
 3. It waits (polling the row) until the owner answers or the approval expires
    (``gate.approval_ttl_s``). A ``yes`` returns ``"ok"`` and marks (system, action) seen.
    ``yes always`` also adds ``allow <action> on <system>`` (``created_from="yes always"``)
-   and texts ``Rule added: don't ask before deploy in dori-api (rule 5)``; only the owner's
+   and texts ``Rule added: don't ask before deploy in acme-api (rule 5)``; only the owner's
    does (PER-318): the ``yes always`` offer is in the owner's prompt alone, and an approver's
    ``yes always`` is a plain yes (``Approved this once. Only <owner> can make it standing.``,
    the router). A ``no``, an expiry, a run that isn't active, or no reachable owner returns
@@ -113,8 +113,8 @@ MAX_PENDING = 3  # pending checks per run; more is approval spam
 def check_summary(
     run_code: str, what: str, system: str, action: str, reason: str, *, always: bool
 ) -> str:
-    """``R4 wants to deploy on dori-api: "deploy to prod" (new kind of action; yes always =
-    don't ask before deploy in dori-api)``. Built by code. The action and system (what a
+    """``R4 wants to deploy on acme-api: "deploy to prod" (new kind of action; yes always =
+    don't ask before deploy in acme-api)``. Built by code. The action and system (what a
     ``yes always`` rule would cover) are always shown; the worker's ``what`` is already
     cleaned (no double quotes) and is quoted, so it can't pose as the reason or the rule."""
     doing = f"{run_code} wants to {action} on {system}"
@@ -127,8 +127,8 @@ def check_summary(
 
 def _covers_others(conn: sqlite3.Connection, system: str, repo: str | None) -> bool:
     """True if ``system`` is an area of the run's repo, a system already seen or a rule's
-    scope, so an allow rule on it would cover more than this one system (``dori`` covers
-    ``dori-prod``)."""
+    scope, so an allow rule on it would cover more than this one system (``acme`` covers
+    ``acme-prod``)."""
     rows = conn.execute(
         "SELECT system AS name FROM trust_seen UNION SELECT scope FROM trust_rules"
     ).fetchall()

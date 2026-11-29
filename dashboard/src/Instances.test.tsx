@@ -5,7 +5,7 @@ import { App } from "@/App";
 import { SupabaseGate } from "@/SupabaseGate";
 import { INSTANCE_KEY } from "@/lib/instances";
 import type { RemoteClient } from "@/lib/supabase";
-import { clone, cori, FIXTURE_NOW, local, remote } from "@/test/fixtures";
+import { clone, team, FIXTURE_NOW, local, remote } from "@/test/fixtures";
 import { openSections } from "@/test/sections";
 import type { Snapshot } from "@/types";
 
@@ -27,7 +27,7 @@ function stubFetch(routes: Record<string, Route>) {
 const BOTH = {
   instances: [
     { name: "resonant", display_name: "Resonant", self: true },
-    { name: "cori", display_name: "Cori", self: false },
+    { name: "team", display_name: "Team", self: false },
   ],
 };
 /** React's generated ids (`radix-_r_3_`) differ between two mounts; nothing else may. */
@@ -72,24 +72,24 @@ describe("instances on the local page", () => {
     expect(screen.queryByTestId("section-slack")).not.toBeInTheDocument();
   });
 
-  it("switches to Cori through the proxy and remembers the choice for the session", async () => {
+  it("switches to Team through the proxy and remembers the choice for the session", async () => {
     const u = user();
     const f = stubFetch({
       "./config.json": json({ source: "local" }),
       "/api/dashboard": json(local),
       "/api/instances": json(BOTH),
-      "/api/instances/cori/dashboard": json(cori),
+      "/api/instances/team/dashboard": json(team),
     });
     render(<App />);
     await ready();
     const group = await switcher();
     expect(within(group).getByRole("button", { name: "Resonant" })).toHaveAttribute("aria-pressed", "true");
-    await u.click(within(group).getByRole("button", { name: "Cori" }));
+    await u.click(within(group).getByRole("button", { name: "Team" }));
 
     expect(await screen.findByTestId("section-registered-jobs")).toBeInTheDocument();
-    expect(f).toHaveBeenCalledWith("/api/instances/cori/dashboard", expect.objectContaining({ cache: "no-store" }));
-    expect(within(await switcher()).getByRole("button", { name: "Cori" })).toHaveAttribute("aria-pressed", "true");
-    expect(window.sessionStorage.getItem(INSTANCE_KEY)).toBe("cori");
+    expect(f).toHaveBeenCalledWith("/api/instances/team/dashboard", expect.objectContaining({ cache: "no-store" }));
+    expect(within(await switcher()).getByRole("button", { name: "Team" })).toHaveAttribute("aria-pressed", "true");
+    expect(window.sessionStorage.getItem(INSTANCE_KEY)).toBe("team");
 
     const jobs = screen.getAllByTestId("registered-job-row");
     expect(jobs.map((r) => within(r).getByText(/^J\d$/).textContent)).toEqual(["J1", "J2"]);
@@ -107,13 +107,13 @@ describe("instances on the local page", () => {
   });
 
   it("opens on the remembered instance and switches back with the keyboard", async () => {
-    window.sessionStorage.setItem(INSTANCE_KEY, "cori");
+    window.sessionStorage.setItem(INSTANCE_KEY, "team");
     const u = user();
     stubFetch({
       "./config.json": json({ source: "local" }),
       "/api/dashboard": json(local),
       "/api/instances": json(BOTH),
-      "/api/instances/cori/dashboard": json(cori),
+      "/api/instances/team/dashboard": json(team),
     });
     render(<App />);
     expect(await screen.findByTestId("section-slack")).toBeInTheDocument();
@@ -125,20 +125,20 @@ describe("instances on the local page", () => {
     expect(window.sessionStorage.getItem(INSTANCE_KEY)).toBe("resonant");
   });
 
-  it("says since when Cori isn't answering and leaves personal Resonant alone", async () => {
+  it("says since when Team isn't answering and leaves personal Resonant alone", async () => {
     const u = user();
     stubFetch({
       "./config.json": json({ source: "local" }),
       "/api/dashboard": json(local),
       "/api/instances": json(BOTH),
-      "/api/instances/cori/dashboard": json({ detail: "cori isn't answering", since: "2026-10-16T08:40:00Z" }, 502),
+      "/api/instances/team/dashboard": json({ detail: "team isn't answering", since: "2026-10-16T08:40:00Z" }, 502),
     });
     render(<App />);
     await ready();
-    await u.click(within(await switcher()).getByRole("button", { name: "Cori" }));
+    await u.click(within(await switcher()).getByRole("button", { name: "Team" }));
     const banner = await screen.findByTestId("error-banner");
-    expect(within(banner).getByText("Can't reach Cori")).toBeInTheDocument();
-    expect(banner).toHaveTextContent(/Cori isn't answering \(since .+\)/);
+    expect(within(banner).getByText("Can't reach Team")).toBeInTheDocument();
+    expect(banner).toHaveTextContent(/Team isn't answering \(since .+\)/);
     expect(banner.textContent).toContain(new Date("2026-10-16T08:40:00Z").toLocaleString());
 
     await u.click(within(await switcher()).getByRole("button", { name: "Resonant" }));
@@ -158,44 +158,44 @@ const expiry = (ref: string, days: number, source: "owner" | "assumed" = "owner"
 describe("credentials on the local page (PER-315)", () => {
   it("shows both instances' expiries side by side", async () => {
     const mine = clone(local, { secrets: [expiry("runner/claude_token", 300)] });
-    const theirs = clone(cori, { secrets: [expiry("runner/claude_token", 364, "assumed")] });
+    const theirs = clone(team, { secrets: [expiry("runner/claude_token", 364, "assumed")] });
     stubFetch({
       "./config.json": json({ source: "local" }),
       "/api/dashboard": json(mine),
       "/api/instances": json(BOTH),
-      "/api/instances/cori/dashboard": json(theirs),
+      "/api/instances/team/dashboard": json(theirs),
     });
     render(<App />);
     await ready();
-    const coriGroup = await screen.findByTestId("credentials-Cori");
-    expect(coriGroup).toHaveTextContent("runner/claude_token364d (assumed)");
+    const teamGroup = await screen.findByTestId("credentials-Team");
+    expect(teamGroup).toHaveTextContent("runner/claude_token364d (assumed)");
     expect(screen.getByTestId("credentials-Resonant")).toHaveTextContent("runner/claude_token300d");
     const card = screen.getByTestId("credentials");
-    expect([...card.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Resonant", "Cori"]);
+    expect([...card.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Resonant", "Team"]);
   });
 
-  it("an old Cori (no secrets field) renders nothing for it; none anywhere means no card", async () => {
+  it("an old Team (no secrets field) renders nothing for it; none anywhere means no card", async () => {
     stubFetch({
       "./config.json": json({ source: "local" }),
       "/api/dashboard": json(clone(local, { secrets: [expiry("github/token", 3)] })),
       "/api/instances": json(BOTH),
-      "/api/instances/cori/dashboard": json(cori),
+      "/api/instances/team/dashboard": json(team),
     });
     const first = render(<App />);
     await ready();
     expect(await screen.findByTestId("credentials-Resonant")).toHaveTextContent("github/token3d");
-    expect(screen.queryByTestId("credentials-Cori")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("credentials-Team")).not.toBeInTheDocument();
     first.unmount();
 
     const f = stubFetch({
       "./config.json": json({ source: "local" }),
       "/api/dashboard": json(local),
       "/api/instances": json(BOTH),
-      "/api/instances/cori/dashboard": json(cori),
+      "/api/instances/team/dashboard": json(team),
     });
     render(<App />);
     await ready();
-    await waitFor(() => expect(f).toHaveBeenCalledWith("/api/instances/cori/dashboard", expect.anything()));
+    await waitFor(() => expect(f).toHaveBeenCalledWith("/api/instances/team/dashboard", expect.anything()));
     expect(screen.queryByTestId("credentials")).not.toBeInTheDocument();
   });
 });
@@ -219,32 +219,32 @@ describe("instances on the remote page", () => {
 
   it("reads one instance's row at a time and switches between them", async () => {
     const u = user();
-    const coriRemote = clone(remote, {
-      instance: { name: "cori", display_name: "Cori" },
-      jobs: cori.jobs,
-      channels: cori.channels,
+    const teamRemote = clone(remote, {
+      instance: { name: "team", display_name: "Team" },
+      jobs: team.jobs,
+      channels: team.channels,
     });
-    const client = twoRows({ resonant: remote, cori: coriRemote });
+    const client = twoRows({ resonant: remote, team: teamRemote });
     render(<SupabaseGate client={client} />);
     expect(await ready()).toBeInTheDocument();
     expect(client.latest).toHaveBeenCalledWith("resonant");
     expect(client.latest).not.toHaveBeenCalledWith(undefined);
-    await u.click(within(await switcher()).getByRole("button", { name: "Cori" }));
+    await u.click(within(await switcher()).getByRole("button", { name: "Team" }));
     expect(await screen.findByTestId("section-registered-jobs")).toBeInTheDocument();
     expect(screen.getByTestId("section-slack")).toBeInTheDocument();
-    expect(client.latest).toHaveBeenCalledWith("cori");
+    expect(client.latest).toHaveBeenCalledWith("team");
   });
 
-  it("a stale Cori row shows its own staleness banner, not personal Resonant's", async () => {
+  it("a stale Team row shows its own staleness banner, not personal Resonant's", async () => {
     const u = user();
     const old = clone(remote, {
-      instance: { name: "cori", display_name: "Cori" },
+      instance: { name: "team", display_name: "Team" },
       taken_at: "2026-10-16T08:30:00Z",
     });
-    render(<SupabaseGate client={twoRows({ resonant: remote, cori: old })} />);
+    render(<SupabaseGate client={twoRows({ resonant: remote, team: old })} />);
     expect(await ready()).toBeInTheDocument();
     expect(screen.queryByTestId("stale-banner")).not.toBeInTheDocument();
-    await u.click(within(await switcher()).getByRole("button", { name: "Cori" }));
+    await u.click(within(await switcher()).getByRole("button", { name: "Team" }));
     expect(await screen.findByTestId("stale-banner")).toBeInTheDocument();
     await u.click(within(await switcher()).getByRole("button", { name: "Resonant" }));
     await waitFor(() => expect(screen.queryByTestId("stale-banner")).not.toBeInTheDocument());
@@ -253,15 +253,15 @@ describe("instances on the remote page", () => {
   it("shows both snapshot_latest rows' expiries side by side (PER-315)", async () => {
     const mine = clone(remote, { secrets: [expiry("relay/supabase_key", 6)] });
     const theirs = clone(remote, {
-      instance: { name: "cori", display_name: "Cori" },
+      instance: { name: "team", display_name: "Team" },
       secrets: [expiry("slack/bot_token", 90), expiry("runner/claude_token", 364, "assumed")],
     });
-    const client = twoRows({ resonant: mine, cori: theirs });
+    const client = twoRows({ resonant: mine, team: theirs });
     render(<SupabaseGate client={client} />);
     expect(await ready()).toBeInTheDocument();
-    expect(await screen.findByTestId("credentials-Cori")).toHaveTextContent("slack/bot_token90d");
+    expect(await screen.findByTestId("credentials-Team")).toHaveTextContent("slack/bot_token90d");
     expect(screen.getByTestId("credentials-Resonant")).toHaveTextContent("relay/supabase_key6d");
-    expect(client.latest).toHaveBeenCalledWith("cori");
+    expect(client.latest).toHaveBeenCalledWith("team");
   });
 
   it("one row means no switcher", async () => {

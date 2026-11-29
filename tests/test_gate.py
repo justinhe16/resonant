@@ -18,9 +18,9 @@ from resonant.principals import Principals
 from resonant.tools import ToolRegistry
 from resonant_sdk import Effect, Level, ToolSpec
 
-RESTART = ToolSpec(name="restart", effect=Effect.WRITE, level=Level.L3, extension="dori")
-STATUS = ToolSpec(name="status", effect=Effect.READ, extension="dori")
-PAY = ToolSpec(name="pay", effect=Effect.PAY, extension="dori")
+RESTART = ToolSpec(name="restart", effect=Effect.WRITE, level=Level.L3, extension="acme")
+STATUS = ToolSpec(name="status", effect=Effect.READ, extension="acme")
+PAY = ToolSpec(name="pay", effect=Effect.PAY, extension="acme")
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def gate(db: sqlite3.Connection, registry: ToolRegistry) -> DryRunGate:
         {
             "principals": {
                 "alice": {"role": "owner"},
-                "cofounder": {"grants": {"dori": ["request", "approve"]}},
+                "cofounder": {"grants": {"acme": ["request", "approve"]}},
             }
         }
     )
@@ -53,11 +53,11 @@ def intent(spec: ToolSpec = RESTART, principal: str = "alice", **args: object) -
 
 def test_effect_and_level_come_from_spec() -> None:
     i = intent(PAY)
-    assert (i.effect, i.level, i.extension) == (Effect.PAY, Level.L1, "dori")
+    assert (i.effect, i.level, i.extension) == (Effect.PAY, Level.L1, "acme")
 
 
 def test_hash_covers_registration_fields() -> None:
-    fake_read = ToolSpec(name="pay", effect=Effect.READ, extension="dori")
+    fake_read = ToolSpec(name="pay", effect=Effect.READ, extension="acme")
     assert intent(PAY).hash != intent(fake_read).hash
     other_ext = ToolSpec(name="restart", effect=Effect.WRITE, level=Level.L3, extension="x")
     assert intent(RESTART).hash != intent(other_ext).hash
@@ -103,7 +103,7 @@ def test_canonical_json_rejects_ambiguous_values(bad: object) -> None:
 
 
 def test_unregistered_or_forged_spec_denied(gate: DryRunGate) -> None:
-    forged = ToolSpec(name="pay", effect=Effect.READ, extension="dori")  # claims READ/L0
+    forged = ToolSpec(name="pay", effect=Effect.READ, extension="acme")  # claims READ/L0
     assert isinstance(gate.evaluate(intent(forged)), Deny)
     unknown = ToolSpec(name="nope", effect=Effect.READ)
     assert isinstance(gate.evaluate(intent(unknown)), Deny)

@@ -290,7 +290,7 @@ def test_summary_action_only_for_builtin_clear(db: sqlite3.Connection) -> None:
     add = Intent.for_tool(notes.ADD_NOTE, task_id="t1", principal=OWNER, args={"text": "a"})
     assert notes.summary_action(db, add) is None
     assert summarize(add) == 'add a note: "a"'
-    ext = ToolSpec(name="clear_notes", effect=Effect.WRITE, level=Level.L1, extension="dori")
+    ext = ToolSpec(name="clear_notes", effect=Effect.WRITE, level=Level.L1, extension="acme")
     ext_intent = Intent.for_tool(ext, task_id="t1", principal=OWNER, args={})
     assert notes.summary_action(db, ext_intent) is None
 

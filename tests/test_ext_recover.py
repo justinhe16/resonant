@@ -151,10 +151,10 @@ def _manifest(**extra: Any) -> Manifest:
     return Manifest.model_validate({**base, **extra})
 
 
-def test_the_trade_jev_shape_is_accepted() -> None:
+def test_the_trading_bot_shape_is_accepted() -> None:
     m = Manifest.model_validate(
         parse_yaml(
-            "name: trade-jev\nversion: 1\nhealth: {check: ./cli.py health, every: 5m}\n"
+            "name: trading-bot\nversion: 1\nhealth: {check: ./cli.py health, every: 5m}\n"
             "recover: {run: ./cli.py recover, timeout: 120s}\n"
         )
     )

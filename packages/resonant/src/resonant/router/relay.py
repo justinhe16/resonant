@@ -151,7 +151,7 @@ _CONTROL = re.compile(
     r"(?:cancel|stop|kill|abort|merge|status|progress|how'?s|how is|how are)\b", re.IGNORECASE
 )
 # A short question about a run's state ("what's R4 doing", "status on the trading run", "is
-# the dori worker stuck?"): never an answer to a worker's question, whatever the brain thinks
+# the acme worker stuck?"): never an answer to a worker's question, whatever the brain thinks
 # (TR-1: run_activity takes it). Anchored at the start and only for short texts or questions,
 # so an answer that mentions what is going on still counts.
 _STATUS_Q = re.compile(

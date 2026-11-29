@@ -315,12 +315,12 @@ _TOOL_WORD = re.compile(r"running\s+(\S+)", re.IGNORECASE)
 
 def allow_rule_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
     """``/rules allow <action> [in <scope>]``: widen trust explicitly (``allow_trust_rule``,
-    L2, so the slash command runs). ``deploy in dori-staging``, ``merge`` (everywhere), or a
-    chat tool's standing allow: ``running github.merge_pr in jhe/dori`` (action
+    L2, so the slash command runs). ``deploy in acme-staging``, ``merge`` (everywhere), or a
+    chat tool's standing allow: ``running github.merge_pr in alice/acme`` (action
     ``tool:github.merge_pr``). Without ``in`` the scope is ``*``. Both are slugs."""
     text = " ".join(rest.split()).rstrip("?!. ")
     if not text:
-        raise UsageError("say what to allow, like: deploy in dori-staging")
+        raise UsageError("say what to allow, like: deploy in acme-staging")
     what, sep, where = text.rpartition(" in ")
     if not sep:
         what, where = text, "*"
@@ -329,7 +329,7 @@ def allow_rule_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any
     try:
         action, scope = trust_slug(what), trust_slug(where)
     except ValueError:
-        raise UsageError("an action and a scope are short names, like: deploy in dori") from None
+        raise UsageError("an action and a scope are short names, like: deploy in acme") from None
     return {"scope": scope, "action": action}
 
 

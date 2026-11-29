@@ -15,7 +15,7 @@ and ``launchctl list`` (label, pid, last exit), never a plist's contents (paths,
 environment). It returns every label it saw, in memory only: :func:`agent_allowed` keeps
 Resonant's own (``com.resonant.*``), the labels an extension declares (``launch_agents`` in its
 manifest) and labels under a registered repo's name (``com.<repo>.*``, the repo name without
-punctuation: repo ``trade-jev`` knows ``com.tradejev.paper``); the owner's other personal agents
+punctuation: repo ``trading-bot`` knows ``com.tradingbot.paper``); the owner's other personal agents
 never reach the snapshot.
 """
 

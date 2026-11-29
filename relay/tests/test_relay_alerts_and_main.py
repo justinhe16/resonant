@@ -106,13 +106,13 @@ def test_main_refuses_bad_config_without_echoing_secrets(capsys: pytest.CaptureF
 
 def test_slack_payload_is_the_code_built_line():
     cap = Capture()
-    slack = SlackWebhookNotifier("cori", "https://hooks.slack.com/services/x", send=cap)
-    assert slack.name == "slack:cori"
-    slack.send(Alert("stale", "open", "t", "m", AT, "cori", "Cori: no snapshot for 7m"))
-    slack.send(Alert("stale", "recovered", "t", "m", AT, "cori", "Cori: back"))
+    slack = SlackWebhookNotifier("team", "https://hooks.slack.com/services/x", send=cap)
+    assert slack.name == "slack:team"
+    slack.send(Alert("stale", "open", "t", "m", AT, "team", "Team: no snapshot for 7m"))
+    slack.send(Alert("stale", "recovered", "t", "m", AT, "team", "Team: back"))
     assert [json.loads(b) for _, b, _ in cap.calls] == [
-        {"text": "🔴 Cori: no snapshot for 7m"},
-        {"text": "✅ Cori: back"},
+        {"text": "🔴 Team: no snapshot for 7m"},
+        {"text": "✅ Team: back"},
     ]
     assert cap.calls[0][0] == "https://hooks.slack.com/services/x"
 
@@ -120,16 +120,16 @@ def test_slack_payload_is_the_code_built_line():
 def test_webhook_payload_names_the_instance():
     cap = Capture()
     WebhookNotifier("https://hooks.example/x", send=cap).send(
-        Alert("stale", "open", "t", "m", AT, "cori")
+        Alert("stale", "open", "t", "m", AT, "team")
     )
-    assert json.loads(cap.calls[0][1])["instance"] == "cori"
+    assert json.loads(cap.calls[0][1])["instance"] == "team"
     WebhookNotifier("https://hooks.example/x", send=cap).send(
         Alert("stale", "open", "t", "m", AT, "resonant")
     )
     assert "instance" not in json.loads(cap.calls[1][1])  # personal's body is unchanged
 
 
-def test_cori_routing_from_settings():
+def test_team_routing_from_settings():
     base = {
         "SUPABASE_URL": "https://p.supabase.co",
         "SUPABASE_ANON_KEY": "sb_publishable_x",
@@ -139,16 +139,16 @@ def test_cori_routing_from_settings():
     s = load(
         {
             **base,
-            "RELAY_INSTANCES": "resonant,cori",
-            "SLACK_WEBHOOK_CORI": "https://hooks.slack.com/services/x",
+            "RELAY_INSTANCES": "resonant,team",
+            "SLACK_WEBHOOK_TEAM": "https://hooks.slack.com/services/x",
         }
     )
-    assert [n.name for n in build_notifiers(s)] == ["ntfy", "slack:cori"]
-    assert build_routes(s) == {"resonant": ["ntfy"], "cori": ["ntfy", "slack:cori"]}
+    assert [n.name for n in build_notifiers(s)] == ["ntfy", "slack:team"]
+    assert build_routes(s) == {"resonant": ["ntfy"], "team": ["ntfy", "slack:team"]}
     checker = build_checker(s, build_notifiers(s))
-    assert set(checker.told["slack:cori"]) == {("cori", "stale"), ("cori", "failing")}
+    assert set(checker.told["slack:team"]) == {("team", "stale"), ("team", "failing")}
     assert ("", "read_error") in checker.told["ntfy"]
-    # No Slack secret: Cori is watched, alerts go to ntfy, nothing crashes.
-    s = load({**base, "RELAY_INSTANCES": "resonant,cori"})
+    # No Slack secret: Team is watched, alerts go to ntfy, nothing crashes.
+    s = load({**base, "RELAY_INSTANCES": "resonant,team"})
     assert [n.name for n in build_notifiers(s)] == ["ntfy"]
-    assert build_routes(s) == {"resonant": ["ntfy"], "cori": ["ntfy"]}
+    assert build_routes(s) == {"resonant": ["ntfy"], "team": ["ntfy"]}

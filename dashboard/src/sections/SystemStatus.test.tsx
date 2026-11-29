@@ -27,10 +27,10 @@ describe("the credentials card (PER-315)", () => {
         secret("runner/claude_token", 300, { source: "assumed" }),
       ],
     });
-    const cori = clone(local, { secrets: [secret("runner/claude_token", 364, { source: "assumed" })] });
+    const team = clone(local, { secrets: [secret("runner/claude_token", 364, { source: "assumed" })] });
     const groups = credentialGroups([
       { name: "Resonant", snap: mine },
-      { name: "Cori", snap: cori },
+      { name: "Team", snap: team },
     ]);
     render(<Credentials groups={groups} now={NOW} />);
     const card = screen.getByTestId("credentials");
@@ -46,9 +46,9 @@ describe("the credentials card (PER-315)", () => {
     ]); // the soonest 3: the fourth is left out
     expect(rows.map((r) => r.dataset.tone)).toEqual(["bad", "warn", "bad"]);
 
-    const coriRows = within(screen.getByTestId("credentials-Cori")).getAllByRole("listitem");
-    expect(coriRows.map((r) => r.textContent)).toEqual(["runner/claude_token364d (assumed)"]);
-    expect(coriRows[0]!.dataset.tone).toBe("neutral");
+    const teamRows = within(screen.getByTestId("credentials-Team")).getAllByRole("listitem");
+    expect(teamRows.map((r) => r.textContent)).toEqual(["runner/claude_token364d (assumed)"]);
+    expect(teamRows[0]!.dataset.tone).toBe("neutral");
     expect(screen.getAllByText(/^as of /)).toHaveLength(2);
     expect(screen.getByRole("button", { name: "About Credentials" })).toBeInTheDocument();
   });
@@ -66,7 +66,7 @@ describe("the credentials card (PER-315)", () => {
     expect(
       credentialGroups([
         { name: "Resonant", snap: local },
-        { name: "Cori", snap: clone(local, { secrets: [] }) },
+        { name: "Team", snap: clone(local, { secrets: [] }) },
         { name: "Other", snap: null },
       ]),
     ).toEqual([]);

@@ -50,7 +50,7 @@ __all__ = ["chat"]  # the fixture
 
 OWNER_PHONE = "+15551234567"
 SLACK_UID = "U1"
-CHECK = "dori-api:deploy:deploy dori-api to prod"
+CHECK = "acme-api:deploy:deploy acme-api to prod"
 QUESTION = "Fix both READMEs or just the top one?"
 RUN_ASK = f"/run {REPO} fix the typo in the README"
 
@@ -63,8 +63,8 @@ OPENED = (
 STARTED = "On it: R1 · demo. Up to <t>. /runs to check, /cancel R1 to stop."
 GOLDEN_CHECK = [
     STARTED,
-    '[<code>] R1 wants to deploy on dori-api: "deploy dori-api to prod" (new system; yes always '
-    "= don't ask before deploy in dori-api). Reply yes / yes always / no",
+    '[<code>] R1 wants to deploy on acme-api: "deploy acme-api to prod" (new system; yes always '
+    "= don't ask before deploy in acme-api). Reply yes / yes always / no",
     OPENED,
 ]
 GOLDEN_RELAY = [STARTED, f"R1 asks: {QUESTION}", "→ R1", OPENED]

@@ -1,8 +1,8 @@
 """The notify-owner bridge (PER-301): another instance's urgent alerts reach the owner's
 iMessage through personal Resonant.
 
-Cori (any instance with ``notify_owner:`` in its config) runs on the same macOS user as
-personal Resonant but has no iMessage. Rather than script Messages herself, she hands every
+A team instance (any instance with ``notify_owner:`` in its config) runs on the same macOS user as
+personal Resonant but has no iMessage. Rather than script Messages itself, it hands every
 urgent item to personal Resonant's loopback API, which texts it as its own: one sender, one
 outbound table, one per-hour cap, one ``/kill`` and ``/ext mute``, and the text lands in
 personal Resonant's transcript (``system_texts``, ``outside``) so its brain can answer "what's
@@ -15,7 +15,7 @@ this guards against mistakes, not attackers; docs/limits.md). The body is exactl
 ``MAX_BODY`` bytes); anything else is 422 and stores nothing. A missing or wrong token is
 401, an instance without a token on personal's side (or a daemon with no channel) 404. A
 valid call goes to ``extensions.pulse.Pulse.ingest_instance``: an item of source
-``instance:<name>``, texted ``[Cori] 🔴 <title>`` once per fingerprint (``✓`` for ``clear``)
+``instance:<name>``, texted ``[Team] 🔴 <title>`` once per fingerprint (``✓`` for ``clear``)
 under the usual pause, mute and 20-an-hour cap.
 
 **Instance side** (:class:`OwnerBridge`). ``forward(key, title, clear=)`` puts the alert in
@@ -28,7 +28,7 @@ path (extension reports), the health monitor's alerts and recoveries, and a run'
 failure. The item stays in this instance's own pulse whatever happens.
 
 While the bridge fails, the owner gets **one** DM on this instance's own channel (Slack for
-Cori) per problem (kv ``notify_owner.down``): personal Resonant unreachable, ``notify token
+Team) per problem (kv ``notify_owner.down``): personal Resonant unreachable, ``notify token
 mismatch`` (401: the token was rotated on one side only), not set up on personal's side
 (404), or no token here. A delivery clears it, so the next outage says so again.
 
@@ -121,7 +121,7 @@ def parse_body(raw: bytes) -> NotifyOwnerBody | str:
 
 def token_ref_for(instance: str) -> str | None:
     """Personal Resonant's Keychain ref for ``instance``'s token
-    (``core/notify_token_cori``), or None when the name can't make a ref. ``-`` becomes
+    (``core/notify_token_team``), or None when the name can't make a ref. ``-`` becomes
     ``_`` (a ref name has no ``-``); instance names have no ``_``, so two can't collide."""
     try:
         return secret_ref("core", f"{TOKEN_NAME}_{instance.replace('-', '_')}")

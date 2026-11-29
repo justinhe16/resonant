@@ -20,14 +20,14 @@ def db(tmp_path: Path) -> sqlite3.Connection:
 
 def report(
     db: sqlite3.Connection,
-    title: str = "Dori failing",
+    title: str = "Acme failing",
     *,
     state: object | None = None,
     urgency: pulse.Urgency = "urgent",
     clear: bool = False,
     ttl_s: int = pulse.DEFAULT_TTL_S,
-    key: str = "dori/incident/1",
-    source: str = "dori",
+    key: str = "acme/incident/1",
+    source: str = "acme",
     now: datetime = NOW,
 ) -> pulse.Change:
     return pulse.upsert(db, source, key, title, urgency, state, clear, ttl_s, now)[0]
@@ -64,7 +64,7 @@ def test_fingerprint_rejects_unusable_state() -> None:
 def test_new_then_same_once_told(db: sqlite3.Connection) -> None:
     assert report(db) == "new"
     assert report(db) == "new"  # never told: still news
-    assert [i.key for i in told(db)] == ["dori/incident/1"]
+    assert [i.key for i in told(db)] == ["acme/incident/1"]
     assert report(db) == "same"
     assert pulse.pending(db, pulse.URGENCIES, NOW) == []
 
@@ -76,7 +76,7 @@ def test_a_b_a_is_a_change_each_time(db: sqlite3.Connection) -> None:
     told(db)
     assert report(db, state={"s": "A"}) == "changed"  # B was told, so A is news again
     assert [i.fingerprint for i in pulse.pending(db, pulse.URGENCIES, NOW)] == [
-        pulse.fingerprint("Dori failing", {"s": "A"}, urgency="urgent")
+        pulse.fingerprint("Acme failing", {"s": "A"}, urgency="urgent")
     ]
 
 
@@ -106,7 +106,7 @@ def test_mark_told_records_the_version_that_was_sent(db: sqlite3.Connection) -> 
     report(db, state={"s": 2})  # lands between listing and sending
     pulse.mark_told(db, listed, NOW)
     (still,) = pulse.pending(db, pulse.URGENCIES, NOW)
-    assert still.fingerprint == pulse.fingerprint("Dori failing", {"s": 2}, urgency="urgent")
+    assert still.fingerprint == pulse.fingerprint("Acme failing", {"s": 2}, urgency="urgent")
     assert still.told_at is None  # the stale list changed nothing
 
 
@@ -124,16 +124,16 @@ def test_pending_filters_urgency_source_and_orders(db: sqlite3.Connection) -> No
 
 
 def test_cleared_is_pending_once_then_gone(db: sqlite3.Connection) -> None:
-    report(db, "Dori failing", state={"s": "failing"})
+    report(db, "Acme failing", state={"s": "failing"})
     told(db)
-    assert report(db, "Dori recovered", state={"s": "resolved"}, clear=True) == "changed"
+    assert report(db, "Acme recovered", state={"s": "resolved"}, clear=True) == "changed"
     (item,) = pulse.pending(db, pulse.URGENCIES, NOW)
-    assert item.cleared and item.title == "Dori recovered"
+    assert item.cleared and item.title == "Acme recovered"
     assert pulse.open_items(db, NOW) == []  # cleared items aren't "open"
     pulse.mark_told(db, [item], NOW)
     assert pulse.pending(db, pulse.URGENCIES, NOW) == []
     assert pulse.open_items(db, NOW) == []
-    assert report(db, "Dori recovered", state={"s": "resolved"}, clear=True) == "same"
+    assert report(db, "Acme recovered", state={"s": "resolved"}, clear=True) == "same"
 
 
 def test_a_resolve_with_the_told_text_is_still_news(db: sqlite3.Connection) -> None:
@@ -156,13 +156,13 @@ def test_escalation_is_news(db: sqlite3.Connection) -> None:
 
 
 def test_upsert_returns_the_stored_item_and_get_finds_it(db: sqlite3.Connection) -> None:
-    change, item = pulse.upsert(db, "dori", "k", " t ", "urgent", {"s": 1}, False, 3600, NOW)
+    change, item = pulse.upsert(db, "acme", "k", " t ", "urgent", {"s": 1}, False, 3600, NOW)
     assert change == "new" and item.title == "t" and item.urgency == "urgent"
     assert item.fingerprint == pulse.fingerprint("t", {"s": 1}, urgency="urgent")
-    assert pulse.get(db, "dori", "k") == item
-    assert pulse.get(db, "dori", "nope") is None
+    assert pulse.get(db, "acme", "k") == item
+    assert pulse.get(db, "acme", "nope") is None
     pulse.mark_told(db, [item], NOW)
-    change, again = pulse.upsert(db, "dori", "k", "t", "urgent", {"s": 1}, False, 3600, NOW)
+    change, again = pulse.upsert(db, "acme", "k", "t", "urgent", {"s": 1}, False, 3600, NOW)
     assert change == "same" and again.told_fingerprint == again.fingerprint
 
 
@@ -192,7 +192,7 @@ def test_mark_told_is_compare_and_set(db: sqlite3.Connection) -> None:
     fresh = pulse.pending(db, pulse.URGENCIES, NOW)
     pulse.mark_told(db, fresh, NOW)
     pulse.mark_told(db, stale, NOW + HOUR)  # a stale list must not regress the told state
-    item = pulse.get(db, "dori", "dori/incident/1")
+    item = pulse.get(db, "acme", "acme/incident/1")
     assert item is not None and item.told_at == NOW and not item.changed
 
 
@@ -216,7 +216,7 @@ def test_a_new_report_reopens_a_cleared_item(db: sqlite3.Connection) -> None:
     report(db, state={"s": "failing"}, clear=True)
     told(db)
     assert report(db, state={"s": "failing again"}) == "changed"
-    assert [i.key for i in pulse.open_items(db, NOW)] == ["dori/incident/1"]
+    assert [i.key for i in pulse.open_items(db, NOW)] == ["acme/incident/1"]
 
 
 def test_open_items_lists_changed_first(db: sqlite3.Connection) -> None:
@@ -261,7 +261,7 @@ def test_key_validation(db: sqlite3.Connection, key: str) -> None:
 
 
 def test_key_accepts_the_documented_alphabet(db: sqlite3.Connection) -> None:
-    for key in ("a", "dori/incident/INC-412".lower(), "a.b_c:d-e/f0", "x" * 120):
+    for key in ("a", "acme/incident/INC-412".lower(), "a.b_c:d-e/f0", "x" * 120):
         assert report(db, key=key) == "new"
 
 
@@ -317,14 +317,14 @@ def test_a_new_told_version_resets_the_ack_and_the_same_one_keeps_it(
     report(db)
     told(db)
     pulse.mark_acked(db, NOW + HOUR, NOW + HOUR)
-    [same] = [pulse.get(db, "dori", "dori/incident/1")]
+    [same] = [pulse.get(db, "acme", "acme/incident/1")]
     assert same is not None
     pulse.mark_told(db, [same], NOW + 2 * HOUR)  # told the same version again
-    kept = pulse.get(db, "dori", "dori/incident/1")
+    kept = pulse.get(db, "acme", "acme/incident/1")
     assert kept is not None and kept.acked_at == NOW + HOUR
-    report(db, "Dori still failing", now=NOW + 3 * HOUR)  # a new version
+    report(db, "Acme still failing", now=NOW + 3 * HOUR)  # a new version
     told(db, NOW + 3 * HOUR)
-    fresh = pulse.get(db, "dori", "dori/incident/1")
+    fresh = pulse.get(db, "acme", "acme/incident/1")
     assert fresh is not None and fresh.acked_at is None
 
 

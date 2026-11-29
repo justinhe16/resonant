@@ -33,7 +33,7 @@ def principals() -> Principals:
     return Principals(
         principals={
             OWNER: Principal(role="owner", identities=("imessage:+15550000000",)),
-            MEMBER: Principal(identities=("imessage:+15551111111",), grants={"dori": ("request",)}),
+            MEMBER: Principal(identities=("imessage:+15551111111",), grants={"acme": ("request",)}),
         }
     )
 
@@ -407,7 +407,7 @@ def test_owner_only_commands() -> None:
 
 # --- /run and /repo (EM-8) -------------------------------------------------------------------
 
-KNOWN = {"dori", "trading", "resonant"}
+KNOWN = {"acme", "trading", "resonant"}
 
 
 def run_ctx() -> commands.ParseContext:
@@ -424,16 +424,16 @@ def cmd_resolve(text: str, ctx: commands.ParseContext | None = None) -> tuple[An
 @pytest.mark.parametrize(
     ("text", "args"),
     [
-        ("dori fix the flaky test", {"repo": "dori", "ask": "fix the flaky test"}),
+        ("acme fix the flaky test", {"repo": "acme", "ask": "fix the flaky test"}),
         ("Trading, check the bot", {"repo": "Trading", "ask": "check the bot"}),
         ("github.com/foo/bar fix the typo", {"repo": "github.com/foo/bar", "ask": "fix the typo"}),
         ("foo/bar: fix it", {"repo": "foo/bar", "ask": "fix it"}),
         ("blog: fix the footer", {"repo": "blog", "ask": "fix the footer"}),
         ("fix the flaky test", {"ask": "fix the flaky test"}),
         ("clean up old docker images", {"ask": "clean up old docker images"}),
-        ("dori fix it --merge", {"repo": "dori", "ask": "fix it", "merge": True}),
-        ("--merge dori fix it", {"repo": "dori", "ask": "fix it", "merge": True}),
-        ("dori use --merged flags", {"repo": "dori", "ask": "use --merged flags"}),
+        ("acme fix it --merge", {"repo": "acme", "ask": "fix it", "merge": True}),
+        ("--merge acme fix it", {"repo": "acme", "ask": "fix it", "merge": True}),
+        ("acme use --merged flags", {"repo": "acme", "ask": "use --merged flags"}),
     ],
 )
 def test_run_takes_an_optional_repo(text: str, args: dict[str, Any]) -> None:
@@ -441,8 +441,8 @@ def test_run_takes_an_optional_repo(text: str, args: dict[str, Any]) -> None:
 
 
 def test_run_without_a_repo_lookup_never_takes_a_word_for_a_repo() -> None:
-    assert cmd_resolve("/run dori fix it", commands.ParseContext()) == (
-        None, "start_run", {"ask": "dori fix it", "report": "now"},
+    assert cmd_resolve("/run acme fix it", commands.ParseContext()) == (
+        None, "start_run", {"ask": "acme fix it", "report": "now"},
     )  # fmt: skip
 
 
@@ -450,7 +450,7 @@ def test_run_without_a_repo_lookup_never_takes_a_word_for_a_repo() -> None:
     ("text", "hint"),
     [
         ("", None),
-        ("dori", "say what to do"),
+        ("acme", "say what to do"),
         ("blog:", "say what to do"),
         ("fix it --merge", "--merge needs a repo"),
         ("bad;name: fix", "that's not a repo name"),

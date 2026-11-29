@@ -28,7 +28,7 @@ SLACK_HOST = "hooks.slack.com"
 
 
 def instance_env(prefix: str, instance: str) -> str:
-    """`RELAY_NOTIFY_CORI` for ("RELAY_NOTIFY_", "cori"); a '-' becomes '_'."""
+    """`RELAY_NOTIFY_TEAM` for ("RELAY_NOTIFY_", "team"); a '-' becomes '_'."""
     return prefix + instance.upper().replace("-", "_")
 
 

@@ -785,16 +785,16 @@ async def test_add_repo_clones_it_and_says_where(
 async def test_adding_a_registered_repo_without_a_checkout_clones_it(
     components: Components, claude: FakeClaude, db: sqlite3.Connection, settings: Settings
 ) -> None:
-    """The mycelium case: registered before adds cloned, no path, nothing in the code dir."""
-    repos.add(db, "justinhe16/mycelium", base="main", source="auto", ci=None)
-    claude.workspace.remote("justinhe16/mycelium")
-    out = await call(components, "add_repo", {"repo": "mycelium"})
-    where = settings.runner.code_dir / "mycelium"
+    """The finances case: registered before adds cloned, no path, nothing in the code dir."""
+    repos.add(db, "alice/finances", base="main", source="auto", ci=None)
+    claude.workspace.remote("alice/finances")
+    out = await call(components, "add_repo", {"repo": "finances"})
+    where = settings.runner.code_dir / "finances"
     assert out["new"] is False and out["text"] == (
-        f"Already have mycelium (justinhe16/mycelium, base main, push): cloned to {where}."
+        f"Already have finances (alice/finances, base main, push): cloned to {where}."
     )
     assert (where / "README.md").read_text() == "hello\n"
-    again = await call(components, "add_repo", {"repo": "justinhe16/mycelium"})
+    again = await call(components, "add_repo", {"repo": "alice/finances"})
     assert again["checkout"] == "present" and f"checked out at {where}." in again["text"]
 
 

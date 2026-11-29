@@ -179,9 +179,9 @@ def test_a_negative_pnl_keeps_its_sign() -> None:
         "Paper NQZ6 Fri 11/6: Jev -$575 (14 trades), hold +$0, imbalance -$5,500, random -$10,200"
     )
     assert clean_text(JEV) == expected
-    assert render("trade-jev", JEV) == f"[trade-jev] {expected}"
+    assert render("trading-bot", JEV) == f"[trading-bot] {expected}"
     # Pulse stores the cleaned title and sends it with render_clean (no second cleaning).
-    assert render_clean("trade-jev", clean_text(JEV)) == f"[trade-jev] {expected}"
+    assert render_clean("trading-bot", clean_text(JEV)) == f"[trading-bot] {expected}"
 
 
 @pytest.mark.parametrize(
@@ -407,28 +407,28 @@ def notify_rule(db: sqlite3.Connection, scope: str, action: str, effect: str) ->
 async def test_quiet_events_text_only_when_a_rule_names_them_for_that_repo(
     db: sqlite3.Connection,
 ) -> None:
-    """ "text me right away when CI fails in dori": the github manifest texts nothing on its
+    """ "text me right away when CI fails in acme": the github manifest texts nothing on its
     own, a notify_now rule naming ci_failed brings it back for that repo only."""
     ch = DedupeChannel()
     n = notifier(db, ch)
     n.manifest_of = lambda ext: QUIET if ext == "github" else None  # pyright: ignore[reportUnknownLambdaType]
     store_repo_events(
         db,
-        ("ci_failed", "✗ dori#1 CI failed (lint)", "a:failed", "own/dori"),
-        ("ci_fixed", "✓ dori#1 CI fixed", "a:fixed", "own/dori"),
+        ("ci_failed", "✗ acme#1 CI failed (lint)", "a:failed", "own/acme"),
+        ("ci_fixed", "✓ acme#1 CI fixed", "a:fixed", "own/acme"),
     )
     await make_loop(db, n).run_once()
     assert ch.texts == []  # quiet by default: stored for the rollup, consumed unsent
-    notify_rule(db, "dori", "ci_failed", "notify_now")
+    notify_rule(db, "acme", "ci_failed", "notify_now")
     notify_rule(db, "*", "*", "notify_now")  # "text me everything" never wakes event types
     store_repo_events(
         db,
-        ("ci_failed", "✗ dori#2 CI failed (lint)", "b:failed", "own/dori"),
+        ("ci_failed", "✗ acme#2 CI failed (lint)", "b:failed", "own/acme"),
         ("ci_failed", "✗ app#3 CI failed (lint)", "c:failed", "own/app"),
-        ("ci_fixed", "✓ dori#2 CI fixed", "b:fixed", "own/dori"),
+        ("ci_fixed", "✓ acme#2 CI fixed", "b:fixed", "own/acme"),
     )
     await make_loop(db, n).run_once()
-    assert ch.texts == ["[github] ✗ dori#2 CI failed (lint)"]
+    assert ch.texts == ["[github] ✗ acme#2 CI failed (lint)"]
     notify_rule(db, "github", "ci_fixed", "notify_now")  # the extension's name scopes it all
     store_repo_events(db, ("ci_fixed", "✓ app#3 CI fixed", "c:fixed", "own/app"))
     await make_loop(db, n).run_once()
@@ -438,10 +438,10 @@ async def test_quiet_events_text_only_when_a_rule_names_them_for_that_repo(
 async def test_a_digest_rule_holds_a_listed_event(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
     n = notifier(db, ch)  # notify.on: ci_failed, ci_fixed
-    notify_rule(db, "dori", "ci_failed", "notify_digest")
+    notify_rule(db, "acme", "ci_failed", "notify_digest")
     store_repo_events(
         db,
-        ("ci_failed", "✗ dori#1 CI failed", "a:failed", "own/dori"),
+        ("ci_failed", "✗ acme#1 CI failed", "a:failed", "own/acme"),
         ("ci_failed", "✗ app#1 CI failed", "b:failed", "own/app"),
     )
     await make_loop(db, n).run_once()
@@ -451,18 +451,18 @@ async def test_a_digest_rule_holds_a_listed_event(db: sqlite3.Connection) -> Non
 
 
 async def test_worker_event_names_never_override_an_extension(db: sqlite3.Connection) -> None:
-    """A rule taught for worker runs ("text me when dori runs fail") never wakes an
+    """A rule taught for worker runs ("text me when acme runs fail") never wakes an
     extension's event that happens to share the name."""
     ch = DedupeChannel()
     n = notifier(db, ch)
     n.manifest_of = lambda ext: QUIET if ext == "github" else None  # pyright: ignore[reportUnknownLambdaType]
     for action in ("failed", "merged", "done"):
-        notify_rule(db, "dori", action, "notify_now")
+        notify_rule(db, "acme", action, "notify_now")
     store_repo_events(
         db,
-        ("failed", "x failed", "w:1", "own/dori"),
-        ("merged", "x merged", "w:2", "own/dori"),
-        ("done", "x done", "w:3", "own/dori"),
+        ("failed", "x failed", "w:1", "own/acme"),
+        ("merged", "x merged", "w:2", "own/acme"),
+        ("done", "x done", "w:3", "own/acme"),
     )
     await make_loop(db, n).run_once()
     assert ch.texts == []

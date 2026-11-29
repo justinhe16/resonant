@@ -14,8 +14,8 @@ Roles (PER-293): ``owner | approver | member``.
   ``/ext``, ``/pulse``'s tools, the brain shell) from any path, and never a ``TRUST_TOOLS``
   one (PER-318: only the owner changes trust rules; an approver approves one action at a time).
 - A ``member`` can only do what ``grants`` lists. A grant is per extension
-  (``{dori: [request]}``: every dori tool) or per tool
-  (``{dori: {request: [file_ticket], approve: []}}``: only those tools).
+  (``{acme: [request]}``: every acme tool) or per tool
+  (``{acme: {request: [file_ticket], approve: []}}``: only those tools).
 - Global scope (``extension=None``) is owner and approvers only, with one exception: a
   builtin whose spec names a ``grant`` (only global L0 reads can, ``ToolSpec.grant``) may be
   requested by a member whose grants list ``"builtin:<grant>": [request]``. ``may_request``
@@ -197,7 +197,7 @@ class Principals(BaseModel):
 
     @property
     def team(self) -> bool:
-        """A team config (PER-293, Cori): an approver or a workspace default. Without one,
+        """A team config (PER-293): an approver or a workspace default. Without one,
         members behave exactly as before (no Claude by extension grant, plain refusals)."""
         return bool(self.approver_names) or self.default is not None
 

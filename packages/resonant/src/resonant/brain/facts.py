@@ -3,8 +3,8 @@
 A fact lives at ``<home>/brain/facts/<name>.md``::
 
     ---
-    name: mycelium-path
-    description: mycelium is checked out at ~/code/mycelium, not ~/code/myc
+    name: finances-path
+    description: finances is checked out at ~/code/finances, not ~/code/myc
     ---
     Optional longer text the index doesn't show (list_facts does).
 
@@ -84,7 +84,7 @@ def clean(text: str, *, single_line: bool) -> str:
 
 
 def slugify(text: str) -> str:
-    """A fact name from free text (``Mycelium path!`` -> ``mycelium-path``), or '' if none."""
+    """A fact name from free text (``Finances path!`` -> ``finances-path``), or '' if none."""
     ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     slug = re.sub(r"[^a-z0-9]+", "-", ascii_text.lower()).strip("-")
     return slug[:NAME_MAX].rstrip("-")

@@ -4110,7 +4110,7 @@ class ClaudeRunner:
     # -- the session's GitHub token --
 
     def _pr_target(self, run: Run, number: int) -> str | None:
-        """``jhe/dori#2`` for a PR of the run's repo (``gate.actions``); None (never raises)
+        """``alice/acme#2`` for a PR of the run's repo (``gate.actions``); None (never raises)
         when the repo isn't registered."""
         repo = repo_store.find(self.conn, run.repo) if run.repo else None
         return action_ids.pr_target(repo.slug, number) if repo is not None else None
@@ -4746,7 +4746,7 @@ def _mergeable(run: Run) -> bool:
 
 
 def _split_target(target: str) -> tuple[str, int]:
-    """``("jhe/dori", 2)`` for ``jhe/dori#2`` (a ``gate.actions.pr_target``)."""
+    """``("alice/acme", 2)`` for ``alice/acme#2`` (a ``gate.actions.pr_target``)."""
     repo, number = target.rsplit("#", 1)
     return repo, int(number)
 

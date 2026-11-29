@@ -105,7 +105,7 @@ def approval_text(
     ``destructive`` takes precedence when both are set. ``always`` (a worker's trust check,
     never with the other two) offers ``yes always``. ``phrased`` (PER-268): the summary is the
     tool's own phrase (``approval_summary``), asked as a question with the code after it:
-    ``OK to merge PR #121 in justinhe16/resonant? [P3] yes / no``.
+    ``OK to merge PR #121 in alice/resonant? [P3] yes / no``.
 
     ``plain`` (PER-324, ``gate.summary.plain_line``: the brain's stated reason, cleaned) is
     the question instead, in the phrased form without ``OK to``, and the exact code-built

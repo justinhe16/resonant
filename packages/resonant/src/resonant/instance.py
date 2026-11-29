@@ -5,14 +5,14 @@ Everything that would collide between two of them on one user is derived here fr
 in one place, so every caller agrees:
 
 ==================  ===============================  ======================================
-what                ``resonant`` (the default)        any other name, e.g. ``cori``
+what                ``resonant`` (the default)        any other name, e.g. ``team``
 ==================  ===============================  ======================================
-home                ``~/.resonant``                   ``~/.resonant-cori``
-launchd label       ``com.resonant.daemon``           ``com.resonant.cori.daemon``
-Keychain service    ``resonant``                      ``resonant-cori``
-runner.work_dir     ``~/resonant-runs``               ``~/cori/runs``
-runner.code_dir     ``~/code``                        ``~/cori/code``
-runner.cache_dir    ``~/resonant-runs/.cache``        ``~/cori/runs/.cache``
+home                ``~/.resonant``                   ``~/.resonant-team``
+launchd label       ``com.resonant.daemon``           ``com.resonant.team.daemon``
+Keychain service    ``resonant``                      ``resonant-team``
+runner.work_dir     ``~/resonant-runs``               ``~/team/runs``
+runner.code_dir     ``~/code``                        ``~/team/code``
+runner.cache_dir    ``~/resonant-runs/.cache``        ``~/team/runs/.cache``
 ==================  ===============================  ======================================
 
 The default instance's names are exactly what Resonant used before instances existed, so a
@@ -83,7 +83,7 @@ class InstanceMismatch(InstanceError):
 def validate_name(name: str) -> str:
     if not NAME_RE.fullmatch(name):
         raise InstanceError(
-            f"instance name {name!r} must be a slug: [a-z][a-z0-9-]{{0,31}} (like cori)"
+            f"instance name {name!r} must be a slug: [a-z][a-z0-9-]{{0,31}} (like team)"
         )
     return name
 
@@ -101,7 +101,7 @@ def home_for(name: str) -> Path:
 
 def home_owner(home: Path) -> str | None:
     """The instance whose default home ``home`` is (``~/.resonant`` is ``resonant``'s,
-    ``~/.resonant-cori`` is ``cori``'s), or None for any other path."""
+    ``~/.resonant-team`` is ``team``'s), or None for any other path."""
     user = Path("~").expanduser()
     if home.parent != user:
         return None
@@ -241,7 +241,7 @@ class Sibling:
 
     @property
     def display_name(self) -> str:
-        """How replies name it: ``Resonant`` for the default instance, else ``Cori``."""
+        """How replies name it: ``Resonant`` for the default instance, else ``Team``."""
         return DEFAULT_DISPLAY_NAME if is_default(self.name) else self.name.capitalize()
 
 

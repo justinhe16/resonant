@@ -9,7 +9,7 @@ import { Rules } from "@/sections/Rules";
 import { Slack } from "@/sections/Slack";
 import { Credentials } from "@/sections/SystemStatus";
 import { WaitingOnYou } from "@/sections/WaitingOnYou";
-import { clone, cori, FIXTURE_NOW, local } from "@/test/fixtures";
+import { clone, team, FIXTURE_NOW, local } from "@/test/fixtures";
 import { openSections } from "@/test/sections";
 import { credentialGroups } from "@/lib/credentials";
 import type { Panel, SecretExpiry, Snapshot } from "@/types";
@@ -18,9 +18,9 @@ const NOW = FIXTURE_NOW.getTime();
 
 beforeEach(openSections);
 
-/** Cori as it runs: Slack on, iMessage off (so no imessage health row). */
-const slackOnly: Snapshot = clone(cori, {
-  health: cori.health.filter((h) => h.name !== "imessage"),
+/** Team as it runs: Slack on, iMessage off (so no imessage health row). */
+const slackOnly: Snapshot = clone(team, {
+  health: team.health.filter((h) => h.name !== "imessage"),
 });
 
 describe("the instance's channel", () => {
@@ -84,7 +84,7 @@ describe("extension panel preview", () => {
       ],
       truncated: false,
     };
-    render(<PanelGlance ext="dori" panel={panel([table])} now={NOW} />);
+    render(<PanelGlance ext="acme" panel={panel([table])} now={NOW} />);
     const t = screen.getByTestId("glance-table");
     expect(t).toHaveTextContent("apiok");
     expect(t).toHaveTextContent("webslow");
@@ -102,7 +102,7 @@ describe("extension panel preview", () => {
       ],
       truncated: false,
     };
-    render(<PanelGlance ext="dori" panel={panel([stat, status])} now={NOW} />);
+    render(<PanelGlance ext="acme" panel={panel([stat, status])} now={NOW} />);
     expect(screen.getByTestId("stat")).toBeInTheDocument();
     const s = screen.getByTestId("glance-status");
     expect(s).toHaveTextContent("prod");
@@ -111,7 +111,7 @@ describe("extension panel preview", () => {
   });
 
   it("is never an empty box when its widgets have nothing to preview", () => {
-    render(<PanelGlance ext="dori" panel={panel([{ type: "text", text: "hello" }])} now={NOW} />);
+    render(<PanelGlance ext="acme" panel={panel([{ type: "text", text: "hello" }])} now={NOW} />);
     expect(screen.getByTestId("panel-glance")).toHaveTextContent("Open for the details.");
   });
 });
@@ -126,7 +126,7 @@ describe("the credentials card shows every credential", () => {
       source: "owner",
       probe: null,
     }));
-    const groups = credentialGroups([{ name: "Cori", snap: clone(local, { secrets }) }]);
+    const groups = credentialGroups([{ name: "Team", snap: clone(local, { secrets }) }]);
     render(<Credentials groups={groups} now={NOW} />);
     expect(screen.getAllByRole("listitem")).toHaveLength(3);
     const more = screen.getByRole("button", { name: "4 more" });
@@ -160,8 +160,8 @@ describe("collapsed headers (PER-345)", () => {
   });
 
   it("counts registered jobs that didn't start or failed, not paused ones, on the header", () => {
-    const jobs = cori.jobs!;
-    const snap = clone(cori, {
+    const jobs = team.jobs!;
+    const snap = clone(team, {
       jobs: [
         { ...jobs[0]!, last_error: "no repo" },
         { ...jobs[0]!, id: "J3", last_run_status: "failed" },
@@ -172,7 +172,7 @@ describe("collapsed headers (PER-345)", () => {
     expect(screen.getByTestId("registered-jobs-failing")).toHaveTextContent("2 failing");
     expect(screen.queryByTestId("registered-job-row")).not.toBeInTheDocument();
     unmount();
-    render(<RegisteredJobs snap={cori} now={NOW} />);
+    render(<RegisteredJobs snap={team} now={NOW} />);
     expect(screen.queryByTestId("registered-jobs-failing")).not.toBeInTheDocument();
   });
 });

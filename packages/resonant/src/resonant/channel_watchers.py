@@ -4,7 +4,7 @@ A watcher is a registered job (``store/jobs.py``, migration 034) with ``kind = '
 Slack channel (``watch_channel``), a filter (``filter_json``) and a prompt. It is event
 driven: each matching message starts one Claude worker run as the watcher's creator. Approvers
 add one with ``add_job{channel, filter, prompt}`` (``tools/jobs.py``; the bot must be in the
-channel, else "invite @Cori first"); list, pause, resume and delete work as for a scheduled job.
+channel, else "invite @Team first"); list, pause, resume and delete work as for a scheduled job.
 
 **Filter** (:func:`parse_filter`), code first, all given parts must hold:
 
@@ -49,7 +49,7 @@ creator) or ``room:<key>``.
 
 The run is still an unguarded worker (the owner's choice): the taint makes every gated step
 ask, but a worker that obeys an injected line can still run a shell command itself. The
-prompt's wording, Cori's worker rules (PER-291) and the scoped worker env are the defense
+prompt's wording, Team's worker rules (PER-291) and the scoped worker env are the defense
 there, not a sandbox.
 
 Message bodies are PII: logs and audit rows carry ids, lengths and reasons, never text.

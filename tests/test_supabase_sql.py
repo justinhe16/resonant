@@ -435,8 +435,8 @@ def test_ingest_accepts_the_text_the_old_tier_refused(db: Pg, tmp_path: Path) ->
     on the remote tier now; a null code is no code."""
     data = remote_snapshot(
         tmp_path,
-        trust_rules=[{"n": 1, "text": "ask before merge in dori"}],
-        repos=[{"name": "dori", "mode": "push", "base": "main", "ci": True, "slug": "me/dori"}],
+        trust_rules=[{"n": 1, "text": "ask before merge in acme"}],
+        repos=[{"name": "acme", "mode": "push", "base": "main", "ci": True, "slug": "me/acme"}],
         claude_brain={"state": "up", "turns": 1, "tools": []},
         runner={"set_up": False, "missing": ["no Claude runner"], "gaps": 1},
         health=[{"name": "model", "state": "ok", "since": None, "reason": "fine"}],
@@ -616,7 +616,7 @@ def test_the_tables_cap_size_even_for_postgres(db: Pg) -> None:
     assert r.sqlstate == "23505"  # one row per instance
     for table in ("snapshot_latest", "snapshots"):
         r = db.run(
-            f"insert into public.{table} (instance, taken_at, data) values ('Cori', now(), '{{}}');"
+            f"insert into public.{table} (instance, taken_at, data) values ('Team', now(), '{{}}');"
         )
         assert r.sqlstate == "23514", (table, r.err)  # the instance name is a slug
 
@@ -713,12 +713,12 @@ def test_one_token_cannot_be_both(db: Pg) -> None:
     assert r.sqlstate == "23514"
     r = db.run(
         "insert into relay_private.ingest_tokens (instance, token_sha256)"
-        f" values ('cori', decode('{_sha(STATUS)}', 'hex'));"
+        f" values ('team', decode('{_sha(STATUS)}', 'hex'));"
     )
     assert r.sqlstate == "23514"
     r = db.run(  # and one ingest token can't be two instances'
         "insert into relay_private.ingest_tokens (instance, token_sha256)"
-        f" values ('cori', decode('{_sha(INGEST)}', 'hex'));"
+        f" values ('team', decode('{_sha(INGEST)}', 'hex'));"
     )
     assert r.sqlstate == "23505"
 
@@ -898,14 +898,14 @@ def test_panel_day_rate_limit(db: Pg) -> None:
 
 # --- instances (PER-304) ---------------------------------------------------------------------
 
-CORI = "c" * 8 + "0011223344556677" * 3
-CORI_ID = {"name": "cori", "display_name": "Cori"}
+TEAM = "c" * 8 + "0011223344556677" * 3
+TEAM_ID = {"name": "team", "display_name": "Team"}
 
 
-def add_cori(db: Pg) -> None:
+def add_team(db: Pg) -> None:
     db.ok(
         "insert into relay_private.ingest_tokens (instance, token_sha256)"
-        f" values ('cori', decode('{_sha(CORI)}', 'hex'));"
+        f" values ('team', decode('{_sha(TEAM)}', 'hex'));"
     )
 
 
@@ -934,7 +934,7 @@ def latest_of(db: Pg, instance: str) -> dict[str, Any]:
 
 def test_a_personal_push_without_p_instance_lands_in_resonant(db: Pg, tmp_path: Path) -> None:
     """An old daemon (no p_instance, and a snapshot that may not name its instance) and a new
-    personal one both land in `resonant`; a personal-only setup never makes a `cori` row."""
+    personal one both land in `resonant`; a personal-only setup never makes a `team` row."""
     data = remote_snapshot(tmp_path)
     assert data["instance"] == {"name": "resonant", "display_name": "Resonant"}
     assert ingest(db, data).ok  # relay_ingest(token, data): the old two-argument call
@@ -949,17 +949,17 @@ def test_a_personal_push_without_p_instance_lands_in_resonant(db: Pg, tmp_path: 
     assert db.ok("select instance from public.panel_days;") == "resonant"
 
 
-def test_a_cori_token_writes_only_the_cori_row(db: Pg, tmp_path: Path) -> None:
-    add_cori(db)
+def test_a_team_token_writes_only_the_team_row(db: Pg, tmp_path: Path) -> None:
+    add_team(db)
     personal = remote_snapshot(tmp_path, version="mine")
     assert ingest(db, personal).ok
-    cori = remote_snapshot(tmp_path, instance=CORI_ID, version="cori")
-    assert ingest_as(db, cori, token=CORI).ok  # no p_instance: the token says
-    assert ingest_as(db, cori, token=CORI, instance="cori").ok
-    assert rows_by_instance(db, "snapshots") == {"cori": 2, "resonant": 1}
-    assert rows_by_instance(db, "snapshot_latest") == {"cori": 1, "resonant": 1}
+    team = remote_snapshot(tmp_path, instance=TEAM_ID, version="team")
+    assert ingest_as(db, team, token=TEAM).ok  # no p_instance: the token says
+    assert ingest_as(db, team, token=TEAM, instance="team").ok
+    assert rows_by_instance(db, "snapshots") == {"team": 2, "resonant": 1}
+    assert rows_by_instance(db, "snapshot_latest") == {"team": 1, "resonant": 1}
     assert latest_of(db, "resonant")["version"] == "mine"
-    assert latest_of(db, "cori")["version"] == "cori"
+    assert latest_of(db, "team")["version"] == "team"
     # The owner reads both (the policy is unchanged; instance is just a column).
     assert _visible(db, OWNER_AAL2, "snapshot_latest") == 2
     assert _visible(db, {**OWNER_AAL2, "sub": STRANGER}, "snapshot_latest") == 0
@@ -968,11 +968,11 @@ def test_a_cori_token_writes_only_the_cori_row(db: Pg, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("token", "instance", "snapshot_instance"),
     [
-        (CORI, "resonant", CORI_ID),  # the Cori token, saying resonant
-        (INGEST, "cori", None),  # the personal token, saying cori
-        (CORI, None, {"name": "resonant", "display_name": "Resonant"}),  # the data disagrees
-        (INGEST, None, CORI_ID),
-        (CORI, "nobody", CORI_ID),
+        (TEAM, "resonant", TEAM_ID),  # the Team token, saying resonant
+        (INGEST, "team", None),  # the personal token, saying team
+        (TEAM, None, {"name": "resonant", "display_name": "Resonant"}),  # the data disagrees
+        (INGEST, None, TEAM_ID),
+        (TEAM, "nobody", TEAM_ID),
     ],
 )
 def test_a_mismatched_instance_is_refused(
@@ -982,7 +982,7 @@ def test_a_mismatched_instance_is_refused(
     instance: str | None,
     snapshot_instance: dict[str, str] | None,
 ) -> None:
-    add_cori(db)
+    add_team(db)
     data = remote_snapshot(tmp_path)
     if snapshot_instance is not None:
         data["instance"] = snapshot_instance
@@ -992,41 +992,41 @@ def test_a_mismatched_instance_is_refused(
 
 
 def test_an_unknown_token_is_refused_whatever_instance_it_names(db: Pg, tmp_path: Path) -> None:
-    for instance in (None, "resonant", "cori"):
-        r = ingest_as(db, remote_snapshot(tmp_path), token=CORI, instance=instance)
-        assert r.sqlstate == "PT403", r.err  # Cori's token isn't registered here
+    for instance in (None, "resonant", "team"):
+        r = ingest_as(db, remote_snapshot(tmp_path), token=TEAM, instance=instance)
+        assert r.sqlstate == "PT403", r.err  # Team's token isn't registered here
 
 
 def test_the_rate_limit_is_per_instance(db: Pg, tmp_path: Path) -> None:
-    add_cori(db)
+    add_team(db)
     for _ in range(3):
         assert ingest(db, remote_snapshot(tmp_path)).ok
     assert ingest(db, remote_snapshot(tmp_path)).sqlstate == "PT429"
-    cori = remote_snapshot(tmp_path, instance=CORI_ID)
+    team = remote_snapshot(tmp_path, instance=TEAM_ID)
     for _ in range(3):
-        assert ingest_as(db, cori, token=CORI).ok  # personal's limit doesn't touch Cori
-    assert ingest_as(db, cori, token=CORI).sqlstate == "PT429"
-    assert rows_by_instance(db, "snapshots") == {"cori": 3, "resonant": 3}
+        assert ingest_as(db, team, token=TEAM).ok  # personal's limit doesn't touch Team
+    assert ingest_as(db, team, token=TEAM).sqlstate == "PT429"
+    assert rows_by_instance(db, "snapshots") == {"team": 3, "resonant": 3}
 
 
 def test_the_row_cap_is_per_instance(db: Pg, tmp_path: Path) -> None:
-    add_cori(db)
+    add_team(db)
     db.ok(
         "insert into public.snapshots (instance, taken_at, received_at, data)"
-        " select 'cori', now(), now() - interval '2 minutes', jsonb_build_object('n', g)"
+        " select 'team', now(), now() - interval '2 minutes', jsonb_build_object('n', g)"
         " from generate_series(1, 12005) g;"
         "insert into public.snapshots (taken_at, received_at, data)"
         " select now(), now() - interval '2 minutes', jsonb_build_object('n', g)"
         " from generate_series(1, 50) g;"
     )
-    assert ingest_as(db, remote_snapshot(tmp_path, instance=CORI_ID), token=CORI).ok
-    assert rows_by_instance(db, "snapshots") == {"cori": 12000, "resonant": 50}
+    assert ingest_as(db, remote_snapshot(tmp_path, instance=TEAM_ID), token=TEAM).ok
+    assert rows_by_instance(db, "snapshots") == {"team": 12000, "resonant": 50}
 
 
-def cori_day(db: Pg, day: str, data: Any = DAY_DATA, *, instance: str | None = None) -> Result:
+def team_day(db: Pg, day: str, data: Any = DAY_DATA, *, instance: str | None = None) -> Result:
     arg = "" if instance is None else f", p_instance => '{instance}'"
     return db.run(
-        f"select public.relay_panel_day(p_token => '{CORI}', p_ext => 'ledger',"
+        f"select public.relay_panel_day(p_token => '{TEAM}', p_ext => 'ledger',"
         f" p_panel => 'paper', p_day => '{day}', p_data => {_lit(data)}::jsonb,"
         f" p_keep_days => 365{arg});",
         role="anon",
@@ -1034,31 +1034,31 @@ def cori_day(db: Pg, day: str, data: Any = DAY_DATA, *, instance: str | None = N
 
 
 def test_panel_days_are_per_instance(db: Pg) -> None:
-    add_cori(db)
+    add_team(db)
     d = _day(db)
     assert panel_day(db, d).ok
-    assert cori_day(db, d, {**DAY_DATA, "health": "warn"}).ok  # same ext, panel and day
-    assert cori_day(db, d, {**DAY_DATA, "health": "warn"}, instance="cori").ok
-    assert rows_by_instance(db, "panel_days") == {"cori": 1, "resonant": 1}
+    assert team_day(db, d, {**DAY_DATA, "health": "warn"}).ok  # same ext, panel and day
+    assert team_day(db, d, {**DAY_DATA, "health": "warn"}, instance="team").ok
+    assert rows_by_instance(db, "panel_days") == {"team": 1, "resonant": 1}
     health = db.ok("select instance || '=' || (data->>'health') from public.panel_days order by 1;")
-    assert health.splitlines() == ["cori=warn", "resonant=ok"]
-    r = cori_day(db, d, instance="resonant")
+    assert health.splitlines() == ["resonant=ok", "team=warn"]
+    r = team_day(db, d, instance="resonant")
     assert r.sqlstate == "PT403", r.err
-    # Deleting Cori's day leaves personal's.
-    assert cori_day(db, d, None).ok
+    # Deleting Team's day leaves personal's.
+    assert team_day(db, d, None).ok
     assert rows_by_instance(db, "panel_days") == {"resonant": 1}
 
 
 def test_the_panel_day_rate_limit_is_per_instance(db: Pg) -> None:
-    add_cori(db)
+    add_team(db)
     for offset in range(1, 31):
         assert panel_day(db, _day(db, offset)).ok
     assert panel_day(db, _day(db, 31)).sqlstate == "PT429"
-    assert cori_day(db, _day(db, 31)).ok
+    assert team_day(db, _day(db, 31)).ok
 
 
 def test_status_lists_every_instance_and_keeps_the_old_fields(db: Pg, tmp_path: Path) -> None:
-    add_cori(db)
+    add_team(db)
     now = datetime.now(UTC).replace(microsecond=0)
     health = [{"name": "model", "state": "ok", "since": None}]
     assert ingest(db, remote_snapshot(tmp_path, taken_at=now.isoformat(), health=health)).ok
@@ -1067,25 +1067,25 @@ def test_status_lists_every_instance_and_keeps_the_old_fields(db: Pg, tmp_path: 
     # The old shape, for a checker from before: personal's newest snapshot.
     assert datetime.fromisoformat(out["taken_at"]) == now
     assert out["health"] == [{"name": "model", "state": "ok"}]
-    # Cori has a token but never pushed.
-    assert [i["instance"] for i in out["instances"]] == ["cori", "resonant"]
-    cori, mine = out["instances"]
-    assert cori == {"instance": "cori", "taken_at": None, "health": [], "secrets": []}
+    # Team has a token but never pushed.
+    assert [i["instance"] for i in out["instances"]] == ["resonant", "team"]
+    mine, team = out["instances"]
+    assert team == {"instance": "team", "taken_at": None, "health": [], "secrets": []}
     assert set(mine) == {"instance", "taken_at", "health", "secrets"}
     assert mine["secrets"] == []  # PER-315: none known
     assert datetime.fromisoformat(mine["taken_at"]) == now and mine["health"] == out["health"]
 
     earlier = now - timedelta(minutes=2)
     failing = [{"name": "slack", "state": "failing", "since": None}]
-    cori_snap = remote_snapshot(
-        tmp_path, instance=CORI_ID, taken_at=earlier.isoformat(), health=failing
+    team_snap = remote_snapshot(
+        tmp_path, instance=TEAM_ID, taken_at=earlier.isoformat(), health=failing
     )
-    assert ingest_as(db, cori_snap, token=CORI).ok
+    assert ingest_as(db, team_snap, token=TEAM).ok
     out = json.loads(status(db).out)
-    cori, mine = out["instances"]
-    assert datetime.fromisoformat(cori["taken_at"]) == earlier
-    assert cori["health"] == [{"name": "slack", "state": "failing"}]
-    # Cori's newer or older push never changes the old top-level fields.
+    mine, team = out["instances"]
+    assert datetime.fromisoformat(team["taken_at"]) == earlier
+    assert team["health"] == [{"name": "slack", "state": "failing"}]
+    # Team's newer or older push never changes the old top-level fields.
     assert datetime.fromisoformat(out["taken_at"]) == now
     assert out["health"] == [{"name": "model", "state": "ok"}]
 
@@ -1099,11 +1099,11 @@ def test_status_for_a_personal_only_project(db: Pg, tmp_path: Path) -> None:
 def test_status_keeps_the_old_fields_when_only_another_instance_pushed(
     db: Pg, tmp_path: Path
 ) -> None:
-    add_cori(db)
-    assert ingest_as(db, remote_snapshot(tmp_path, instance=CORI_ID), token=CORI).ok
+    add_team(db)
+    assert ingest_as(db, remote_snapshot(tmp_path, instance=TEAM_ID), token=TEAM).ok
     out = json.loads(status(db).out)
     assert out["taken_at"] is None and out["health"] == []
-    assert [i["instance"] for i in out["instances"]] == ["cori", "resonant"]
+    assert [i["instance"] for i in out["instances"]] == ["resonant", "team"]
 
 
 # --- PER-315: credential expiries ------------------------------------------------------------
@@ -1114,7 +1114,7 @@ SECRET_EXPIRY_MIGRATION = (
 
 
 def _expiries(n: int, now: datetime) -> list[dict[str, Any]]:
-    refs = ["relay/supabase_key", "runner/claude_token", "core/notify_token_cori",
+    refs = ["relay/supabase_key", "runner/claude_token", "core/notify_token_team",
             "slack/bot_token", "github/token", "linear/token", "runner/github_token"]  # fmt: skip
     return [
         {"ref": refs[i], "expires_at": (now + timedelta(days=i)).isoformat(), "days_left": i,
@@ -1124,7 +1124,7 @@ def _expiries(n: int, now: datetime) -> list[dict[str, Any]]:
 
 
 def test_the_slim_row_and_status_keep_the_soonest_5_expiries(db: Pg, tmp_path: Path) -> None:
-    add_cori(db)
+    add_team(db)
     now = datetime.now(UTC).replace(microsecond=0)
     secrets = _expiries(7, now)
     data = remote_snapshot(tmp_path, taken_at=now.isoformat(), secrets=secrets)
@@ -1136,9 +1136,9 @@ def test_the_slim_row_and_status_keep_the_soonest_5_expiries(db: Pg, tmp_path: P
     assert slim["secrets"] == want
     out = json.loads(status(db).out)
     assert set(out) == {"instances", "taken_at", "health"}  # the old checker's shape
-    cori, mine = out["instances"]
+    mine, team = out["instances"]
     assert mine["secrets"] == want
-    assert cori["secrets"] == []  # never pushed
+    assert team["secrets"] == []  # never pushed
 
 
 def test_an_old_daemons_push_has_no_expiries(db: Pg, tmp_path: Path) -> None:

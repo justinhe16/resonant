@@ -98,9 +98,9 @@ async def test_a_fourth_pending_check_is_busy_not_denied(
     code = await start(h)
     runs_store.update(db, code, status="running")
     for n in range(3):
-        r = await h.runner.desk.handle(code, Check("dori", "deploy", f"step {n}"), _gone())
+        r = await h.runner.desk.handle(code, Check("acme", "deploy", f"step {n}"), _gone())
         assert r is not None and r.exit == EXIT_PENDING
-    busy = await h.runner.desk.handle(code, Check("dori", "deploy", "step 4"), _gone())
+    busy = await h.runner.desk.handle(code, Check("acme", "deploy", "step 4"), _gone())
     assert busy is not None and (busy.exit, busy.text) == (EXIT_BUSY, BUSY)
     assert len(qs.open_for_run(db, code, "check")) == 3
     gate.set()
@@ -111,7 +111,7 @@ async def test_the_trust_layers_busy_is_passed_on(tmp_path: Path, db: sqlite3.Co
     h = rig(tmp_path, db, trust=Trust("busy"), ask_block_s=1)
     code = await start(h)
     runs_store.update(db, code, status="running")
-    r = await h.runner.desk.handle(code, Check("dori", "deploy", "ship"), _gone())
+    r = await h.runner.desk.handle(code, Check("acme", "deploy", "ship"), _gone())
     assert r is not None and (r.exit, r.text) == (EXIT_BUSY, BUSY)
 
 

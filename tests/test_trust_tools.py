@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
@@ -52,20 +53,20 @@ async def test_add_list_remove(db: sqlite3.Connection, handlers: dict[str, Any])
         {"scope": "Trading", "action": "merge", "effect": "ask", "note": "sensitive"}
     )
     assert added["text"] == "ask before merge in trading" and added["existed"] is False
-    allowed = await handlers["allow_trust_rule"]({"scope": "dori-staging", "action": "deploy"})
+    allowed = await handlers["allow_trust_rule"]({"scope": "acme-staging", "action": "deploy"})
     assert allowed["effect"] == "allow" and allowed["replaced"] is None
     flip = await handlers["allow_trust_rule"]({"scope": "trading", "action": "merge"})
     assert flip["replaced"]["id"] == added["id"]
     listed = await handlers["list_trust_rules"]({})
     assert [r["text"] for r in listed["rules"]] == [
-        "don't ask before deploy in dori-staging",
+        "don't ask before deploy in acme-staging",
         "don't ask before merge in trading",
     ]
     assert all(r["created_from"] == "chat" for r in listed["rules"])
     removed = await handlers["remove_trust_rule"]({"id": flip["id"]})
     assert removed["id"] == flip["id"] and removed["removed"] is True
     removed = await handlers["remove_trust_rule"]({"id": allowed["id"]})
-    assert removed["text"] == "don't ask before deploy in dori-staging"
+    assert removed["text"] == "don't ask before deploy in acme-staging"
     assert store.list_rules(db) == []
     assert [a["rule_id"] for a in _audits(db, "trust.rule_added")] == [
         added["id"],
@@ -158,10 +159,10 @@ def _evaluate(
 
 def test_chat_asks_before_widening_trust(db: sqlite3.Connection, gate: PolicyGate) -> None:
     allow = _evaluate(
-        db, gate, "allow_trust_rule", {"scope": "dori-staging", "action": "deploy"}, "inferred"
+        db, gate, "allow_trust_rule", {"scope": "acme-staging", "action": "deploy"}, "inferred"
     )
     assert isinstance(allow, NeedsApproval) and not allow.require_code and not allow.allow_always
-    assert allow.summary.startswith("allow deploy in dori-staging without asking")
+    assert allow.summary.startswith("allow deploy in acme-staging without asking")
     tighten = {"scope": "trading", "action": "merge", "effect": "ask"}
     assert isinstance(_evaluate(db, gate, "add_trust_rule", tighten, "inferred"), Allow)
     rule = store.add_rule(
@@ -253,20 +254,20 @@ def test_rules_allow_command() -> None:
     cmd = commands.get("/rules")
     assert cmd is not None
     ctx = ParseContext()
-    assert cmd.resolve("allow deploy in dori-staging", ctx) == (
+    assert cmd.resolve("allow deploy in acme-staging", ctx) == (
         "allow",
         "allow_trust_rule",
-        {"scope": "dori-staging", "action": "deploy"},
+        {"scope": "acme-staging", "action": "deploy"},
     )
     assert cmd.resolve("allow merge", ctx) == (
         "allow",
         "allow_trust_rule",
         {"scope": "*", "action": "merge"},
     )
-    assert cmd.resolve("allow running github.merge_pr in jhe/dori", ctx) == (
+    assert cmd.resolve("allow running github.merge_pr in alice/acme", ctx) == (
         "allow",
         "allow_trust_rule",
-        {"scope": "jhe/dori", "action": "tool:github.merge_pr"},
+        {"scope": "alice/acme", "action": "tool:github.merge_pr"},
     )
     for bad in ("allow", "allow [x]", "allow deploy in [x]"):
         with pytest.raises(UsageError):
@@ -280,6 +281,6 @@ def test_the_claude_brain_is_told_how_to_call_the_rules_tools() -> None:
 
     for tool in ("allow_trust_rule", "add_trust_rule", "allow_tools", "remove_trust_rule"):
         assert tool in TOOL_NOTES
-    assert "allow_trust_rule(scope=dori-staging, action=deploy)" in TOOL_NOTES
+    assert re.search(r"allow_trust_rule\(scope=[\w-]+, action=deploy\)", TOOL_NOTES)
     assert "add_trust_rule(scope=trading, action=merge, effect=ask)" in TOOL_NOTES
     assert "effect=notify_now" in TOOL_NOTES

@@ -9,8 +9,8 @@ code-built prompt. A misread message or a steered model can't loosen trust silen
   merging in trading", "text me right away when trading runs finish". Reports
   ``Rule added: ask before merge in trading (rule 3).``
 - ``allow_trust_rule{scope, action, effect?: allow | notify_digest, note?}`` (L2): "don't
-  ask me about deploys to dori-staging" (``allow``), "just put trading PRs in the digest"
-  (``notify_digest``). Prompt: ``allow deploy in dori-staging without asking``.
+  ask me about deploys to acme-staging" (``allow``), "just put trading PRs in the digest"
+  (``notify_digest``). Prompt: ``allow deploy in acme-staging without asking``.
 - ``remove_trust_rule{id}`` (L2): forgetting a rule can loosen trust too (an ``ask`` rule).
   By number only, so the rule the owner approves forgetting is the one removed; the model
   takes the number from the earlier ``Rule added: … (rule 3)`` reply or from
@@ -47,7 +47,7 @@ LOOSEN: tuple[store.Effect, ...] = ("allow", "notify_digest")
 _SLUG_ARG: dict[str, Any] = {"type": "string", "minLength": 1, "maxLength": store.SLUG_MAX}
 _SCOPE = {
     **_SLUG_ARG,
-    "description": "the system, repo or area (dori-staging, trading), or * for everywhere",
+    "description": "the system, repo or area (acme-staging, trading), or * for everywhere",
 }
 _ACTION = {
     **_SLUG_ARG,
@@ -359,7 +359,7 @@ def remove_trust_rule(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[st
 def summary_action(conn: sqlite3.Connection, intent: Intent) -> str | None:
     """The code-built approval heading for the L2 rule tools, or None for the default.
 
-    ``allow deploy in dori-staging without asking``; ``forget rule 3: ask before merge in
+    ``allow deploy in acme-staging without asking``; ``forget rule 3: ask before merge in
     trading``. Matched by registry identity (a builtin), never an extension tool.
     """
     if intent.extension is not None:

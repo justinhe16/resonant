@@ -40,10 +40,10 @@ MERGE_PR = ToolSpec(
         "properties": {"repo": {"type": "string"}, "number": {"type": "integer"}},
     },
 )
-DORI_SYNC = ToolSpec(
-    name="sync", effect=Effect.WRITE, level=Level.L2, source="ext:dori", extension="dori"
+ACME_SYNC = ToolSpec(
+    name="sync", effect=Effect.WRITE, level=Level.L2, source="ext:acme", extension="acme"
 )
-SPECS = (RESTART, ALLOW_RULE, WIPE, MERGE_PR, DORI_SYNC)
+SPECS = (RESTART, ALLOW_RULE, WIPE, MERGE_PR, ACME_SYNC)
 
 
 class Clock:
@@ -60,7 +60,7 @@ def principals() -> Principals:
         {
             "principals": {
                 "alice": {"role": "owner"},
-                "cofounder": {"grants": {"dori": ["request", "approve"]}},
+                "cofounder": {"grants": {"acme": ["request", "approve"]}},
             }
         }
     )
@@ -78,7 +78,7 @@ def gate(db: sqlite3.Connection, principals: Principals) -> PolicyGate:
         reg,
         dry_run=False,
         approval_ttl_s=1800,
-        approvers_for=lambda ext: ["cofounder"] if ext == "dori" else [],
+        approvers_for=lambda ext: ["cofounder"] if ext == "acme" else [],
         standing=StandingAllows(db),
         clock=Clock(),
     )
@@ -138,48 +138,50 @@ def test_tool_action_names() -> None:
 
 def test_rule_text_for_a_tool() -> None:
     assert (
-        store.describe("jhe/dori", "tool:github.merge_pr", "allow")
-        == "don't ask before running github.merge_pr in jhe/dori"
+        store.describe("alice/acme", "tool:github.merge_pr", "allow")
+        == "don't ask before running github.merge_pr in alice/acme"
     )
 
 
 def test_first_call_asks_and_offers_yes_always_with_its_scope(
     db: sqlite3.Connection, gate: PolicyGate
 ) -> None:
-    d = gate.evaluate(call(db, MERGE_PR, repo="jhe/dori", number=3))
+    d = gate.evaluate(call(db, MERGE_PR, repo="alice/acme", number=3))
     assert isinstance(d, NeedsApproval) and d.allow_always
     row = ap.get_approval(db, d.approval_id)
     assert row is not None
-    assert (row.always_scope, row.always_action) == ("jhe/dori", "tool:github.merge_pr")
-    assert "(yes always = don't ask before running github.merge_pr in jhe/dori)" in d.summary
+    assert (row.always_scope, row.always_action) == ("alice/acme", "tool:github.merge_pr")
+    assert "(yes always = don't ask before running github.merge_pr in alice/acme)" in d.summary
 
 
 def test_registered_repo_names_the_scope(db: sqlite3.Connection, gate: PolicyGate) -> None:
-    repos_store.add(db, "jhe/dori-app", base="main", source="chat", name="dori")
-    d = gate.evaluate(call(db, MERGE_PR, repo="jhe/dori-app", number=3))
+    repos_store.add(db, "alice/acme-app", base="main", source="chat", name="acme")
+    d = gate.evaluate(call(db, MERGE_PR, repo="alice/acme-app", number=3))
     assert isinstance(d, NeedsApproval)
     row = ap.get_approval(db, d.approval_id)
-    assert row is not None and row.always_scope == "dori"
+    assert row is not None and row.always_scope == "acme"
 
 
 def test_yes_always_saves_the_rule_and_later_calls_run_as_l3(
     db: sqlite3.Connection, gate: PolicyGate
 ) -> None:
-    d = gate.evaluate(call(db, MERGE_PR, repo="jhe/dori", number=3))
+    d = gate.evaluate(call(db, MERGE_PR, repo="alice/acme", number=3))
     assert isinstance(d, NeedsApproval)
     sent(db, d.approval_id)
     assert always(gate, d.code).ok
     (rule,) = store.list_rules(db)
     assert (rule.scope, rule.action, rule.effect, rule.created_from) == (
-        "jhe/dori",
+        "alice/acme",
         "tool:github.merge_pr",
         "allow",
         "yes always",
     )
     # Another PR in the same repo: no ask.
-    assert isinstance(gate.evaluate(call(db, MERGE_PR, repo="jhe/dori", number=4)), Allow)
+    assert isinstance(gate.evaluate(call(db, MERGE_PR, repo="alice/acme", number=4)), Allow)
     # Another repo: still asks (the first ask for that scope).
-    assert isinstance(gate.evaluate(call(db, MERGE_PR, repo="jhe/other", number=1)), NeedsApproval)
+    assert isinstance(
+        gate.evaluate(call(db, MERGE_PR, repo="alice/other", number=1)), NeedsApproval
+    )
     # Audited with who approved it.
     row = db.execute(
         "SELECT approved_by FROM audit_log WHERE action = 'trust.rule_added'"
@@ -190,23 +192,23 @@ def test_yes_always_saves_the_rule_and_later_calls_run_as_l3(
 def test_an_unscoped_extension_tool_is_scoped_to_its_extension(
     db: sqlite3.Connection, gate: PolicyGate
 ) -> None:
-    d = gate.evaluate(call(db, DORI_SYNC))
+    d = gate.evaluate(call(db, ACME_SYNC))
     assert isinstance(d, NeedsApproval)
     row = ap.get_approval(db, d.approval_id)
-    assert row is not None and row.always_scope == "dori"
+    assert row is not None and row.always_scope == "acme"
 
 
 def test_standing_allow_is_never_for_members(db: sqlite3.Connection, gate: PolicyGate) -> None:
-    allow(db, "dori", "tool:dori.sync")
+    allow(db, "acme", "tool:acme.sync")
     # The owner's chat call runs; the co-founder's still asks, without yes always.
-    assert isinstance(gate.evaluate(call(db, DORI_SYNC)), Allow)
-    d = gate.evaluate(call(db, DORI_SYNC, principal="cofounder"))
+    assert isinstance(gate.evaluate(call(db, ACME_SYNC)), Allow)
+    d = gate.evaluate(call(db, ACME_SYNC, principal="cofounder"))
     assert isinstance(d, NeedsApproval) and not d.allow_always
 
 
 def test_only_the_owners_yes_always_saves_a_rule(db: sqlite3.Connection, gate: PolicyGate) -> None:
     """PER-318: anyone else's ``yes always`` is a plain yes: approved once, no rule."""
-    d = gate.evaluate(call(db, DORI_SYNC))
+    d = gate.evaluate(call(db, ACME_SYNC))
     assert isinstance(d, NeedsApproval) and d.allow_always
     sent(db, d.approval_id, "cofounder")
     result = always(gate, d.code, actor="cofounder")
@@ -259,17 +261,17 @@ def test_an_ask_rule_still_asks_and_offers_nothing(
     db: sqlite3.Connection, gate: PolicyGate
 ) -> None:
     allow(db, "*", "tool:github.merge_pr")
-    store.add_rule(db, scope="jhe/dori", action="*", effect="ask", created_from="chat", now=NOW)
-    d = gate.evaluate(call(db, MERGE_PR, repo="jhe/dori", number=1))
+    store.add_rule(db, scope="alice/acme", action="*", effect="ask", created_from="chat", now=NOW)
+    d = gate.evaluate(call(db, MERGE_PR, repo="alice/acme", number=1))
     assert isinstance(d, NeedsApproval) and not d.allow_always
     # Elsewhere the tool rule holds.
-    assert isinstance(gate.evaluate(call(db, MERGE_PR, repo="jhe/x", number=1)), Allow)
+    assert isinstance(gate.evaluate(call(db, MERGE_PR, repo="alice/x", number=1)), Allow)
 
 
 def test_a_broad_worker_allow_never_widens_a_tool(db: sqlite3.Connection, gate: PolicyGate) -> None:
     allow(db, "*", "*")
     allow(db, "github", "merge")
-    d = gate.evaluate(call(db, MERGE_PR, repo="jhe/dori", number=1))
+    d = gate.evaluate(call(db, MERGE_PR, repo="alice/acme", number=1))
     assert isinstance(d, NeedsApproval)
 
 

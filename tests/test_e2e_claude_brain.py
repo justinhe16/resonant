@@ -363,7 +363,7 @@ def _the_incident(w: World) -> None:
     from resonant.store import runs, system_texts
 
     now = utcnow()
-    run = runs.create(w.conn, repo="mycelium", ask="Review PR #1", principal="alice",
+    run = runs.create(w.conn, repo="finances", ask="Review PR #1", principal="alice",
                       session_id="s1", max_seconds=60)  # fmt: skip
     runs.update(w.conn, run.code, status="running")
     runs.finish(w.conn, run.code, "failed", failure="it merged its own PR #2")
@@ -371,11 +371,11 @@ def _the_incident(w: World) -> None:
     w.conn.execute("UPDATE runs SET ended_at = ?, updated_at = ? WHERE code = ?",
                    (iso(now - timedelta(seconds=12)), iso(now - timedelta(seconds=12)),
                     run.code))  # fmt: skip
-    other = runs.create(w.conn, repo="mycelium", ask="Make the prompt", principal="alice",
+    other = runs.create(w.conn, repo="finances", ask="Make the prompt", principal="alice",
                         session_id="s2", max_seconds=60)  # fmt: skip
     runs.update(w.conn, other.code, status="running")
     _c, item = pulse_store.upsert(w.conn, "core", pulse_store.run_key(run.code),
-                                  "R1 failed · mycelium", "normal", None, True, 3600,
+                                  "R1 failed · finances", "normal", None, True, 3600,
                                   now - timedelta(seconds=11))  # fmt: skip
     pulse_store.mark_told(w.conn, [item], now - timedelta(seconds=10))
     message(
@@ -389,7 +389,7 @@ def _the_incident(w: World) -> None:
         w.conn,
         "alice",
         "run",
-        "R1 (/robot-surf-prompt Review PR #1 in mycelium) failed: it merged its own PR #2, not "
+        "R1 (/robot-surf-prompt Review PR #1 in finances) failed: it merged its own PR #2, not "
         "Resonant\nStill working on R2 (/robot-surf-prompt Make the prompt).\n"
         "R1 merged its own PR #2, so none of Resonant's checks ran on it.",
         ref="run:R1:failed",
@@ -448,7 +448,7 @@ async def test_a_news_reply_that_names_an_untold_run_tells_it(
     async with start(resonant_home, chat, tmp_path) as w:
         # no task: a queued one with a saved reply would be resent and race the reply below
         message(w.conn, "earlier", at=utcnow() - timedelta(minutes=30), task=False)
-        run = runs.create(w.conn, repo="mycelium", ask="x", principal="alice", session_id="s",
+        run = runs.create(w.conn, repo="finances", ask="x", principal="alice", session_id="s",
                           max_seconds=60)  # fmt: skip
         runs.update(w.conn, run.code, status="running")
         runs.finish(w.conn, run.code, "done")

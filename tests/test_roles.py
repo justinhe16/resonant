@@ -41,20 +41,20 @@ TEAM: dict[str, Any] = {
         "bob": {"role": "approver", "identities": ["slack:U2"]},
         "carol": {
             "identities": ["slack:U3"],
-            "grants": {"dori": {"request": ["file_ticket", "find_tickets"]}},
+            "grants": {"acme": {"request": ["file_ticket", "find_tickets"]}},
         },
         "family": {
             "identities": ["imessage:+15557654321"],
             "grants": {"builtin:files": ["request"]},
         },
-        "ops": {"identities": ["slack:U4"], "grants": {"dori": {"approve": ["prod_deploy"]}}},
+        "ops": {"identities": ["slack:U4"], "grants": {"acme": {"approve": ["prod_deploy"]}}},
     },
-    "default": {"channel": "slack", "grants": {"dori": {"request": ["file_ticket"]}}},
+    "default": {"channel": "slack", "grants": {"acme": {"request": ["file_ticket"]}}},
 }
 OWNER_ONLY: dict[str, Any] = {"principals": {"alice": {"role": "owner"}}}
 
 
-def tool(name: str, ext: str | None = "dori", *, effect: Effect = Effect.WRITE) -> ToolSpec:
+def tool(name: str, ext: str | None = "acme", *, effect: Effect = Effect.WRITE) -> ToolSpec:
     level = Level.L0 if effect is Effect.READ else Level.L2
     return ToolSpec(name=name, effect=effect, level=level, extension=ext)
 
@@ -76,8 +76,8 @@ def team() -> Principals:
 def test_roles_owner_approver_member(team: Principals) -> None:
     assert team.owner == "alice" and team.approver_names == ("bob",)
     assert team.can("bob", "request", None) and team.can("bob", "approve", None)
-    assert team.can("bob", "request", "trade-jev") and team.can("bob", "approve", "dori")
-    assert not team.can("bob", "admin", None) and not team.can("bob", "admin", "dori")
+    assert team.can("bob", "request", "trading-bot") and team.can("bob", "approve", "acme")
+    assert not team.can("bob", "admin", None) and not team.can("bob", "admin", "acme")
     assert team.is_approver("alice") and team.is_approver("bob")
     assert not team.is_approver("carol") and not team.is_approver("slack:U9")
 
@@ -85,11 +85,11 @@ def test_roles_owner_approver_member(team: Principals) -> None:
 def test_per_tool_grants_check_the_tool_name(team: Principals) -> None:
     assert team.may_request("carol", FILE_TICKET) and team.may_request("carol", FIND_TICKETS)
     assert not team.may_request("carol", PROD_DEPLOY)
-    assert not team.can("carol", "request", "dori")  # no tool named: a per-tool grant covers none
-    assert not team.can("carol", "approve", "dori", tool="file_ticket")
-    assert team.can("ops", "approve", "dori", tool="prod_deploy")
-    assert not team.can("ops", "approve", "dori", tool="file_ticket")
-    assert team.holds("ops", "approve", "dori") and not team.holds("carol", "approve", "dori")
+    assert not team.can("carol", "request", "acme")  # no tool named: a per-tool grant covers none
+    assert not team.can("carol", "approve", "acme", tool="file_ticket")
+    assert team.can("ops", "approve", "acme", tool="prod_deploy")
+    assert not team.can("ops", "approve", "acme", tool="file_ticket")
+    assert team.holds("ops", "approve", "acme") and not team.holds("carol", "approve", "acme")
 
 
 def test_the_workspace_default_needs_a_vouching_adapter(team: Principals) -> None:
@@ -115,8 +115,8 @@ def test_no_default_means_unknown_stays_unknown() -> None:
     "default",
     [
         {"channel": "imessage", "grants": {}},
-        {"channel": "slack", "grants": {"dori": ["request", "approve"]}},
-        {"channel": "slack", "grants": {"dori": {"approve": ["prod_deploy"]}}},
+        {"channel": "slack", "grants": {"acme": ["request", "approve"]}},
+        {"channel": "slack", "grants": {"acme": {"approve": ["prod_deploy"]}}},
         {"channel": "slack", "grants": {"builtin:files": {"request": ["read_file"]}}},
     ],
 )
@@ -146,7 +146,7 @@ def test_claude_grant_reaches_claude_for_members_with_extension_grants(
     team: Principals,
 ) -> None:
     assert ASK_CLAUDE.grant == CLAUDE_GRANT
-    assert team.may_request("carol", ASK_CLAUDE)  # a dori grant: Claude is how she uses it
+    assert team.may_request("carol", ASK_CLAUDE)  # an acme grant: Claude is how she uses it
     assert team.may_request("slack:U9", ASK_CLAUDE)
     assert team.may_request("bob", ASK_CLAUDE) and team.may_request("alice", ASK_CLAUDE)
     assert not team.may_request("family", ASK_CLAUDE)  # builtin grants alone: unchanged
@@ -164,7 +164,7 @@ def test_claude_grant_reaches_claude_for_members_with_extension_grants(
         {
             "principals": {
                 "alice": {"role": "owner"},
-                "cofounder": {"grants": {"dori": ["request", "approve"]}},
+                "cofounder": {"grants": {"acme": ["request", "approve"]}},
             }
         }
     )
@@ -232,9 +232,9 @@ def test_extension_approvers_add_manifest_names_with_the_tools_grant(
     db: sqlite3.Connection, team: Principals
 ) -> None:
     gate = policy(db, team, ["ops", "carol", "slack:U9", "default"])
-    assert gate.approvers("dori", "prod_deploy") == ("alice", "bob", "ops")
-    assert gate.approvers("dori", "file_ticket") == ("alice", "bob")
-    assert gate.approvers("dori") == ("alice", "bob", "ops")
+    assert gate.approvers("acme", "prod_deploy") == ("alice", "bob", "ops")
+    assert gate.approvers("acme", "file_ticket") == ("alice", "bob")
+    assert gate.approvers("acme") == ("alice", "bob", "ops")
     asked = ask(gate, db, FILE_TICKET, "carol")
     assert asked.approvers == ("alice", "bob")
     nope = gate.resolve(ApprovalResolution(asked.approval_id, True, "ops", "slack", "cli"))
@@ -257,7 +257,7 @@ def test_a_removed_approver_is_refused_the_owner_still_answers(
 
 def test_owner_only_config_keeps_owner_only_approvers(db: sqlite3.Connection) -> None:
     gate = policy(db, Principals.model_validate(OWNER_ONLY), [])
-    assert gate.approvers(None) == ("alice",) and gate.approvers("dori") == ("alice",)
+    assert gate.approvers(None) == ("alice",) and gate.approvers("acme") == ("alice",)
 
 
 # --- extension checks ---------------------------------------------------------------------
@@ -266,7 +266,7 @@ def test_owner_only_config_keeps_owner_only_approvers(db: sqlite3.Connection) ->
 def manifest(approvers: list[str]) -> Manifest:
     return Manifest.model_validate(
         {
-            "name": "dori",
+            "name": "acme",
             "version": 1,
             "approvers": approvers,
             "tools": {
@@ -282,17 +282,17 @@ def test_a_default_member_cant_be_a_manifest_approver(team: Principals) -> None:
     assert errors == [
         "approver 'slack:U9' is a workspace-default member; it never approves",
         "approver 'default' is a workspace-default member; it never approves",
-        "approver 'carol' lacks the approve grant for 'dori'",
+        "approver 'carol' lacks the approve grant for 'acme'",
     ]
 
 
 def test_a_per_tool_grant_naming_an_unknown_tool_warns(team: Principals) -> None:
     assert grant_warnings(manifest([]), team) == [
-        "carol: request grant names unknown tool dori.find_tickets (grants nothing)",
+        "carol: request grant names unknown tool acme.find_tickets (grants nothing)",
     ]
-    typo = dict(TEAM, default={"channel": "slack", "grants": {"dori": {"request": ["fil"]}}})
+    typo = dict(TEAM, default={"channel": "slack", "grants": {"acme": {"request": ["fil"]}}})
     warned = grant_warnings(manifest([]), Principals.model_validate(typo))
-    assert "default: request grant names unknown tool dori.fil (grants nothing)" in warned
+    assert "default: request grant names unknown tool acme.fil (grants nothing)" in warned
 
 
 # --- fast path: staff commands, the instance-only pause, start work ---------------------------

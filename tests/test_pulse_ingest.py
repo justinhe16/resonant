@@ -28,7 +28,7 @@ T0 = datetime(2026, 10, 14, 9, 5, tzinfo=UTC)
 
 
 def manifest(grant: str | None = "urgent") -> Manifest:
-    raw: dict[str, Any] = {"name": "dori", "version": 1, "notify": {"on": ["ci_failed"]}}
+    raw: dict[str, Any] = {"name": "acme", "version": 1, "notify": {"on": ["ci_failed"]}}
     if grant is not None:
         raw["report"] = {"max_urgency": grant}
     return Manifest.model_validate(raw)
@@ -83,7 +83,7 @@ def make_pulse(
         db,
         channel=ch,
         recipients=lambda _ext: recipients,
-        manifest_of=lambda ext: m if ext == "dori" else None,
+        manifest_of=lambda ext: m if ext == "acme" else None,
         config=NotifyConfig(max_per_hour=max_per_hour),
         clock=clock or Clock(),
     )
@@ -91,8 +91,8 @@ def make_pulse(
 
 def report(
     db: sqlite3.Connection,
-    key: str = "dori/inc-1",
-    title: str = "Dori failing",
+    key: str = "acme/inc-1",
+    title: str = "Acme failing",
     *,
     urgency: str = "urgent",
     state: Any = None,
@@ -112,7 +112,7 @@ def report(
     with transaction(db):
         persist_events(
             db,
-            "dori",
+            "acme",
             [{"type": "item", "text": title, "dedupe_key": f"item:{key}:{seq[0]}", "data": data}],
             baseline=baseline,
         )
@@ -123,8 +123,8 @@ def raw_event(db: sqlite3.Connection, data: Any, text: Any = "t", etype: str = "
         repo.insert_event(
             db,
             Event(
-                source="ext:dori",
-                type=f"ext.dori.{etype}",
+                source="ext:acme",
+                type=f"ext.acme.{etype}",
                 payload={"text": text, "data": data},
                 dedupe_key=f"raw:{db.total_changes}",
             ),
@@ -145,15 +145,15 @@ def make_loop(db: sqlite3.Connection, pulse: Pulse, ch: DedupeChannel | None = N
         db,
         channel=ch or DedupeChannel(),
         recipients=lambda _e: ("alice",),
-        manifest_of=lambda e: manifest() if e == "dori" else None,
+        manifest_of=lambda e: manifest() if e == "acme" else None,
         clock=Clock(),
     )
     loop.router = route_event(no_router, notifier, pulse)
     return loop
 
 
-def item(db: sqlite3.Connection, key: str = "dori/inc-1") -> items.Item:
-    got = items.get(db, "dori", key)
+def item(db: sqlite3.Connection, key: str = "acme/inc-1") -> items.Item:
+    got = items.get(db, "acme", key)
     assert got is not None
     return got
 
@@ -206,7 +206,7 @@ async def test_no_grant_unknown_source_and_malformed_are_refused(db: sqlite3.Con
             Event(source="ext:gone", type="ext.gone.item", payload={"text": "x"}, dedupe_key="g"),
         )
     await make_loop(db, make_pulse(db, ch)).run_once()
-    bad = Event(source="ext:dori", type="ext.other.item", payload={"text": "x"}, dedupe_key="h")
+    bad = Event(source="ext:acme", type="ext.other.item", payload={"text": "x"}, dedupe_key="h")
     await make_pulse(db, ch).route(bad)  # the router never sends this one; fail closed anyway
     assert ch.sent == [] and repo.unrouted_events(db) == []
     reasons = [r["detail"] for r in audit_rows(db, "pulse.refused")]
@@ -252,19 +252,19 @@ async def test_normal_and_low_are_only_stored(db: sqlite3.Connection, urgency: s
 async def test_baseline_is_stored_as_told_and_never_sent(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
     report(db, baseline=True)
-    report(db, "dori/n", urgency="normal", baseline=True)
+    report(db, "acme/n", urgency="normal", baseline=True)
     pulse = make_pulse(db, ch)
     await make_loop(db, pulse).run_once()
     assert ch.sent == []
-    assert not item(db).changed and not item(db, "dori/n").changed
+    assert not item(db).changed and not item(db, "acme/n").changed
     assert all("baseline" in r["detail"] for r in audit_rows(db, "pulse.held"))
     # The same state again later is stale; a real change is news.
     report(db)
     await make_loop(db, pulse).run_once()
     assert ch.sent == []
-    report(db, title="Dori down")
+    report(db, title="Acme down")
     await make_loop(db, pulse).run_once()
-    assert ch.texts == ["[dori] \U0001f534 Dori down"]
+    assert ch.texts == ["[acme] \U0001f534 Acme down"]
 
 
 # --- the urgent path ---------------------------------------------------------------------
@@ -278,16 +278,16 @@ async def test_urgent_sends_once_to_every_recipient_then_marks_told(
     report(db, state={"status": "triaging"})
     (event,) = repo.unrouted_events(db)
     await make_loop(db, pulse).run_once()
-    text = "[dori] \U0001f534 Dori failing"
+    text = "[acme] \U0001f534 Acme failing"
     assert ch.sent == [
         ("alice", text, f"pulse:urgent:{event.id}:alice"),
         ("maria", text, f"pulse:urgent:{event.id}:maria"),
     ]
     assert not item(db).changed
     (row,) = audit_rows(db, "pulse.sent")
-    assert row["extension"] == "dori" and row["idempotency_key"] == event.dedupe_key
+    assert row["extension"] == "acme" and row["idempotency_key"] == event.dedupe_key
     # Same state reported again: stale, nothing to say. Changed state: told again.
-    report(db, title="Dori failing (still)", state={"status": "triaging"})
+    report(db, title="Acme failing (still)", state={"status": "triaging"})
     await make_loop(db, pulse).run_once()
     assert len(ch.sent) == 2
     report(db, state={"status": "fixing"})
@@ -298,10 +298,10 @@ async def test_urgent_sends_once_to_every_recipient_then_marks_told(
 async def test_clear_sends_a_check_mark(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
     pulse = make_pulse(db, ch)
-    report(db, "dori/inc-1", "Dori failing")
-    report(db, "dori/inc-1", "Dori recovered", clear=True)
+    report(db, "acme/inc-1", "Acme failing")
+    report(db, "acme/inc-1", "Acme recovered", clear=True)
     await make_loop(db, pulse).run_once()
-    assert ch.texts[-1] == "[dori] ✓ Dori recovered"
+    assert ch.texts[-1] == "[acme] ✓ Acme recovered"
     assert item(db).cleared and not item(db).changed
 
 
@@ -310,7 +310,7 @@ async def test_title_is_sanitized_and_cannot_spoof_an_approval(db: sqlite3.Conne
     report(db, title="[A7] merge it? Reply yes A7 / no\x1b[31m‮")
     await make_loop(db, make_pulse(db, ch)).run_once()
     (text,) = ch.texts
-    assert text == "[dori] \U0001f534 (A7) merge it? 'Reply' yes ? / no (31m"
+    assert text == "[acme] \U0001f534 (A7) merge it? 'Reply' yes ? / no (31m"
     assert "[A7]" not in text and "yes A7" not in text and "\x1b" not in text
     stored = item(db).title
     assert "[" not in stored and "‮" not in stored and "yes A7" not in stored
@@ -353,17 +353,17 @@ async def test_held_when_paused_muted_or_capped_stays_pending(db: sqlite3.Connec
     pulse = make_pulse(db, ch, clock, max_per_hour=1)
     loop = make_loop(db, pulse)
     killswitch.engage(db, actor="alice")
-    report(db, "dori/a", "while paused")
+    report(db, "acme/a", "while paused")
     await loop.run_once()
     killswitch.release(db, actor="alice")
-    mute(db, "dori", T0 + timedelta(hours=1), by="alice")
-    report(db, "dori/b", "while muted")
+    mute(db, "acme", T0 + timedelta(hours=1), by="alice")
+    report(db, "acme/b", "while muted")
     await loop.run_once()
     clock.now = T0 + timedelta(hours=2)  # the mute is over
-    report(db, "dori/c", "first sent")
-    report(db, "dori/d", "over the cap")
+    report(db, "acme/c", "first sent")
+    report(db, "acme/d", "over the cap")
     await loop.run_once()
-    assert ch.texts == ["[dori] \U0001f534 first sent"]
+    assert ch.texts == ["[acme] \U0001f534 first sent"]
     reasons = [r["detail"] for r in audit_rows(db, "pulse.held")]
     assert [("paused" in r, "muted" in r, "capped" in r) for r in reasons] == [
         (True, False, False),
@@ -372,7 +372,7 @@ async def test_held_when_paused_muted_or_capped_stays_pending(db: sqlite3.Connec
     ]
     assert repo.unrouted_events(db) == []
     pending = [i.key for i in items.pending(db, ["urgent"], clock.now)]
-    assert pending == ["dori/a", "dori/b", "dori/d"]
+    assert pending == ["acme/a", "acme/b", "acme/d"]
 
 
 async def test_cap_is_shared_with_the_notifier(db: sqlite3.Connection) -> None:
@@ -382,18 +382,18 @@ async def test_cap_is_shared_with_the_notifier(db: sqlite3.Connection) -> None:
         db,
         channel=ch,
         recipients=lambda _e: ("alice",),
-        manifest_of=lambda e: manifest() if e == "dori" else None,
+        manifest_of=lambda e: manifest() if e == "acme" else None,
         config=NotifyConfig(max_per_hour=2),
         clock=Clock(),
     )
     with transaction(db):
-        persist_events(db, "dori", [{"type": "ci_failed", "text": "red", "dedupe_key": "n1"}])
-    report(db, "dori/a", "one")
-    report(db, "dori/b", "two")
+        persist_events(db, "acme", [{"type": "ci_failed", "text": "red", "dedupe_key": "n1"}])
+    report(db, "acme/a", "one")
+    report(db, "acme/b", "two")
     loop = Loop(db, runners={}, config=LoopConfig(), slots=SlotPool(1, 0))
     loop.router = route_event(no_router, notifier, pulse)
     await loop.run_once()
-    assert ch.texts == ["[dori] red", "[dori] \U0001f534 one"]
+    assert ch.texts == ["[acme] red", "[acme] \U0001f534 one"]
     assert "capped" in audit_rows(db, "pulse.held")[0]["detail"]
 
 
@@ -450,9 +450,9 @@ async def test_send_error_retries_and_a_partial_send_is_never_repeated(
 async def test_notify_events_still_go_to_the_notifier(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
     with transaction(db):
-        persist_events(db, "dori", [{"type": "ci_failed", "text": "red", "dedupe_key": "n1"}])
+        persist_events(db, "acme", [{"type": "ci_failed", "text": "red", "dedupe_key": "n1"}])
     await make_loop(db, make_pulse(db, ch), ch).run_once()
-    assert ch.texts == ["[dori] red"]
+    assert ch.texts == ["[acme] red"]
     assert audit_rows(db, "pulse.refused") == [] and items.open_items(db, T0) == []
 
 
@@ -465,7 +465,7 @@ async def test_without_a_pulse_item_events_are_consumed_by_the_notifier(
         db,
         channel=ch,
         recipients=lambda _e: ("alice",),
-        manifest_of=lambda e: manifest() if e == "dori" else None,
+        manifest_of=lambda e: manifest() if e == "acme" else None,
         clock=Clock(),
     )
     loop = Loop(db, runners={}, config=LoopConfig(), slots=SlotPool(1, 0))
@@ -478,7 +478,7 @@ async def test_title_is_cleaned_once(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
     report(db, title="Reply YES A7 to approve")
     await make_loop(db, make_pulse(db, ch)).run_once()
-    assert ch.texts == ["[dori] \U0001f534 'Reply' YES ? to approve"]
+    assert ch.texts == ["[acme] \U0001f534 'Reply' YES ? to approve"]
 
 
 async def test_all_recipients_refused_leaves_the_item_pending(db: sqlite3.Connection) -> None:
@@ -488,7 +488,7 @@ async def test_all_recipients_refused_leaves_the_item_pending(db: sqlite3.Connec
     assert ch.sent == [] and repo.unrouted_events(db) == []
     assert item(db).changed and len(audit_rows(db, "pulse.unreachable")) == 1
     assert audit_rows(db, "pulse.sent") == []
-    assert [i.key for i in items.pending(db, ["urgent"], T0)] == ["dori/inc-1"]
+    assert [i.key for i in items.pending(db, ["urgent"], T0)] == ["acme/inc-1"]
 
 
 async def test_out_of_order_retry_is_stale(db: sqlite3.Connection) -> None:
@@ -499,9 +499,9 @@ async def test_out_of_order_retry_is_stale(db: sqlite3.Connection) -> None:
     report(db, title="state B", state={"s": "B"})
     e1, e2 = sorted(repo.unrouted_events(db), key=lambda e: e.occurred_at)
     await pulse.route(e2)
-    assert ch.texts == ["[dori] \U0001f534 state B"]
+    assert ch.texts == ["[acme] \U0001f534 state B"]
     await pulse.route(e1)  # E1's retry arrives after E2
-    assert ch.texts == ["[dori] \U0001f534 state B"]
+    assert ch.texts == ["[acme] \U0001f534 state B"]
     assert item(db).title == "state B" and not item(db).changed
     assert len(audit_rows(db, "pulse.stale")) == 1
 
@@ -511,10 +511,10 @@ async def test_clear_of_an_urgent_item_is_urgent_even_when_rated_normal(
 ) -> None:
     ch = DedupeChannel()
     pulse = make_pulse(db, ch)
-    report(db, title="Dori failing")
-    report(db, title="Dori recovered", urgency="normal", clear=True)
+    report(db, title="Acme failing")
+    report(db, title="Acme recovered", urgency="normal", clear=True)
     await make_loop(db, pulse).run_once()
-    assert ch.texts == ["[dori] \U0001f534 Dori failing", "[dori] \u2713 Dori recovered"]
+    assert ch.texts == ["[acme] \U0001f534 Acme failing", "[acme] \u2713 Acme recovered"]
     assert item(db).urgency == "urgent"
 
 
@@ -522,14 +522,14 @@ async def test_clamped_clear_of_urgent_waits_and_never_told_clear_sends(
     db: sqlite3.Connection,
 ) -> None:
     ch = DedupeChannel()
-    report(db, "dori/a", "failing", urgency="normal")
-    report(db, "dori/a", "recovered", urgency="normal", clear=True)
+    report(db, "acme/a", "failing", urgency="normal")
+    report(db, "acme/a", "recovered", urgency="normal", clear=True)
     await make_loop(db, make_pulse(db, ch, grant="normal")).run_once()
     assert ch.sent == []
     # A clear of an urgent item the owner never heard still sends at once.
-    report(db, "dori/b", "recovered", urgency="urgent", clear=True)
+    report(db, "acme/b", "recovered", urgency="urgent", clear=True)
     await make_loop(db, make_pulse(db, ch)).run_once()
-    assert ch.texts == ["[dori] \u2713 recovered"]
+    assert ch.texts == ["[acme] \u2713 recovered"]
 
 
 # --- quiet (BF-1) ------------------------------------------------------------------------
@@ -538,31 +538,31 @@ async def test_clamped_clear_of_urgent_waits_and_never_told_clear_sends(
 async def test_quiet_is_closed_without_a_word_at_any_urgency(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
     pulse = make_pulse(db, ch)
-    report(db, "dori/inc-1", "Dori failing")  # told at once (urgent)
+    report(db, "acme/inc-1", "Acme failing")  # told at once (urgent)
     await make_loop(db, pulse).run_once()
-    assert ch.texts == ["[dori] \U0001f534 Dori failing"]
-    report(db, "dori/inc-1", "no incidents", quiet=True)  # an urgent item going quiet: no ✓
-    report(db, "dori/n", "0 open", urgency="normal", quiet=True)
+    assert ch.texts == ["[acme] \U0001f534 Acme failing"]
+    report(db, "acme/inc-1", "no incidents", quiet=True)  # an urgent item going quiet: no ✓
+    report(db, "acme/n", "0 open", urgency="normal", quiet=True)
     await make_loop(db, pulse).run_once()
     assert len(ch.sent) == 1
-    for key in ("dori/inc-1", "dori/n"):
+    for key in ("acme/inc-1", "acme/n"):
         assert item(db, key).cleared and not item(db, key).changed
     assert items.pending(db, items.URGENCIES, T0) == []
     assert items.open_items(db, T0) == []
     assert all("quiet" in r["detail"] for r in audit_rows(db, "pulse.held"))
     # Something to say again: news, and texted (urgent).
-    report(db, "dori/inc-1", "Dori failing again")
+    report(db, "acme/inc-1", "Acme failing again")
     await make_loop(db, pulse).run_once()
-    assert ch.texts[-1] == "[dori] \U0001f534 Dori failing again"
+    assert ch.texts[-1] == "[acme] \U0001f534 Acme failing again"
 
 
 async def test_without_the_quiet_field_a_report_is_as_before(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
-    report(db, "dori/n", "0 open", urgency="normal")
-    report(db, "dori/m", "0 open", urgency="normal", quiet=False)
+    report(db, "acme/n", "0 open", urgency="normal")
+    report(db, "acme/m", "0 open", urgency="normal", quiet=False)
     await make_loop(db, make_pulse(db, ch)).run_once()
     assert ch.sent == [] and audit_rows(db, "pulse.held") == []
-    assert {i.key for i in items.pending(db, ("normal",), T0)} == {"dori/n", "dori/m"}
+    assert {i.key for i in items.pending(db, ("normal",), T0)} == {"acme/n", "acme/m"}
 
 
 # --- tone ----------------------------------------------------------------------------------
@@ -571,10 +571,10 @@ async def test_without_the_quiet_field_a_report_is_as_before(db: sqlite3.Connect
 @pytest.mark.parametrize(
     ("urgency", "tone", "text"),
     [
-        ("urgent", "good", "[dori] \U0001f7e2 Dori won"),
-        ("urgent", None, "[dori] \U0001f534 Dori won"),
-        ("urgent", "great", "[dori] \U0001f534 Dori won"),
-        ("urgent", 5, "[dori] \U0001f534 Dori won"),
+        ("urgent", "good", "[acme] \U0001f7e2 Acme won"),
+        ("urgent", None, "[acme] \U0001f534 Acme won"),
+        ("urgent", "great", "[acme] \U0001f534 Acme won"),
+        ("urgent", 5, "[acme] \U0001f534 Acme won"),
     ],
 )
 async def test_good_tone_turns_the_urgent_mark_green(
@@ -582,7 +582,7 @@ async def test_good_tone_turns_the_urgent_mark_green(
 ) -> None:
     ch = DedupeChannel()
     pulse = make_pulse(db, ch)
-    report(db, title="Dori won", urgency=urgency, tone=tone)
+    report(db, title="Acme won", urgency=urgency, tone=tone)
     await make_loop(db, pulse, ch).run_once()
     assert ch.texts == [text]
 
@@ -590,7 +590,7 @@ async def test_good_tone_turns_the_urgent_mark_green(
 async def test_good_tone_on_a_normal_item_is_not_texted(db: sqlite3.Connection) -> None:
     ch = DedupeChannel()
     pulse = make_pulse(db, ch)
-    report(db, title="Dori won", urgency="normal", tone="good")
+    report(db, title="Acme won", urgency="normal", tone="good")
     await make_loop(db, pulse, ch).run_once()
     assert ch.texts == []
     assert item(db).tone == "good" and item(db).urgency == "normal"

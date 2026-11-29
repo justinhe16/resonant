@@ -514,7 +514,7 @@ def cli_calls(h: Harness, code: str = "R1") -> list[dict[str, Any]]:
         ("then /restart", "restart", True),
         ("fix the typo in the README", "restart", False),
         ("update the docs in resonant", "update", False),
-        ("write a deploy script for dori", "restart", False),
+        ("write a deploy script for acme", "restart", False),
         ("fix the restart bug in resonant", "restart", False),
         ("deploy the fix", "update", False),
     ],
@@ -772,21 +772,21 @@ def test_the_worker_prompt_asks_for_did_notes() -> None:
     assert '`resonant note "did: <what you did>"`' in prompt and "merge with gh" in prompt
 
 
-# --- PER-291: Cori's scope (worker rules, scoped env, own Claude config dir) ------------------
+# --- PER-291: Team's scope (worker rules, scoped env, own Claude config dir) ------------------
 
 FLY = "fly-staging-" + "S3ntinelFlyT0ken" * 3
 VERCEL = "vercel-" + "S3ntinelVercel" * 3
-CORI_ENV = {"FLY_API_TOKEN": "dori/fly_staging_token", "VERCEL_TOKEN": "dori/vercel_token"}
-RULES = "You are working for Cori, the DORI team's coworker."
+TEAM_ENV = {"FLY_API_TOKEN": "acme/fly_staging_token", "VERCEL_TOKEN": "acme/vercel_token"}
+RULES = "You are working for Team, the ACME team's coworker."
 
 
-def cori(h: Harness, rules: Path | None = None, **update: Any) -> None:
+def team(h: Harness, rules: Path | None = None, **update: Any) -> None:
     h.runner.cfg = h.cfg.model_copy(update={
-        "instructions_file": rules, "session_env": dict(CORI_ENV),
-        "claude_config_dir": h.root / "cori-claude", **update,
+        "instructions_file": rules, "session_env": dict(TEAM_ENV),
+        "claude_config_dir": h.root / "team-claude", **update,
     })  # fmt: skip
-    h.keychain.items["dori/fly_staging_token"] = FLY
-    h.keychain.items["dori/vercel_token"] = VERCEL
+    h.keychain.items["acme/fly_staging_token"] = FLY
+    h.keychain.items["acme/vercel_token"] = VERCEL
 
 
 def system_prompt(call: dict[str, Any]) -> str:
@@ -794,14 +794,14 @@ def system_prompt(call: dict[str, Any]) -> str:
     return argv[argv.index("--append-system-prompt") + 1]
 
 
-async def test_a_cori_run_carries_the_rules_scoped_env_its_home_and_config_dir(
+async def test_a_team_run_carries_the_rules_scoped_env_its_home_and_config_dir(
     tmp_path: Path, db: sqlite3.Connection
 ) -> None:
     rules = tmp_path / "worker-rules.md"
     rules.write_text(RULES + "\n")
-    home = tmp_path / "resonant-cori"
-    h = build(tmp_path / "h", db, login_check=boom, resonant_home=home, instance="cori")
-    cori(h, rules)
+    home = tmp_path / "resonant-team"
+    h = build(tmp_path / "h", db, login_check=boom, resonant_home=home, instance="team")
+    team(h, rules)
     await h.start()
     await h.drain()
     assert h.run().status == "ready"
@@ -812,10 +812,10 @@ async def test_a_cori_run_carries_the_rules_scoped_env_its_home_and_config_dir(
     assert prompt.endswith("\n\n" + RULES)
     assert prompt.index(claude_mod.WORKER_PROMPT) < prompt.index(RULES)
     assert env["FLY_API_TOKEN"] == FLY and env["VERCEL_TOKEN"] == VERCEL
-    assert env["RESONANT_HOME"] == str(home) and env["RESONANT_INSTANCE"] == "cori"
-    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "h" / "cori-claude")
+    assert env["RESONANT_HOME"] == str(home) and env["RESONANT_INSTANCE"] == "team"
+    assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "h" / "team-claude")
     assert env["HOME"] == str(owner_home(h))  # still unguarded: the real HOME, no wrap
-    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == CLAUDE_TOKEN  # Cori's own token
+    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == CLAUDE_TOKEN  # Team's own token
     # every value is known to the run's redactor: nothing in the end text says it
     assert all(FLY not in t and VERCEL not in t for t in h.chan.texts())
 
@@ -830,7 +830,7 @@ async def test_with_a_config_dir_the_owners_login_is_never_tried(
         return True
 
     h = build(tmp_path, db, login_check=login)
-    cori(h)
+    team(h)
     del h.keychain.items[CLAUDE_TOKEN_REF]
     assert await h.runner.login_ok() is False
     gaps, how = await h.runner.setup_gaps()
@@ -844,14 +844,14 @@ async def test_a_missing_scoped_secret_doesnt_fail_the_run_and_is_said_once(
     tmp_path: Path, db: sqlite3.Connection
 ) -> None:
     h = build(tmp_path, db)
-    cori(h)
-    del h.keychain.items["dori/fly_staging_token"]
+    team(h)
+    del h.keychain.items["acme/fly_staging_token"]
     await h.start()
     await h.drain()
     assert h.run().status == "ready"
     [call] = h.argv_log()
     assert "FLY_API_TOKEN" not in call["env"] and call["env"]["VERCEL_TOKEN"] == VERCEL
-    line = "FLY_API_TOKEN not set up (resonant secret set dori/fly_staging_token)"
+    line = "FLY_API_TOKEN not set up (resonant secret set acme/fly_staging_token)"
     said = [t for t in h.chan.texts() if line in t]
     assert len(said) == 1 and said[0].count(line) == 1
     assert "⚠" not in said[0]  # a setup note, not an alert
@@ -862,7 +862,7 @@ async def test_scoped_values_never_reach_transcripts_texts_audit_or_logs(
 ) -> None:
     caplog.set_level("DEBUG")
     h = build(tmp_path, db, scenario="leak", extra=["--leak", FLY])
-    cori(h)
+    team(h)
     await h.start()
     await h.drain()
     raw = (h.runner.transcript_dir / "R1.jsonl").read_text()
@@ -881,7 +881,7 @@ async def test_a_missing_or_oversized_rules_file_starts_the_run_and_warns_the_ow
 ) -> None:
     rules = tmp_path / "worker-rules.md"
     h = build(tmp_path / "h", db, owner="owner")
-    cori(h, rules)  # missing
+    team(h, rules)  # missing
     await h.start()
     await h.drain()
     assert h.run().status == "ready"
@@ -900,7 +900,7 @@ async def test_a_missing_or_oversized_rules_file_starts_the_run_and_warns_the_ow
 async def test_personal_resonant_adds_no_rules_no_scoped_env_and_keeps_the_argv(
     tmp_path: Path, db: sqlite3.Connection
 ) -> None:
-    """Golden: without Cori config the argv is exactly as before and the env gains only the
+    """Golden: without Team config the argv is exactly as before and the env gains only the
     instance's own two names."""
     h = build(tmp_path, db)
     cfg = h.runner.cfg

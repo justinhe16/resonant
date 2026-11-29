@@ -257,7 +257,7 @@ def item(
 def test_compose_puts_workers_in_their_own_section() -> None:
     news = [
         item("core", "run/r3", f"R3 done: PR #12 (CI green) · {URL}", cleared=True),
-        item("dori", "inc", "Dori recovered", cleared=True),
+        item("acme", "inc", "Acme recovered", cleared=True),
         item("core", "run/r4", "R4 failed: boom", cleared=True, urgency="urgent"),
     ]
     going = [item("core", "run/r5", "R5 still running · proj · started 13:00 · tests", told=True)]
@@ -271,7 +271,7 @@ def test_compose_puts_workers_in_their_own_section() -> None:
             "🔴 R4 failed: boom",
             f"R3 done: PR #12 (CI green) · {URL}",
             "Still working on: R5",  # status: named, not news
-            "[dori] ✓ Dori recovered",
+            "[acme] ✓ Acme recovered",
         ]
     )
     assert {i.key for i in listed} == {"run/r3", "run/r4", "inc"}
@@ -596,13 +596,13 @@ def test_restart_and_update_text_now_unless_a_rule_holds_them(db: sqlite3.Connec
 async def test_a_did_note_lands_on_the_runs_final_digest_line(
     tmp_path: Path, db: sqlite3.Connection
 ) -> None:
-    h = build(tmp_path, db, extra=["--note", "did: merged PR #3 in dori with gh"])
+    h = build(tmp_path, db, extra=["--note", "did: merged PR #3 in acme with gh"])
     await h.start(report="digest")
     await h.drain()
     assert h.chan.texts() == []
     [line] = pulse_store.pending(db, ["normal", "urgent"], utcnow())
     assert line.title.startswith("R1 done: PR #41 (CI green) · ")
-    assert line.title.endswith(" · did: merged PR #3 in dori with gh")
+    assert line.title.endswith(" · did: merged PR #3 in acme with gh")
 
 
 async def test_a_texted_end_says_what_the_run_did(tmp_path: Path, db: sqlite3.Connection) -> None:

@@ -64,8 +64,8 @@ def personal(home: Path) -> Settings:
     return load_settings(home=home)
 
 
-def cori(tmp_path: Path, *, room: str | None = "pulse") -> Settings:
-    return load_settings(home=tmp_path / "cori-home", instance={"name": "cori"}, notify_owner={},
+def team(tmp_path: Path, *, room: str | None = "pulse") -> Settings:
+    return load_settings(home=tmp_path / "team-home", instance={"name": "team"}, notify_owner={},
                          pulse={"heartbeat": {"room": room}})  # fmt: skip
 
 
@@ -259,39 +259,39 @@ async def test_personal_texts_the_owner_and_a_failed_send_retries(
     assert hub.posts == []
 
 
-async def test_cori_forwards_posts_to_the_room_and_dms(
+async def test_team_forwards_posts_to_the_room_and_dms(
     db: sqlite3.Connection, tmp_path: Path
 ) -> None:
-    s = cori(tmp_path)
-    store, fake = keychain(s, CLAUDE_TOKEN_REF, "dori/fly_token")
+    s = team(tmp_path)
+    store, fake = keychain(s, CLAUDE_TOKEN_REF, "acme/fly_token")
     fake.modified[CLAUDE_TOKEN_REF] = T0 - timedelta(days=364)
-    expire(db, "dori/fly_token", T0 + timedelta(days=25), set_at=T0 - timedelta(days=5))
+    expire(db, "acme/fly_token", T0 + timedelta(days=25), set_at=T0 - timedelta(days=5))
     hub = Hub()
-    bridge = OwnerBridge(db, NotifyOwnerConfig(), instance="cori", secrets=store)
+    bridge = OwnerBridge(db, NotifyOwnerConfig(), instance="team", secrets=store)
     job = sx.secrets_job(CoreDeps(s, db, None, hub, OWNER, bridge), clock=lambda: T0, store=store)  # type: ignore[arg-type]
     assert job is not None and job.schedule == "0 10 * * *" and job.quiet_idle
     assert job.runs_while_paused is False and job.catchup == timedelta(hours=20)
     out = await job.run({}, CTX)
-    assert [a["ref"] for a in out["alerts"]] == ["dori/fly_token", CLAUDE_TOKEN_REF]
+    assert [a["ref"] for a in out["alerts"]] == ["acme/fly_token", CLAUDE_TOKEN_REF]
     box = bridge.pending()
-    assert sorted(box) == ["secrets/dori/fly_token", "secrets/runner/claude_token"]
+    assert sorted(box) == ["secrets/acme/fly_token", "secrets/runner/claude_token"]
     titles = [str(v["title"]) for v in box.values()]
-    assert all(len(t) <= 200 and "--instance cori" in t for t in titles)
+    assert all(len(t) <= 200 and "--instance team" in t for t in titles)
     assert [k for k, _, _ in hub.posts] == ["pulse", "pulse"]
     assert len(hub.sent) == 2
     every = titles + [t for _, t, _ in hub.posts] + [t for _, t, _ in hub.sent]
-    assert all("resonant --instance cori secret set" in t for t in every)
-    assert "claude setup-token, then resonant --instance cori secret set runner/claude_token " \
+    assert all("resonant --instance team secret set" in t for t in every)
+    assert "claude setup-token, then resonant --instance team secret set runner/claude_token " \
         "--expires-in 365d" in titles[1]  # fmt: skip
     # a rerun the same day forwards nothing new
     assert await job.run({}, CTX) == {"quiet": True}
     assert len(hub.posts) == 2
 
     # no room configured: forward and DM only
-    s2 = cori(tmp_path, room=None)
+    s2 = team(tmp_path, room=None)
     d = sx.Delivery(hub, OWNER, bridge, hub, s2.pulse.heartbeat.room)  # type: ignore[arg-type]
-    rows.clear(db, "dori/fly_token")
-    expire(db, "dori/fly_token", T0 + timedelta(days=2))
+    rows.clear(db, "acme/fly_token")
+    expire(db, "acme/fly_token", T0 + timedelta(days=2))
     await watch(db, store, s2, d, T0)
     assert len(hub.posts) == 2 and len(hub.sent) == 3
 
@@ -314,16 +314,16 @@ def test_known_refs_follow_the_config(resonant_home: Path, tmp_path: Path) -> No
     from resonant.dashboard.pusher import SUPABASE_KEY_REF
 
     assert SUPABASE_KEY_REF in base
-    s = load_settings(home=tmp_path / "cori-home", instance={"name": "cori"}, notify_owner={},
+    s = load_settings(home=tmp_path / "team-home", instance={"name": "team"}, notify_owner={},
                       channels={"slack": {"enabled": True, "team_id": "T0TEAM",
                                           "bot_user_id": "U0BOT"}},
-                      runner={"session_env": {"FLY_API_TOKEN": "dori/fly_token"}})  # fmt: skip
+                      runner={"session_env": {"FLY_API_TOKEN": "acme/fly_token"}})  # fmt: skip
     extra = set(sx.known_refs(s)) - set(base)
-    assert extra == {"core/notify_token", "slack/bot_token", "slack/app_token", "dori/fly_token"}
+    assert extra == {"core/notify_token", "slack/bot_token", "slack/app_token", "acme/fly_token"}
     p = load_settings(
-        home=resonant_home, instances=[{"name": "cori", "url": "http://127.0.0.1:7778"}]
+        home=resonant_home, instances=[{"name": "team", "url": "http://127.0.0.1:7778"}]
     )
-    assert set(sx.known_refs(p)) - set(base) == {"core/notify_token_cori"}
+    assert set(sx.known_refs(p)) - set(base) == {"core/notify_token_team"}
 
 
 # --- the health row -------------------------------------------------------------------------

@@ -19,7 +19,7 @@ from resonant.store.runs import Run
 
 NOW = datetime(2026, 10, 22, 17, 0, tzinfo=UTC)
 TZ = "America/Los_Angeles"
-URL = "https://github.com/justinhe16/site/pull/18"
+URL = "https://github.com/alice/site/pull/18"
 
 
 def opened() -> Item:
@@ -113,7 +113,7 @@ def test_the_rules_run_in_order() -> None:
 def test_the_pr_link_is_allowed_but_only_that_one() -> None:
     assert problem(f"R14 opened PR #18 on site: {URL}") is None
     assert problem(f"R14 opened PR #18 on site: {URL}.") is None  # sentence punctuation
-    assert kind("R14 opened PR #18 on site: https://github.com/justinhe16/site/pull/19") == "url"
+    assert kind("R14 opened PR #18 on site: https://github.com/alice/site/pull/19") == "url"
 
 
 def test_a_code_in_the_facts_is_not_stray() -> None:
@@ -126,9 +126,9 @@ def test_a_code_in_the_facts_is_not_stray() -> None:
 
 
 def test_a_repo_ref_must_be_in_the_facts() -> None:
-    f = Facts("pulse", (Item(ref="dori#41", outcome="review_requested", pr=41),))
-    assert problem("Your review was requested on dori#41.", f, "") is None
-    assert kind("Your review was requested on dori#41, after dori#40.", f, "") == "code"
+    f = Facts("pulse", (Item(ref="acme#41", outcome="review_requested", pr=41),))
+    assert problem("Your review was requested on acme#41.", f, "") is None
+    assert kind("Your review was requested on acme#41, after acme#40.", f, "") == "code"
 
 
 def test_numbers_are_sourced_from_facts_fallback_or_the_calendar() -> None:
@@ -287,14 +287,14 @@ def test_system_prompt_carries_the_limit_and_the_rules() -> None:
 def test_facts_from_json_round_trips_and_names_the_bad_key() -> None:
     raw: dict[str, Any] = {
         "kind": "briefing",
-        "items": [{"ref": "R19", "outcome": "merged", "repo": "dori", "pr": 5}],
+        "items": [{"ref": "R19", "outcome": "merged", "repo": "acme", "pr": 5}],
         "going": ["R20 docs pass"],
         "day": {"weekday": "Thursday", "reminders": [["9:30am", "stretch"]], "running": 1},
         "approvals": ["A7"],
         "tail": ["⚠ x"],
     }
     f = Facts.from_json(raw)
-    assert f.items[0] == Item(ref="R19", outcome="merged", repo="dori", pr=5)
+    assert f.items[0] == Item(ref="R19", outcome="merged", repo="acme", pr=5)
     assert f.day == Day("Thursday", (("9:30am", "stretch"),), 1, 0, 0)
     assert f.approvals == ("A7",) and f.tail == ("⚠ x",) and f.going == ("R20 docs pass",)
     bad: list[tuple[dict[str, Any], str]] = [

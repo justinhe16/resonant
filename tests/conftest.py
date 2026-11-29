@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import os
 import pwd
+import re
 import sqlite3
 import sys
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path, PurePath
 from typing import cast
 
@@ -20,20 +21,48 @@ _REAL_HOMES = tuple(
         if h
     )
 )
+_INSTANCE_HOME_PREFIX = ".resonant-"
+_INSTANCE_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")  # instance.NAME_RE
+_DAEMON_PLIST = re.compile(rf"com\.resonant\.({_INSTANCE_NAME.pattern})\.daemon\.plist")
+
+
+def instance_dir_names(home: str) -> list[str]:
+    """The other instances whose ``~/<name>`` run and code dirs live in ``home`` (PER-358): one
+    per existing ``~/.resonant-<name>`` home and per installed ``com.resonant.<name>.daemon``
+    plist (as ``instance.siblings`` finds them). Derived, so no instance is named here. Read
+    once at import: an instance with neither (a home moved by ``RESONANT_HOME`` and no plist)
+    or one made during the session isn't covered; its ``~/.resonant-<name>`` home always is."""
+    names: list[str] = []
+    try:
+        entries = os.listdir(home)
+    except OSError:
+        entries = []
+    for entry in entries:
+        rest = entry.removeprefix(_INSTANCE_HOME_PREFIX)
+        if rest != entry and os.path.isdir(os.path.join(home, entry)):
+            names.append(rest)
+    try:
+        agents = os.listdir(os.path.join(home, "Library", "LaunchAgents"))
+    except OSError:
+        agents = []
+    names += [m[1] for a in agents if (m := _DAEMON_PLIST.fullmatch(a))]
+    return sorted(n for n in set(names) if _INSTANCE_NAME.fullmatch(n) and n != "resonant")
+
+
 # What no test may create, delete, change, run a process in or connect to: the live run
 # dirs, the owner's checkouts and Resonant's state (the daemon may be running beside us).
-# PER-290: Cori's too (``~/cori``: her run and code dirs), and every other instance's home
-# (``~/.resonant-<name>``, matched by prefix in ``protected_path``).
+# PER-290: every other instance's run and code dirs too (``~/<name>``, from
+# ``instance_dir_names``) and every instance's home (``~/.resonant-<name>``, matched by prefix
+# in ``protected_path``).
 PROTECTED = tuple(
     dict.fromkeys(
         root
         for h in _REAL_HOMES
-        for name in ("resonant-runs", "code", ".resonant", "cori")
+        for name in ("resonant-runs", "code", ".resonant", *instance_dir_names(h))
         # the link and its target: ~/code may be a symlink to another volume
         for root in (os.path.join(h, name), os.path.realpath(os.path.join(h, name)))
     )
 )
-_INSTANCE_HOME_PREFIX = ".resonant-"
 
 
 def _instance_home(path: str) -> bool:
@@ -148,8 +177,8 @@ def user_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.fixture(autouse=True)
 def never_the_real_dirs() -> Iterator[None]:
     """PER-271: fail any test that creates, deletes or changes anything under the real
-    ``~/resonant-runs``, ``~/code``, ``~/.resonant`` (PER-290: or ``~/.resonant-<name>``,
-    ``~/cori``), runs a process there or opens its
+    ``~/resonant-runs``, ``~/code``, ``~/.resonant`` (PER-290: or ``~/.resonant-<name>``, or
+    another instance's ``~/<name>``), runs a process there or opens its
     sockets or DB (an audit hook sees every file write, removal, ``Popen`` and socket)."""
     touched.clear()
     yield
@@ -162,6 +191,18 @@ def never_the_real_dirs() -> Iterator[None]:
 def live_dir_touches() -> list[str]:
     """What the audit hook recorded in this test (``never_the_real_dirs`` asserts it empty)."""
     return touched
+
+
+@pytest.fixture
+def protected_roots() -> tuple[str, ...]:
+    """The guarded roots (``PROTECTED``), for tests of the guard itself."""
+    return PROTECTED
+
+
+@pytest.fixture
+def derive_instance_dirs() -> Callable[[str], list[str]]:
+    """``instance_dir_names``, for tests of the guard's derivation."""
+    return instance_dir_names
 
 
 @pytest.fixture

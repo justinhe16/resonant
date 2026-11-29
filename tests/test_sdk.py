@@ -182,11 +182,11 @@ def test_job_descriptions_and_launch_agents_are_optional_display_fields() -> Non
     assert m.jobs[0].description == "" and m.launch_agents == ()
     m = manifest(
         jobs=[{**job, "description": "reads paper.db and adds the day's P&L"}],
-        launch_agents=[{"label": "com.tradejev.paper", "description": "the trading loop"},
-                       {"label": "com.tradejev.view"}],
+        launch_agents=[{"label": "com.tradingbot.paper", "description": "the trading loop"},
+                       {"label": "com.tradingbot.view"}],
     )  # fmt: skip
     assert m.jobs[0].description.startswith("reads paper.db")
-    assert [a.label for a in m.launch_agents] == ["com.tradejev.paper", "com.tradejev.view"]
+    assert [a.label for a in m.launch_agents] == ["com.tradingbot.paper", "com.tradingbot.view"]
     for bad in (
         {"jobs": [{**job, "description": "two\nlines"}]},
         {"jobs": [{**job, "description": "x" * 161}]},
@@ -478,23 +478,23 @@ def test_report_writes_an_item_event_with_a_unique_dedupe_key(
     from resonant_sdk.emit import MAX_DEDUPE_KEY, report
 
     def go() -> None:
-        assert report("dori/incident/inc-412", "Dori failing", urgency="urgent", state={"s": 1})
-        assert report("dori/incident/inc-412", "Dori failing", urgency="urgent", state={"s": 1})
+        assert report("acme/incident/inc-412", "Acme failing", urgency="urgent", state={"s": 1})
+        assert report("acme/incident/inc-412", "Acme failing", urgency="urgent", state={"s": 1})
         assert report("k" * 120, "t", clear=True, ttl="30m")
         assert report("github/summary", "0 open PRs", urgency="low", quiet=True)
 
     first, second, third, fourth = _captured_events(monkeypatch, go)
     assert fourth["data"]["quiet"] is True and fourth["data"]["clear"] is False
-    assert first["type"] == "item" and first["text"] == "Dori failing"
+    assert first["type"] == "item" and first["text"] == "Acme failing"
     assert first["data"] == {
-        "key": "dori/incident/inc-412",
+        "key": "acme/incident/inc-412",
         "urgency": "urgent",
         "state": {"s": 1},
         "clear": False,
         "ttl": "24h",
         "quiet": False,
     }
-    assert first["dedupe_key"].startswith("item:dori/incident/inc-412:")
+    assert first["dedupe_key"].startswith("item:acme/incident/inc-412:")
     assert first["dedupe_key"] != second["dedupe_key"]  # a repeat is never dropped at ingest
     assert len(third["dedupe_key"]) <= MAX_DEDUPE_KEY
     assert third["data"]["clear"] is True and third["data"]["state"] is None

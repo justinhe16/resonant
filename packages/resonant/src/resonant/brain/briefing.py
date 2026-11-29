@@ -13,7 +13,7 @@ Owner briefing, in order (empty sections are left out):
   paused, autonomy off) and the Claude slots in use.
 - ``Unhealthy:`` each health row that is degraded or failing, with its detail.
 - ``Runs:`` active runs, then the ones that ended in the last ``RECENT_RUN_HOURS``: code
-  with its repo (``R2 (mycelium)``: PER-249, so the reply names the run as the owner knows
+  with its repo (``R2 (finances)``: PER-249, so the reply names the run as the owner knows
   it), state (and why it waits), ask, PR, the Remote Control link of a running session
   (``runs.remote_url``), the worker's last note.
 - ``Workers ask:`` open worker questions with their options, by code and repo.
@@ -178,7 +178,7 @@ def _run_line(r: RunItem, now: datetime, tz: ZoneInfo, *, told: bool = False) ->
 
 
 def run_name(code: str, repo: str | None) -> str:
-    """A run as the owner knows it: its code with its repo, ``R2 (mycelium)`` (PER-249)."""
+    """A run as the owner knows it: its code with its repo, ``R2 (finances)`` (PER-249)."""
     return f"{code} ({_clean(repo, 60) if repo else 'no repo'})"
 
 

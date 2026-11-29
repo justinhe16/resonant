@@ -49,7 +49,7 @@ REMEMBER = ToolSpec(
             "name": {
                 "type": "string",
                 "pattern": f"^[a-z0-9][a-z0-9-]{{0,{NAME_MAX - 1}}}$",
-                "description": "a short slug, like mycelium-path",
+                "description": "a short slug, like finances-path",
             },
             "description": {
                 "type": "string",

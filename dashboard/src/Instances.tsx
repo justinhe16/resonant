@@ -7,10 +7,10 @@ import type { DayLoader } from "@/lib/panelDays";
 import { cn } from "@/lib/utils";
 
 /**
- * PER-306: the dashboard of one instance at a time, with a header switcher ("Resonant · Cori")
+ * PER-306: the dashboard of one instance at a time, with a header switcher ("Resonant · Team")
  * when there is more than one. The choice is kept for this browser session. Each instance
  * gets its own `Dashboard` (keyed by name), so polling, errors and the staleness banner are
- * per instance: a silent Cori never touches personal Resonant's view.
+ * per instance: a silent Team never touches personal Resonant's view.
  */
 export function InstanceDashboard({
   instances,

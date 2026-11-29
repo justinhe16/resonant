@@ -137,7 +137,7 @@ def test_decide_sends_a_bad_label_and_a_missing_one_to_claude() -> None:
     assert triage.decide("ok merge it", T("g", "ack")) == "claude"
     assert (
         triage.decide(
-            "what's new with the mycelium repo and its open PRs please", T("g", "news_check")
+            "what's new with the finances repo and its open PRs please", T("g", "news_check")
         )
         == "claude"
     )

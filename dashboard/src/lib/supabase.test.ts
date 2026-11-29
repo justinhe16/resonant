@@ -194,13 +194,13 @@ describe("instances (PER-306)", () => {
     return { sb: { auth: {}, from } as unknown as SupabaseClient, reads };
   }
 
-  const coriRow = { data: { ...remote, instance: { name: "cori", display_name: "Cori" } }, taken_at: "2026-10-16T09:00:30Z" };
+  const teamRow = { data: { ...remote, instance: { name: "team", display_name: "Team" } }, taken_at: "2026-10-16T09:00:30Z" };
 
   it("lists the instances from snapshot_latest, personal Resonant first", async () => {
-    const f = multi({ cori: coriRow, resonant: { data: remote, taken_at: remote.taken_at } });
+    const f = multi({ team: teamRow, resonant: { data: remote, taken_at: remote.taken_at } });
     expect(await wrapSupabase(f.sb).instances()).toEqual([
       { name: "resonant", display_name: "Resonant" },
-      { name: "cori", display_name: "Cori" },
+      { name: "team", display_name: "Team" },
     ]);
     expect(f.reads[0]!.cols).toContain("data->instance->>display_name");
   });
@@ -210,13 +210,13 @@ describe("instances (PER-306)", () => {
   });
 
   it("reads each instance's own row, with two rows present, and caches per instance", async () => {
-    const f = multi({ resonant: { data: remote, taken_at: remote.taken_at }, cori: coriRow });
+    const f = multi({ resonant: { data: remote, taken_at: remote.taken_at }, team: teamRow });
     const client = wrapSupabase(f.sb);
     expect((await client.latest("resonant"))?.instance?.name ?? "resonant").toBe("resonant");
-    expect((await client.latest("cori"))?.instance?.name).toBe("cori");
+    expect((await client.latest("team"))?.instance?.name).toBe("team");
     expect(f.reads.filter((r) => r.table === "snapshot_latest").every((r) => r.eqs.some(([k]) => k === "instance"))).toBe(true);
     const before = f.reads.length;
-    await client.latest("cori");
+    await client.latest("team");
     expect(f.reads.length - before).toBe(1); // the time only: the body is cached
   });
 
@@ -227,7 +227,7 @@ describe("instances (PER-306)", () => {
     query.eq = vi.fn((k: string, v: string) => (eqs.push([k, v]), query));
     query.maybeSingle = vi.fn(async () => ({ data: null, error: null }));
     const sb = { auth: {}, from: vi.fn(() => query) } as unknown as SupabaseClient;
-    await wrapSupabase(sb).panelDay("github", "prs", "2026-10-15", "cori");
-    expect(eqs).toContainEqual(["instance", "cori"]);
+    await wrapSupabase(sb).panelDay("github", "prs", "2026-10-15", "team");
+    expect(eqs).toContainEqual(["instance", "team"]);
   });
 });

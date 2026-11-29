@@ -135,13 +135,13 @@ async def test_voice_without_whisper_says_so(
 async def test_voice_is_transcribed_and_answered_like_text(
     resonant_home: Path, chat: FakeChatDB, tmp_path: Path
 ) -> None:
-    whisper = fake_whisper(tmp_path, " Where is mycelium? ")
+    whisper = fake_whisper(tmp_path, " Where is finances? ")
     async with start(resonant_home, chat, tmp_path, brain={"whisper_path": str(whisper)}) as b:
         voice = attach(b, "Audio Message.caf", b"caff")
         (reply,) = await send(b, "￼", [FakeAttachment(str(voice), "audio/x-caf")], 1)
         assert reply == ANSWER  # routed to Claude like typed text; no ack for a fast answer
         (req,) = b.model.triage_requests
-        assert "Where is mycelium?" in req.messages[-1]["content"]
+        assert "Where is finances?" in req.messages[-1]["content"]
         (event,) = b.rows("SELECT payload, dedupe_key FROM events WHERE dedupe_key LIKE '%:voice'")
         assert json.loads(event["payload"])["voice"] is True
         assert not (resonant_home / "media").exists() or not any(

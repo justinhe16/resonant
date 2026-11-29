@@ -6,7 +6,7 @@ the desk (``worker_desk``) keeps the request's row and the CLI's wait, and this 
 the rest::
 
     requests = WorkerRequests(conn, core=tool_core, channel=hub, principals=principals)
-    spec = requests.find("dori", "prod_deploy")          # None: not requestable here
+    spec = requests.find("acme", "prod_deploy")          # None: not requestable here
     args = requests.fit_args(spec, (("commit", "abc"),))  # ValueError: they don't fit
     done = await requests.fulfil(run, qid, spec, args, reason, on_approval=..., on_ran=...)
 
@@ -117,7 +117,7 @@ def close_stale_tasks(conn: sqlite3.Connection) -> int:
 
 
 def describe(spec: ToolSpec) -> tuple[str, str]:
-    """``("dori.prod_deploy", "Deploy DORI to production.")`` for the shim's ``--help``."""
+    """``("acme.prod_deploy", "Deploy ACME to production.")`` for the shim's ``--help``."""
     return f"{spec.extension}.{spec.name}", spec.description
 
 
@@ -329,7 +329,7 @@ class WorkerRequests:
         )
 
     def _prompt_summary(self, run: Run, asked: Asked, reason: str) -> str:
-        """``R4 (for Carol) asks to deploy voyager-service-prod abc: "hotfix"``. Code-built:
+        """``R4 (for Carol) asks to deploy api-prod abc: "hotfix"``. Code-built:
         the gate's summary, and the worker's reason cleaned and quoted."""
         who = run.code
         if run.requester != run.principal:

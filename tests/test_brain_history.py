@@ -57,15 +57,15 @@ def test_migration_015(db: sqlite3.Connection) -> None:
 
 
 def test_exchanges_are_real_turns(db: sqlite3.Connection) -> None:
-    message(db, "where is mycelium?", reply="~/code/mycelium")
+    message(db, "where is finances?", reply="~/code/finances")
     message(db, "yes", task=False)  # an approval reply: started no task, still said
     message(db, "still thinking", reply=None)  # not answered yet: a user turn only
     message(db, "other person", reply="hi", principal="cofounder")
     message(db, "on slack", reply="hi", source="slack")
     current = message(db, "and the logs?")
     assert history_messages(db, OWNER, before_event_id=current) == [
-        {"role": "user", "content": "<message>where is mycelium?</message>"},
-        {"role": "assistant", "content": "~/code/mycelium"},
+        {"role": "user", "content": "<message>where is finances?</message>"},
+        {"role": "assistant", "content": "~/code/finances"},
         {"role": "user", "content": "<message>yes</message>"},
         {"role": "user", "content": "<message>still thinking</message>"},
     ]
@@ -114,7 +114,7 @@ async def test_fold_waits_for_a_batch(db: sqlite3.Connection) -> None:
 async def test_fold_folds_all_but_the_newest(db: sqlite3.Connection) -> None:
     seed(db, KEEP_EXCHANGES + FOLD_BATCH)
     assert fold_due(db, OWNER)
-    model = SummaryModel("owner asked 0-4; R4 is dori")
+    model = SummaryModel("owner asked 0-4; R4 is acme")
     result = await fold(db, model, OWNER)
     assert result == history.FoldResult(folded=FOLD_BATCH, source="model", saved=True)
     # One cheap call over the old summary and the batch, exchanges as data.
@@ -125,7 +125,7 @@ async def test_fold_folds_all_but_the_newest(db: sqlite3.Connection) -> None:
     row = store.get_summary(db, OWNER)
     assert row is not None and row.folded == FOLD_BATCH and row.source == "model"
     turns = history_messages(db, OWNER, before_event_id=None)
-    assert turns[0]["content"].endswith("<summary>owner asked 0-4; R4 is dori</summary>")
+    assert turns[0]["content"].endswith("<summary>owner asked 0-4; R4 is acme</summary>")
     assert turns[1]["content"] == "<message>ask 5</message>"
     assert len(turns) == 1 + 2 * KEEP_EXCHANGES
     assert not fold_due(db, OWNER)
@@ -266,7 +266,7 @@ TAINTED: dict[str, object] = {"reply_meta": {"meta": {"tainted": True}}}
 
 
 def test_a_clean_window_is_trusted(db: sqlite3.Connection) -> None:
-    message(db, "where is mycelium?", reply="in code", checkpoint={"reply_meta": {"meta": {}}})
+    message(db, "where is finances?", reply="in code", checkpoint={"reply_meta": {"meta": {}}})
     message(db, "thanks", reply="np", checkpoint={"reply_meta": {"meta": {"tainted": False}}})
     current = message(db, "note: buy milk")
     assert replayed(db, OWNER, before_event_id=current).untrusted is None

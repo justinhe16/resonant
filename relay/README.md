@@ -3,7 +3,7 @@
 The off-Mini half of the remote dashboard ([`docs/dashboard-plan.md`](../docs/dashboard-plan.md), DB-4). One small Fly machine that:
 
 1. **Serves the dashboard** from the committed build in `dashboard/dist`, with a `config.json` generated at boot from the environment (`{"source": "supabase", "url": SUPABASE_URL, "anon_key": SUPABASE_ANON_KEY}`; the committed local-mode `config.json` is never served). The browser logs in with Supabase Auth (password + TOTP, AAL2) and reads the latest snapshot (`snapshot_latest`; PER-276: the full snapshot, texts included) itself; the relay never sees the owner's session.
-2. **Runs the dead-man checker** (plan §1 D6): every minute it reads each watched instance's newest snapshot `taken_at` and health states (PER-305: `RELAY_INSTANCES`, default personal Resonant only) and alerts when an instance's snapshots stop, when one of its health rows is `failing`, or when it can't read Supabase at all, and once more on each recovery. Cori's alerts also go to `#voyager-pulse` through her Slack Incoming Webhook: a dead Cori can't say she's dead.
+2. **Runs the dead-man checker** (plan §1 D6): every minute it reads each watched instance's newest snapshot `taken_at` and health states (PER-305: `RELAY_INSTANCES`, default personal Resonant only) and alerts when an instance's snapshots stop, when one of its health rows is `failing`, or when it can't read Supabase at all, and once more on each recovery. Team's alerts also go to `#team-pulse` through its Slack Incoming Webhook: a dead Team can't say it's dead.
 3. Answers **`/healthz`** (`{"ok": true}`, or 503 when the checker has stopped checking). It says nothing about Resonant's state: the URL is public.
 
 It never connects to the Mini and nothing on the Mini connects to it (D4).
@@ -43,22 +43,22 @@ Public values go in `fly.toml` `[env]`; everything owner-specific is a `fly secr
 | `NTFY_TOPIC` | | ntfy topic (1-64 of `A-Za-z0-9_-`). Anyone who knows it can read your alerts and post to it: treat it as a secret, make it long and random. |
 | `NTFY_TOKEN` | | optional ntfy access token (`Authorization: Bearer`) for a protected topic |
 | `WEBHOOK_URL` | | optional https URL; gets a JSON POST per alert: `{"source": "resonant-relay", "kind": "stale"\|"failing"\|"read_error", "event": "open"\|"recovered", "title", "message", "at"}`, plus `"instance"` on another instance's `stale`/`failing` alert (PER-305; personal's body is unchanged) |
-| `RELAY_INSTANCES` | `resonant` | comma list of instances to watch (`resonant,cori`). A listed instance that never pushed (or has no ingest token yet) counts as stale; rows of an unlisted instance are ignored. Public: `fly.toml` `[env]`. |
-| `RELAY_NOTIFY_<INSTANCE>` | the global channels, plus `slack` when `SLACK_WEBHOOK_<INSTANCE>` is set | comma list of channels for that instance's `stale`/`failing` alerts: `ntfy`, `webhook`, `slack` (e.g. `RELAY_NOTIFY_CORI=ntfy,slack`). Each must be set up, or the relay refuses to start (`slack` listed without its URL included). `-` in a name is `_` here. Personal has neither this nor a Slack webhook, so it stays on ntfy/webhook. Public: `fly.toml` `[env]`. |
-| `SLACK_WEBHOOK_<INSTANCE>` | | that instance's Slack Incoming Webhook (`SLACK_WEBHOOK_CORI`, posting to `#voyager-pulse`). A secret: `fly secrets` only, never logged. Must be `https://hooks.slack.com/...`, or the relay refuses to start. Unset: no Slack posts, nothing else changes. |
+| `RELAY_INSTANCES` | `resonant` | comma list of instances to watch (`resonant,team`). A listed instance that never pushed (or has no ingest token yet) counts as stale; rows of an unlisted instance are ignored. A `fly secrets` value (deployment-specific, so not in the public `fly.toml`). |
+| `RELAY_NOTIFY_<INSTANCE>` | the global channels, plus `slack` when `SLACK_WEBHOOK_<INSTANCE>` is set | comma list of channels for that instance's `stale`/`failing` alerts: `ntfy`, `webhook`, `slack` (e.g. `RELAY_NOTIFY_TEAM=ntfy,slack`). Each must be set up, or the relay refuses to start (`slack` listed without its URL included). `-` in a name is `_` here. Personal has neither this nor a Slack webhook, so it stays on ntfy/webhook. A `fly secrets` value, like `RELAY_INSTANCES`. |
+| `SLACK_WEBHOOK_<INSTANCE>` | | that instance's Slack Incoming Webhook (`SLACK_WEBHOOK_TEAM`, posting to `#team-pulse`). A secret: `fly secrets` only, never logged. Must be `https://hooks.slack.com/...`, or the relay refuses to start. Unset: no Slack posts, nothing else changes. |
 | `PORT`, `DIST_DIR` | `8080`, `/app/dist` | set by the image |
 
 At least one of `NTFY_TOPIC` or `WEBHOOK_URL` is required; with both, each gets every alert (unless an instance's `RELAY_NOTIFY_<INSTANCE>` narrows its own). `read_error` always goes to the global channels only, never Slack: it is about the relay, not an instance.
 
 ## The checker
 
-Independent incidents, each with one alert when it opens and one when it recovers. `stale` and `failing` are kept per watched instance (`RELAY_INSTANCES`), so Cori going quiet while personal is fresh is one Cori incident and nothing for personal; `read_error` is one, global:
+Independent incidents, each with one alert when it opens and one when it recovers. `stale` and `failing` are kept per watched instance (`RELAY_INSTANCES`), so Team going quiet while personal is fresh is one Team incident and nothing for personal; `read_error` is one, global:
 
 - **stale**: the instance's newest snapshot is older than `STALE_AFTER`, or there are none at all. "Snapshots stopped: none for 7m (last 12:03 UTC)."
 - **failing**: the instance's newest snapshot has a health row in state `failing` (`degraded` and `unknown` don't alert; the dashboard shows them). The alert names the rows. Rows joining or leaving while the incident is open don't alert again; it recovers when none is failing.
 - **read_error**: Supabase couldn't be read (network, HTTP error, bad token, unexpected shape) for `READ_FAIL_AFTER` in a row. This is reported distinctly ("the relay can't read snapshots ... it can't tell whether Resonant is up"). While reads fail, every instance's stale and failing keep their last known value, so a Supabase outage neither fakes a recovery nor piles on a second "stale" alert.
 
-Alerts name the instance by its display name (the name capitalized, as the daemon's default `instance.display_name`). Personal Resonant's text is exactly what it was before instances ("Resonant: no snapshots" / "Snapshots stopped: …"); Cori's ntfy titles read "Cori: no snapshots", "Cori: snapshots back", "Cori: health failing", "Cori: health ok". Slack gets one code-built line: `🔴 Cori: no snapshot for 7m (last 14:02 UTC)`, `🔴 Cori: failing — channel:slack, model`, `✅ Cori: back (snapshot 20s old)`, `✅ Cori: health ok, nothing failing`. Removing an instance from `RELAY_INSTANCES` (a restart) drops its state silently.
+Alerts name the instance by its display name (the name capitalized, as the daemon's default `instance.display_name`). Personal Resonant's text is exactly what it was before instances ("Resonant: no snapshots" / "Snapshots stopped: …"); Team's ntfy titles read "Team: no snapshots", "Team: snapshots back", "Team: health failing", "Team: health ok". Slack gets one code-built line: `🔴 Team: no snapshot for 7m (last 14:02 UTC)`, `🔴 Team: failing — channel:slack, model`, `✅ Team: back (snapshot 20s old)`, `✅ Team: health ok, nothing failing`. Removing an instance from `RELAY_INSTANCES` (a restart) drops its state silently.
 
 Each channel remembers what it last told you, per incident it hears about, so a failed send is retried at the next check and a broken webhook (or Slack) never makes ntfy repeat itself. State lives in memory: after a restart or deploy, an incident that is still open is announced once more. That is why the app runs on **exactly one machine**; two would alert twice.
 
@@ -84,7 +84,7 @@ fly apps create "$APP"                  # leaves relay/fly.toml untouched; every
 # Secrets on stdin, so they stay out of shell history and argv (go-live 15 step 5 makes the
 # status token and the ntfy topic in shell variables first):
 #   SUPABASE_URL, SUPABASE_ANON_KEY, RELAY_STATUS_TOKEN, NTFY_TOPIC [, NTFY_URL, NTFY_TOKEN, WEBHOOK_URL,
-#   SLACK_WEBHOOK_CORI]
+#   SLACK_WEBHOOK_TEAM, RELAY_INSTANCES=resonant,team, RELAY_NOTIFY_TEAM=ntfy,slack]
 { echo "SUPABASE_URL=..."; ...; } | fly secrets import --app "$APP" --stage
 fly secrets list --app "$APP"           # names and digests only
 

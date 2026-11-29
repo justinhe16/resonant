@@ -34,11 +34,11 @@ transport (``gateway.slack.client``); they are never logged, stored or put in an
 
 **Watchers** (PER-299, ``resonant/channel_watchers.py``). ``watchers`` (a ``WatchIndex``, set
 by ``wiring.build_stack``) is checked before an untagged channel message, or an untagged reply
-in a thread Cori doesn't follow, is dropped: never for a mention (the mention path only), a
+in a thread Team doesn't follow, is dropped: never for a mention (the mention path only), a
 DM, the bot's own message, an edit or another team. Any same-team sender counts (a principal
 or not). Each watcher of the channel whose code filter matches (``contains``, ``from``, the
 guarded ``regex``; replies only with ``include_replies``) gets one ``watch_match`` event
-(``dedupe_key="slack:<ch>:<ts>:J<n>"``); the message's thread is then one Cori may post in
+(``dedupe_key="slack:<ch>:<ts>:J<n>"``); the message's thread is then one Team may post in
 (kv ``slack.watch_thread:<ch>:<root>``, 14 days) without following it. Text over
 ``max_body_chars`` is dropped (audited ``watch.too_long``). :meth:`watch_target` resolves the
 channel ``add_job`` names (``<#C…|name>``, ``C…``, a rooms key, ``#name``) and checks that
@@ -473,7 +473,7 @@ class SlackChannel:
                 await self._watch(m)
             return
         if not followed:
-            await self._watch(m)  # an untagged reply in a thread Cori doesn't follow
+            await self._watch(m)  # an untagged reply in a thread Team doesn't follow
             return
         text = ev.clean_text(m.text, self.bot_user_id)
         if len(text) > self.config.max_body_chars:
@@ -1163,7 +1163,7 @@ class SlackChannel:
             if ok:
                 return channel, ts, None
             in_dm = not shared_thread(thread)  # a 1:1 conversation stays in the DM
-            log.info("slack: thread for %s is not one Cori follows", principal)
+            log.info("slack: thread for %s is not one Team follows", principal)
         key = self.config.unthreaded_room
         if key is not None and not in_dm and (room := self.config.rooms.get(key)) is not None:
             log.info("slack: unthreaded send for %s goes to room %s", principal, key)

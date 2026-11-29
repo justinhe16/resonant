@@ -105,8 +105,8 @@ def test_read_tail_drops_a_partial_line_and_never_follows_a_link(tmp_path: Path)
 def test_ago_and_the_headline() -> None:
     assert [activity.ago(s) for s in (5, 125, 3 * 3600 + 300, None)] == ["5s", "2m", "3h 5m", "?"]
     act = activity.Activity("running $ pytest", ("$ pytest",), 4, None, 20.0, 9)
-    assert activity.headline("R4", "dori", act.step, act, 10) == (
-        "R4 dori: running $ pytest · 4 tool calls in 10m · last event 20s ago"
+    assert activity.headline("R4", "acme", act.step, act, 10) == (
+        "R4 acme: running $ pytest · 4 tool calls in 10m · last event 20s ago"
     )
     assert activity.headline("R4", None, "queued, not started", None, 10) == (
         "R4 no repo: queued, not started"
@@ -196,13 +196,13 @@ async def test_runs_with_a_code_shows_what_it_is_doing(
 
 def test_render_activity() -> None:
     d = {
-        "found": True, "code": "R4", "headline": "R4 dori: running $ pytest · 3 tool calls in 10m",
+        "found": True, "code": "R4", "headline": "R4 acme: running $ pytest · 3 tool calls in 10m",
         "step": "running $ pytest", "window_min": 10, "calls": ["$ git status", "$ pytest"],
         "calls_in_window": 3, "quiet_s": 75, "last_text": "Fixing the flaky test.",
         "did": [f"d{n}" for n in range(8)],
     }  # fmt: skip
     assert render_activity(d) == "\n".join([
-        "R4 dori: running $ pytest · 3 tool calls in 10m",
+        "R4 acme: running $ pytest · 3 tool calls in 10m",
         "3 tool calls in the last 10m; last event 1m ago",
         "Recent:",
         "- $ git status",
@@ -210,15 +210,15 @@ def test_render_activity() -> None:
         'Said: "Fixing the flaky test."',
         "Did: d0; d1; d2; d3; d4; d5 +2 more",
     ])  # fmt: skip
-    assert render_activity({"found": False, "text": "Which run? R4 dori, R6 x."}) == (
-        "Which run? R4 dori, R6 x."
+    assert render_activity({"found": False, "text": "Which run? R4 acme, R6 x."}) == (
+        "Which run? R4 acme, R6 x."
     )
     assert render_activity({"found": True, "code": "R4", "step": "starting"}) == "R4: starting"
 
 
 def test_pick_run(db: sqlite3.Connection) -> None:
     assert pick_run([], None) == "No runs yet."
-    assert pick_run([], "dori") == "No run on dori lately."
+    assert pick_run([], "acme") == "No run on acme lately."
 
 
 def test_commands_shown_back_are_scrubbed() -> None:

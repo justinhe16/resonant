@@ -54,7 +54,7 @@ ADD_NOTE = ToolSpec(name="add_note", effect=Effect.WRITE, level=Level.L3)
 DELETE_NOTE = ToolSpec(name="delete_note", effect=Effect.WRITE, level=Level.L2)
 CLEAR_NOTES = ToolSpec(name="clear_notes", effect=Effect.WRITE, level=Level.L1)
 EXT_ADD_NOTE = ToolSpec(
-    name="add_note", effect=Effect.WRITE, level=Level.L3, source="ext:dori", extension="dori"
+    name="add_note", effect=Effect.WRITE, level=Level.L3, source="ext:acme", extension="acme"
 )
 SPECS = (PEEK, LABEL, RESTART, WIPE, PAY, ADD_NOTE, DELETE_NOTE, CLEAR_NOTES, EXT_ADD_NOTE)
 
@@ -73,7 +73,7 @@ def principals() -> Principals:
         {
             "principals": {
                 "alice": {"role": "owner"},
-                "cofounder": {"grants": {"dori": ["request", "approve"]}},
+                "cofounder": {"grants": {"acme": ["request", "approve"]}},
             }
         }
     )
@@ -264,8 +264,8 @@ def test_tainted_remember_and_forget_ask(
         reg.register(spec)
     kv_set(db, "autonomy", "on")
     gate = make_gate(db, principals, reg, clock)
-    for spec, args in ((facts.REMEMBER, {"name": "mycelium-path", "description": "where"}),
-                       (facts.FORGET, {"name": "mycelium-path"})):  # fmt: skip
+    for spec, args in ((facts.REMEMBER, {"name": "finances-path", "description": "where"}),
+                       (facts.FORGET, {"name": "finances-path"})):  # fmt: skip
         assert spec.effective_level is Level.L3
         i = Intent.for_tool(spec, task_id=task_id, principal="alice", args=args, origin=origin)
         d = gate.evaluate(i)
@@ -393,7 +393,7 @@ def test_extension_tool_with_exempt_name_is_dry_run(
     kv_set(db, "autonomy", "on")
     gate = make_gate(db, principals, registry, clock, dry_run=True)
     d = gate.evaluate(intent(EXT_ADD_NOTE, "t1", principal="cofounder"))
-    assert isinstance(d, DryRun) and d.would.startswith("dori: add note")
+    assert isinstance(d, DryRun) and d.would.startswith("acme: add note")
 
 
 def test_registered_store_internal_builtins_declare_no_secrets(db: sqlite3.Connection) -> None:
@@ -651,7 +651,7 @@ async def test_recorded(db: sqlite3.Connection, gate: PolicyGate, task_id: str) 
 # --- extension approvers (D8) ------------------------------------------------------------
 
 EXT_ROTATE = ToolSpec(
-    name="rotate", effect=Effect.WRITE, level=Level.L2, source="ext:dori", extension="dori"
+    name="rotate", effect=Effect.WRITE, level=Level.L2, source="ext:acme", extension="acme"
 )
 
 
@@ -660,8 +660,8 @@ def team() -> Principals:
         {
             "principals": {
                 "alice": {"role": "owner"},
-                "cofounder": {"grants": {"dori": ["request", "approve"]}},
-                "viewer": {"grants": {"dori": ["request"]}},  # no approve
+                "cofounder": {"grants": {"acme": ["request", "approve"]}},
+                "viewer": {"grants": {"acme": ["request"]}},  # no approve
                 "elsewhere": {"grants": {"trade": ["request", "approve"]}},  # other extension
             }
         }
@@ -689,7 +689,7 @@ def test_approvers_are_manifest_names_with_the_grant(
 ) -> None:
     named = ["viewer", "ghost", "cofounder", "elsewhere", "cofounder", "alice"]
     gate = team_gate(db, clock, named)
-    assert gate.approvers("dori") == ("alice", "cofounder")
+    assert gate.approvers("acme") == ("alice", "cofounder")
 
     asked = gate.evaluate(intent(EXT_ROTATE, task_id, origin="scheduled"))
     assert isinstance(asked, NeedsApproval) and asked.approvers == ("alice", "cofounder")
@@ -711,7 +711,7 @@ def test_an_extension_cant_grant_itself_approvers(
 def test_default_extension_approvers_are_the_owner(
     db: sqlite3.Connection, principals: Principals, registry: ToolRegistry, clock: Clock
 ) -> None:
-    assert make_gate(db, principals, registry, clock).approvers("dori") == ("alice",)
+    assert make_gate(db, principals, registry, clock).approvers("acme") == ("alice",)
 
 
 def test_builtins_never_consult_a_manifest(
@@ -747,8 +747,8 @@ def test_scheduled_l0_and_l3_run(
         name="job_cleanup",
         effect=Effect.READ if level is Level.L0 else Effect.WRITE,
         level=level,
-        source="ext:dori",
-        extension="dori",
+        source="ext:acme",
+        extension="acme",
     )
     reg = ToolRegistry()
     reg.register(spec)
@@ -785,4 +785,4 @@ def test_a_bare_string_from_the_seam_is_refused(
 
     gate = make_gate(db, principals, registry, clock, approvers_for=one_name)
     with pytest.raises(TypeError, match="not a str"):
-        gate.approvers("dori")
+        gate.approvers("acme")

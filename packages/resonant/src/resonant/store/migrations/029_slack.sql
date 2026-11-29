@@ -1,6 +1,6 @@
 -- 029: the Slack adapter's state (PER-295, ``resonant.gateway.slack``; ``store/slack.py``).
--- ``slack_threads``: the threads Cori follows. A thread (``channel`` + its root ``thread_ts``) is
--- followed from the first message that tags her until it has been idle ``follow_idle_days``;
+-- ``slack_threads``: the threads Team follows. A thread (``channel`` + its root ``thread_ts``) is
+-- followed from the first message that tags it until it has been idle ``follow_idle_days``;
 -- an untagged reply in a followed thread routes, and a send to a thread goes only to one listed
 -- here. ``principal`` is who started it (a name, never message text).
 -- ``slack_prompts``: the approval prompts posted with Approve and Deny buttons, so the message

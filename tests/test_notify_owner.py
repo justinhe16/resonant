@@ -1,12 +1,12 @@
-"""PER-301: the notify-owner bridge. Cori's urgent alerts reach the owner's iMessage through
+"""PER-301: the notify-owner bridge. Team's urgent alerts reach the owner's iMessage through
 personal Resonant's ``POST /api/notify-owner``.
 
 Personal side: the endpoint's contract (401/404/422, nothing stored on a refusal), the text
-(``[Cori] 🔴 …`` once, ``✓`` on clear), pause and ``/ext mute cori``, and the text in the
+(``[Team] 🔴 …`` once, ``✓`` on clear), pause and ``/ext mute team``, and the text in the
 brain's transcript. Instance side: ``OwnerBridge`` (outbox, retries with backoff, one DM per
 problem, ``notify token mismatch``), the monitor and pulse hooks, config and the CLI. And two
-real daemons in one process, with fake channels (personal: a fake iMessage adapter; Cori: a
-fake Slack one), Cori's bridge talking to personal's real app over ASGI.
+real daemons in one process, with fake channels (personal: a fake iMessage adapter; Team: a
+fake Slack one), Team's bridge talking to personal's real app over ASGI.
 
 No real Keychain (``FakeKeychain``), no live daemon or port (ASGI transports and free ports
 only), no real Messages or Slack.
@@ -60,7 +60,7 @@ from resonant.store.tasks import insert_event
 from resonant_sdk import Event
 
 OWNER = "alice"
-TOKEN = "cori-notify-token-0123456789"
+TOKEN = "team-notify-token-0123456789"
 T0 = datetime(2031, 6, 10, 16, 0, tzinfo=UTC)
 
 
@@ -118,7 +118,7 @@ class Personal:
 
 
 def body(**over: Any) -> dict[str, Any]:
-    return {"instance": "cori", "key": "ext/dori/inc-1", "title": "Dori failing",
+    return {"instance": "team", "key": "ext/acme/inc-1", "title": "Acme failing",
             "urgency": "urgent", "clear": False, **over}  # fmt: skip
 
 
@@ -131,7 +131,7 @@ def personal(db: sqlite3.Connection) -> Personal:
     settings = load_settings()
     channel = Channel()
     keychain = FakeKeychain()
-    keychain.items["core/notify_token_cori"] = TOKEN
+    keychain.items["core/notify_token_team"] = TOKEN
     pulse = Pulse(
         db,
         channel=channel,
@@ -165,16 +165,16 @@ async def test_a_valid_call_texts_once_and_clear_says_check(personal: Personal) 
     assert r1.status_code == 200 and r1.json() == {"outcome": "sent", "reason": None}
     assert r2.json() == {"outcome": "told", "reason": None}  # the repeat sends nothing
     assert r3.json()["outcome"] == "sent"
-    assert personal.channel.texts == ["[Cori] \U0001f534 Dori failing", "[Cori] ✓ Dori failing"]
-    item = items.get(personal.db, "instance:cori", "ext/dori/inc-1")
+    assert personal.channel.texts == ["[Team] \U0001f534 Acme failing", "[Team] ✓ Acme failing"]
+    item = items.get(personal.db, "instance:team", "ext/acme/inc-1")
     assert item is not None and item.cleared and not item.changed
 
 
 async def test_a_new_title_for_the_same_key_texts_again(personal: Personal) -> None:
     async with personal.client() as c:
         await c.post(PATH, json=body(), headers=auth())
-        await c.post(PATH, json=body(title="Dori still failing: 3 errors"), headers=auth())
-    assert personal.channel.texts[1] == "[Cori] \U0001f534 Dori still failing: 3 errors"
+        await c.post(PATH, json=body(title="Acme still failing: 3 errors"), headers=auth())
+    assert personal.channel.texts[1] == "[Team] \U0001f534 Acme still failing: 3 errors"
 
 
 @pytest.mark.parametrize(
@@ -213,7 +213,7 @@ async def test_a_mismatch_says_so(personal: Personal) -> None:
         body(title="x" * 201),
         body(key="k" * 121),
         body(key="Bad Key"),
-        body(instance="Cori!"),
+        body(instance="Team!"),
         {k: v for k, v in body().items() if k != "title"},
         [body()],
     ],
@@ -248,7 +248,7 @@ async def test_404_without_a_channel_stack(db: sqlite3.Connection) -> None:
     settings = load_settings()
     state = DaemonState(settings, db, Loop(db, {}, settings.loop, SlotPool(2, 1)),
                         started_at=utcnow())  # fmt: skip
-    keychain = FakeKeychain(items={"core/notify_token_cori": TOKEN})
+    keychain = FakeKeychain(items={"core/notify_token_team": TOKEN})
     state.components = _components_with(SecretStore(keychain))
     transport = httpx.ASGITransport(app=create_app(state))
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as c:
@@ -263,7 +263,7 @@ async def test_a_channel_failure_is_503_and_the_retry_sends(personal: Personal) 
         r1 = await c.post(PATH, json=body(), headers=auth())
         r2 = await c.post(PATH, json=body(), headers=auth())
     assert (r1.status_code, r2.json()["outcome"]) == (503, "sent")
-    assert personal.channel.texts == ["[Cori] \U0001f534 Dori failing"]
+    assert personal.channel.texts == ["[Team] \U0001f534 Acme failing"]
 
 
 async def test_pause_holds_the_item_for_the_pulse(personal: Personal) -> None:
@@ -272,13 +272,13 @@ async def test_pause_holds_the_item_for_the_pulse(personal: Personal) -> None:
         r = await c.post(PATH, json=body(), headers=auth())
     assert r.json() == {"outcome": "held", "reason": "paused"}
     assert personal.channel.texts == []
-    item = items.get(personal.db, "instance:cori", "ext/dori/inc-1")
+    item = items.get(personal.db, "instance:team", "ext/acme/inc-1")
     assert item is not None and item.changed  # pending: the hourly pulse carries it
-    assert render_item(item) == "[Cori] Dori failing"
+    assert render_item(item) == "[Team] Acme failing"
 
 
 async def test_mute_holds_the_item(personal: Personal) -> None:
-    mute(personal.db, "instance:cori", T0 + timedelta(days=3650), by=OWNER)
+    mute(personal.db, "instance:team", T0 + timedelta(days=3650), by=OWNER)
     async with personal.client() as c:
         r = await c.post(PATH, json=body(), headers=auth())
     assert r.json() == {"outcome": "held", "reason": "muted"}
@@ -309,7 +309,7 @@ async def test_a_clear_of_a_held_alert_closes_it_quietly(personal: Personal) -> 
         r = await c.post(PATH, json=body(clear=True), headers=auth())
     assert r.json()["outcome"] == "told"
     assert personal.channel.texts == []  # no ✓ for something never texted
-    item = items.get(personal.db, "instance:cori", "ext/dori/inc-1")
+    item = items.get(personal.db, "instance:team", "ext/acme/inc-1")
     assert item is not None and item.cleared and not item.changed
 
 
@@ -317,28 +317,28 @@ async def test_the_brain_sees_the_text_in_its_transcript(personal: Personal) -> 
     async with personal.client() as c:
         await c.post(PATH, json=body(), headers=auth())
     [text] = system_texts.between(personal.db, OWNER)
-    assert (text.kind, text.text, text.outside) == ("pulse", "(Cori) \U0001f534 Dori failing", True)
+    assert (text.kind, text.text, text.outside) == ("pulse", "(Team) \U0001f534 Acme failing", True)
     since = since_last(personal.db, OWNER, after_event_id=None, before_event_id=None,
                        since=utcnow() - timedelta(hours=1), tz=UTC)  # fmt: skip
     assert since is not None and since.outside
-    assert "Resonant texted: (Cori) \U0001f534 Dori failing" in since.text
+    assert "Resonant texted: (Team) \U0001f534 Acme failing" in since.text
 
 
 async def test_extension_urgent_texts_are_not_recorded(db: sqlite3.Connection) -> None:
-    """Personal Resonant without Cori is unchanged: an extension's urgent send is not put in
+    """Personal Resonant without Team is unchanged: an extension's urgent send is not put in
     ``system_texts`` (only ``instance:`` alerts are)."""
     from resonant_sdk import Manifest
 
     channel = Channel()
-    m = Manifest.model_validate({"name": "dori", "version": 1, "report": {"max_urgency": "urgent"}})
+    m = Manifest.model_validate({"name": "acme", "version": 1, "report": {"max_urgency": "urgent"}})
     pulse = Pulse(db, channel=channel, recipients=lambda _e: (OWNER,),
-                  manifest_of=lambda e: m if e == "dori" else None)  # fmt: skip
+                  manifest_of=lambda e: m if e == "acme" else None)  # fmt: skip
     kv_set(db, "paused", False)
     data = {"key": "inc", "urgency": "urgent"}
-    event = Event(source="ext:dori", type="ext.dori.item", dedupe_key="ext:dori:1",
-                  payload={"text": "Dori failing", "data": data})  # fmt: skip
+    event = Event(source="ext:acme", type="ext.acme.item", dedupe_key="ext:acme:1",
+                  payload={"text": "Acme failing", "data": data})  # fmt: skip
     await pulse.route(event)
-    assert channel.texts == ["[dori] \U0001f534 Dori failing"]
+    assert channel.texts == ["[acme] \U0001f534 Acme failing"]
     assert system_texts.between(db, OWNER) == []
 
 
@@ -346,15 +346,15 @@ async def test_extension_urgent_texts_are_not_recorded(db: sqlite3.Connection) -
 
 
 def test_contract_helpers() -> None:
-    assert token_ref_for("cori") == "core/notify_token_cori"
+    assert token_ref_for("team") == "core/notify_token_team"
     assert token_ref_for("my-bot") == "core/notify_token_my_bot"
     assert token_ref_for("a" * 32) is None  # too long for a ref
-    assert owner_key("ext/Dori/Inc 1") == "ext/dori/inc-1"
+    assert owner_key("ext/Acme/Inc 1") == "ext/acme/inc-1"
     long = owner_key("ext/" + "x" * 200)
     assert len(long) == 120 and items.valid_key(long)
     assert owner_key("ext/" + "x" * 200 + "a") != owner_key("ext/" + "x" * 200 + "b")
     parsed = parse_body(json.dumps(body()).encode())
-    assert not isinstance(parsed, str) and parsed.instance == "cori"
+    assert not isinstance(parsed, str) and parsed.instance == "team"
 
 
 # --- instance side: the bridge -----------------------------------------------------------
@@ -383,8 +383,8 @@ class FakePersonal:
 
 
 @pytest.fixture
-def cori_db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
-    conn = open_db(tmp_path / "cori.db")
+def team_db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    conn = open_db(tmp_path / "team.db")
     yield conn
     conn.close()
 
@@ -392,65 +392,65 @@ def cori_db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
 def bridge(
     db: sqlite3.Connection, fake: FakePersonal, clock: Clock, slack: Channel, *, token: bool = True
 ) -> OwnerBridge:
-    keychain = FakeKeychain(service="resonant-cori")
+    keychain = FakeKeychain(service="resonant-team")
     if token:
         keychain.items["core/notify_token"] = TOKEN
-    return OwnerBridge(db, NotifyOwnerConfig(), instance="cori",
-                       secrets=SecretStore(keychain, service="resonant-cori"), channel=slack,
+    return OwnerBridge(db, NotifyOwnerConfig(), instance="team",
+                       secrets=SecretStore(keychain, service="resonant-team"), channel=slack,
                        owner=OWNER, clock=clock, transport=fake.transport())  # fmt: skip
 
 
-async def test_the_bridge_posts_the_contract(cori_db: sqlite3.Connection) -> None:
+async def test_the_bridge_posts_the_contract(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
-    b = bridge(cori_db, fake, clock, slack)
-    b.forward("ext/dori/inc-1", "dori: Dori failing")
+    b = bridge(team_db, fake, clock, slack)
+    b.forward("ext/acme/inc-1", "acme: Acme failing")
     assert await b.flush() == 1
-    want = {"instance": "cori", "key": "ext/dori/inc-1", "title": "dori: Dori failing",
+    want = {"instance": "team", "key": "ext/acme/inc-1", "title": "acme: Acme failing",
             "urgency": "urgent", "clear": False}  # fmt: skip
     assert fake.bodies == [want]
     assert fake.tokens == [f"Bearer {TOKEN}"]
     assert b.pending() == {} and slack.texts == []
 
 
-async def test_the_latest_alert_per_key_wins(cori_db: sqlite3.Connection) -> None:
+async def test_the_latest_alert_per_key_wins(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
-    b = bridge(cori_db, fake, clock, slack)
+    b = bridge(team_db, fake, clock, slack)
     b.forward("health/store", "store: disk low")
     b.forward("health/store", "store is healthy again", clear=True)
     await b.flush()
     assert [(x["title"], x["clear"]) for x in fake.bodies] == [("store is healthy again", True)]
 
 
-async def test_unreachable_one_dm_then_retries_with_backoff(cori_db: sqlite3.Connection) -> None:
+async def test_unreachable_one_dm_then_retries_with_backoff(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
     fake.down = True
-    b = bridge(cori_db, fake, clock, slack)
-    b.forward("ext/dori/inc-1", "dori: Dori failing")
-    b.forward("ext/dori/inc-2", "dori: Dori slow")
+    b = bridge(team_db, fake, clock, slack)
+    b.forward("ext/acme/inc-1", "acme: Acme failing")
+    b.forward("ext/acme/inc-2", "acme: Acme slow")
     assert await b.flush() == 0
     assert len(slack.texts) == 1 and "can't reach Resonant" in slack.texts[0]
-    assert set(b.pending()) == {"ext/dori/inc-1", "ext/dori/inc-2"}
+    assert set(b.pending()) == {"ext/acme/inc-1", "ext/acme/inc-2"}
     assert await b.flush() == 0  # not due yet: backed off, nothing tried
     assert b.next_due_s() == pytest.approx(5.0)
     clock.now += timedelta(seconds=5)
     await b.flush()  # tried again, still down: no second DM
     assert len(slack.texts) == 1
-    assert b.pending()["ext/dori/inc-1"]["attempts"] == 2
+    assert b.pending()["ext/acme/inc-1"]["attempts"] == 2
     assert b.next_due_s() == pytest.approx(10.0)
     fake.down = False
     clock.now += timedelta(seconds=10)
     assert await b.flush() == 2
-    assert b.pending() == {} and kv_get(cori_db, DOWN_KV) is None
+    assert b.pending() == {} and kv_get(team_db, DOWN_KV) is None
     fake.down = True  # a new outage says so again
-    b.forward("ext/dori/inc-3", "dori: again")
+    b.forward("ext/acme/inc-3", "acme: again")
     await b.flush()
     assert len(slack.texts) == 2
 
 
-async def test_a_dm_that_fails_is_tried_again(cori_db: sqlite3.Connection) -> None:
+async def test_a_dm_that_fails_is_tried_again(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel(fail=1)
     fake.down = True
-    b = bridge(cori_db, fake, clock, slack)
+    b = bridge(team_db, fake, clock, slack)
     b.forward("k", "t")
     await b.flush()
     assert slack.texts == []
@@ -459,10 +459,10 @@ async def test_a_dm_that_fails_is_tried_again(cori_db: sqlite3.Connection) -> No
     assert len(slack.texts) == 1
 
 
-async def test_a_token_mismatch_is_said_once(cori_db: sqlite3.Connection) -> None:
+async def test_a_token_mismatch_is_said_once(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
     fake.status = 401
-    b = bridge(cori_db, fake, clock, slack)
+    b = bridge(team_db, fake, clock, slack)
     b.forward("k1", "t1")
     await b.flush()
     clock.now += timedelta(minutes=10)
@@ -472,43 +472,43 @@ async def test_a_token_mismatch_is_said_once(cori_db: sqlite3.Connection) -> Non
     assert set(b.pending()) == {"k1", "k2"}  # kept: a fixed token delivers them
 
 
-async def test_not_set_up_and_no_token_are_said(cori_db: sqlite3.Connection) -> None:
+async def test_not_set_up_and_no_token_are_said(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
     fake.status = 404
-    b = bridge(cori_db, fake, clock, slack)
+    b = bridge(team_db, fake, clock, slack)
     b.forward("k1", "t1")
     await b.flush()
-    assert "core/notify_token_cori" in slack.texts[0]
-    b2 = bridge(cori_db, fake, clock, slack, token=False)
+    assert "core/notify_token_team" in slack.texts[0]
+    b2 = bridge(team_db, fake, clock, slack, token=False)
     clock.now += timedelta(minutes=10)
     await b2.flush()
     assert "core/notify_token isn't set here" in slack.texts[1]
     assert fake.bodies == [fake.bodies[0]]  # no POST without a token
 
 
-async def test_a_422_is_dropped(cori_db: sqlite3.Connection) -> None:
+async def test_a_422_is_dropped(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
     fake.status = 422
-    b = bridge(cori_db, fake, clock, slack)
+    b = bridge(team_db, fake, clock, slack)
     b.forward("k1", "t1")
     assert await b.flush() == 0
     assert b.pending() == {} and slack.texts == []
 
 
 async def test_a_title_with_nothing_printable_is_sent_as_urgent_alert(
-    cori_db: sqlite3.Connection,
+    team_db: sqlite3.Connection,
 ) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
-    b = bridge(cori_db, fake, clock, slack)
+    b = bridge(team_db, fake, clock, slack)
     b.forward("k1", "\u200b\u202e")
     await b.flush()
     assert fake.bodies[0]["title"] == "urgent alert"
 
 
-async def test_old_alerts_expire(cori_db: sqlite3.Connection) -> None:
+async def test_old_alerts_expire(team_db: sqlite3.Connection) -> None:
     fake, clock, slack = FakePersonal(), Clock(), Channel()
     fake.down = True
-    b = bridge(cori_db, fake, clock, slack)
+    b = bridge(team_db, fake, clock, slack)
     b.forward("k1", "t1")
     await b.flush()
     clock.now += timedelta(hours=25)
@@ -527,34 +527,34 @@ class Recorder:
         self.calls.append((key, title, clear))
 
 
-async def test_the_pulse_forwards_urgent_news_on_cori(cori_db: sqlite3.Connection) -> None:
+async def test_the_pulse_forwards_urgent_news_on_team(team_db: sqlite3.Connection) -> None:
     from resonant_sdk import Manifest
 
     rec = Recorder()
-    m = Manifest.model_validate({"name": "dori", "version": 1, "report": {"max_urgency": "urgent"}})
-    pulse = Pulse(cori_db, channel=Channel(), recipients=lambda _e: (OWNER,),
-                  manifest_of=lambda e: m if e == "dori" else None, bridge=rec)  # type: ignore[arg-type]  # fmt: skip
-    kv_set(cori_db, "paused", False)
+    m = Manifest.model_validate({"name": "acme", "version": 1, "report": {"max_urgency": "urgent"}})
+    pulse = Pulse(team_db, channel=Channel(), recipients=lambda _e: (OWNER,),
+                  manifest_of=lambda e: m if e == "acme" else None, bridge=rec)  # type: ignore[arg-type]  # fmt: skip
+    kv_set(team_db, "paused", False)
 
-    def ev(n: int, urgency: str, title: str = "Dori failing", clear: bool = False) -> Event:
+    def ev(n: int, urgency: str, title: str = "Acme failing", clear: bool = False) -> Event:
         data = {"key": "inc", "urgency": urgency, "clear": clear}
-        return Event(source="ext:dori", type="ext.dori.item", dedupe_key=f"ext:dori:{n}",
+        return Event(source="ext:acme", type="ext.acme.item", dedupe_key=f"ext:acme:{n}",
                      payload={"text": title, "data": data})  # fmt: skip
 
     await pulse.route(ev(1, "normal", "fyi"))  # not urgent: not forwarded
     await pulse.route(ev(2, "urgent"))
     await pulse.route(ev(3, "urgent"))  # told already: not again
     await pulse.route(ev(4, "normal", clear=True))  # the clear of an urgent item is urgent
-    assert rec.calls == [("ext/dori/inc", "dori: Dori failing", False),
-                         ("ext/dori/inc", "dori: Dori failing", True)]  # fmt: skip
-    kv_set(cori_db, "paused", True)
-    await pulse.route(ev(5, "urgent", "Dori down again"))
-    assert len(rec.calls) == 2  # Cori paused: held, not forwarded
+    assert rec.calls == [("ext/acme/inc", "acme: Acme failing", False),
+                         ("ext/acme/inc", "acme: Acme failing", True)]  # fmt: skip
+    kv_set(team_db, "paused", True)
+    await pulse.route(ev(5, "urgent", "Acme down again"))
+    assert len(rec.calls) == 2  # Team paused: held, not forwarded
 
 
-async def test_the_monitor_forwards_incidents_and_recoveries(cori_db: sqlite3.Connection) -> None:
+async def test_the_monitor_forwards_incidents_and_recoveries(team_db: sqlite3.Connection) -> None:
     rec = Recorder()
-    mon = HealthMonitor(cori_db, model=None, channel=None, owner=None,
+    mon = HealthMonitor(team_db, model=None, channel=None, owner=None,
                         daemon_healthy=lambda: True, bridge=rec)  # type: ignore[arg-type]  # fmt: skip
     mon.states = {}
     bad = CheckState(state="degraded", detail="disk low", consecutive=1)
@@ -564,39 +564,39 @@ async def test_the_monitor_forwards_incidents_and_recoveries(cori_db: sqlite3.Co
     await mon._notify({"store": bad}, T0)  # pyright: ignore[reportPrivateUsage]
     await mon._notify({"store": bad}, T0)  # pyright: ignore[reportPrivateUsage]
     assert rec.calls == [("health/store", "store: disk low", False)]
-    assert kv_get(cori_db, BRIDGED_KV) == ["store"]
+    assert kv_get(team_db, BRIDGED_KV) == ["store"]
     await mon._notify({"store": CheckState(state="ok")}, T0)  # pyright: ignore[reportPrivateUsage]
     assert rec.calls[-1] == ("health/store", "store is healthy again", True)
-    assert kv_get(cori_db, BRIDGED_KV) == []
+    assert kv_get(team_db, BRIDGED_KV) == []
 
 
 # --- config and CLI ----------------------------------------------------------------------
 
 
 def test_notify_owner_config(tmp_path: Path) -> None:
-    cori = tmp_path / "cori-home"
-    s = load_settings(home=cori, instance={"name": "cori"}, notify_owner={})
+    team = tmp_path / "team-home"
+    s = load_settings(home=team, instance={"name": "team"}, notify_owner={})
     assert s.notify_owner is not None
     assert (s.notify_owner.url, s.notify_owner.token_ref) == ("http://127.0.0.1:7777",
                                                               "core/notify_token")  # fmt: skip
-    assert load_settings(home=cori, instance={"name": "cori"}).notify_owner is None
+    assert load_settings(home=team, instance={"name": "team"}).notify_owner is None
     with pytest.raises(ValidationError, match="notify_owner is for another instance"):
         load_settings(notify_owner={})
     for url in ("http://example.com:7777", "ftp://127.0.0.1", "http://127.0.0.1:7777/api"):
         with pytest.raises(ValidationError):
-            load_settings(home=cori, instance={"name": "cori"}, notify_owner={"url": url})
+            load_settings(home=team, instance={"name": "team"}, notify_owner={"url": url})
     with pytest.raises(ValidationError):
-        load_settings(home=cori, instance={"name": "cori"}, notify_owner={"token_ref": "bad"})
+        load_settings(home=team, instance={"name": "team"}, notify_owner={"token_ref": "bad"})
 
 
 def test_cli_notify_owner_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = tmp_path / "cori-home"
+    home = tmp_path / "team-home"
     home.mkdir()
-    (home / "config.yaml").write_text("instance:\n  name: cori\nnotify_owner: {}\n")
+    (home / "config.yaml").write_text("instance:\n  name: team\nnotify_owner: {}\n")
     monkeypatch.setenv("RESONANT_HOME", str(home))
-    keychain = FakeKeychain(items={"core/notify_token": TOKEN}, service="resonant-cori")
+    keychain = FakeKeychain(items={"core/notify_token": TOKEN}, service="resonant-team")
     monkeypatch.setattr(
-        cli, "_secret_store", lambda: SecretStore(keychain, service="resonant-cori")
+        cli, "_secret_store", lambda: SecretStore(keychain, service="resonant-team")
     )
     fake = FakePersonal()
     real = httpx.AsyncClient
@@ -640,74 +640,74 @@ def _free_port() -> int:
 
 
 def two_daemons(tmp_path: Path) -> tuple[Daemon, FakeChannel, Daemon, FakeChannel, Settings]:
-    p_home, c_home = tmp_path / "personal", tmp_path / "cori"
+    p_home, c_home = tmp_path / "personal", tmp_path / "team"
     p_home.mkdir()
     c_home.mkdir()
     _principals(p_home, "imessage:+15551234567")
     _principals(c_home, "slack:U1")
     p_settings = load_settings(home=p_home, dry_run=False, api={"port": _free_port()})
     c_settings = load_settings(
-        home=c_home, dry_run=False, instance={"name": "cori"}, api={"port": _free_port()},
+        home=c_home, dry_run=False, instance={"name": "team"}, api={"port": _free_port()},
         notify_owner={"url": f"http://127.0.0.1:{p_settings.api.port}"},
     )  # fmt: skip
     conn = open_db(c_settings.db_path)
-    install_fixture(c_settings, conn, "name: dori\nversion: 1\nreport: {max_urgency: urgent}\n",
+    install_fixture(c_settings, conn, "name: acme\nversion: 1\nreport: {max_urgency: urgent}\n",
                     {"cli.py": "# stub\n"})  # fmt: skip
     conn.close()
     imessage = FakeChannel("imessage", load_principals(p_home / "principals.yaml"), threaded=False)
     slack = FakeChannel("slack", load_principals(c_home / "principals.yaml"))
-    p_keys = FakeKeychain(items={"core/notify_token_cori": TOKEN})
-    c_keys = FakeKeychain(items={"core/notify_token": TOKEN}, service="resonant-cori")
+    p_keys = FakeKeychain(items={"core/notify_token_team": TOKEN})
+    c_keys = FakeKeychain(items={"core/notify_token": TOKEN}, service="resonant-team")
     personal = Daemon(p_settings, model=ScriptedModel(), ops_runner=FakeOpsRunner(),
                       secrets=SecretStore(p_keys), channels={"imessage": imessage})  # fmt: skip
-    cori = Daemon(c_settings, model=ScriptedModel(), ops_runner=FakeOpsRunner(),
-                  secrets=SecretStore(c_keys, service="resonant-cori"),
+    team = Daemon(c_settings, model=ScriptedModel(), ops_runner=FakeOpsRunner(),
+                  secrets=SecretStore(c_keys, service="resonant-team"),
                   channels={"slack": slack})  # fmt: skip
-    for d in (personal, cori):
+    for d in (personal, team):
         kv_set(d.conn, "paused", False)
-    return personal, imessage, cori, slack, c_settings
+    return personal, imessage, team, slack, c_settings
 
 
-async def test_two_daemons_coris_urgent_report_texts_the_owner(tmp_path: Path) -> None:
-    personal, imessage, cori, slack, _ = two_daemons(tmp_path)
+async def test_two_daemons_teams_urgent_report_texts_the_owner(tmp_path: Path) -> None:
+    personal, imessage, team, slack, _ = two_daemons(tmp_path)
     try:
-        assert cori.stack is not None and cori.stack.bridge is not None
+        assert team.stack is not None and team.stack.bridge is not None
         assert personal.stack is not None and personal.stack.bridge is None
-        bridge = cori.stack.bridge
+        bridge = team.stack.bridge
         bridge.transport = httpx.ASGITransport(app=create_app(personal.state))
-        await slack.start(cori.loop.submit)
+        await slack.start(team.loop.submit)
         await imessage.start(personal.loop.submit)
 
         def report(n: int, title: str, clear: bool = False) -> Event:
             data = {"key": "inc-1", "urgency": "urgent", "clear": clear}
-            event = Event(source="ext:dori", type="ext.dori.item", dedupe_key=f"ext:dori:{n}",
+            event = Event(source="ext:acme", type="ext.acme.item", dedupe_key=f"ext:acme:{n}",
                           payload={"text": title, "data": data})  # fmt: skip
-            assert insert_event(cori.conn, event)
+            assert insert_event(team.conn, event)
             return event
 
-        assert cori.loop.router is not None
-        await cori.loop.router(report(1, "Dori failing"))
-        assert slack.texts == ["[dori] \U0001f534 Dori failing"]  # Cori's own DM, unchanged
+        assert team.loop.router is not None
+        await team.loop.router(report(1, "Acme failing"))
+        assert slack.texts == ["[acme] \U0001f534 Acme failing"]  # Team's own DM, unchanged
         assert await bridge.flush() == 1
-        assert imessage.texts == ["[Cori] \U0001f534 dori: Dori failing"]
-        await cori.loop.router(report(2, "Dori failing"))  # the same news again: nothing
+        assert imessage.texts == ["[Team] \U0001f534 acme: Acme failing"]
+        await team.loop.router(report(2, "Acme failing"))  # the same news again: nothing
         await bridge.flush()
         assert len(imessage.texts) == 1
-        await cori.loop.router(report(3, "Dori is fine", clear=True))
+        await team.loop.router(report(3, "Acme is fine", clear=True))
         await bridge.flush()
-        assert imessage.texts[-1] == "[Cori] ✓ dori: Dori is fine"
+        assert imessage.texts[-1] == "[Team] ✓ acme: Acme is fine"
         # personal's brain has it in the transcript, as outside text
         texts = system_texts.between(personal.conn, OWNER)
         # (system_texts stores texts cleaned: brackets read as parentheses)
-        assert [t.text.replace("(Cori)", "[Cori]") for t in texts] == imessage.texts
+        assert [t.text.replace("(Team)", "[Team]") for t in texts] == imessage.texts
         assert all(t.outside for t in texts)
         # personal unreachable: one Slack DM, and the alert is kept for the retry
         bridge.transport = httpx.MockTransport(lambda _r: (_ for _ in ()).throw(
             httpx.ConnectError("refused")))  # fmt: skip
-        await cori.loop.router(report(4, "Dori failing again"))
+        await team.loop.router(report(4, "Acme failing again"))
         await bridge.flush()
         assert slack.texts[-1].startswith("I can't reach Resonant")
-        assert list(bridge.pending()) == ["ext/dori/inc-1"]
+        assert list(bridge.pending()) == ["ext/acme/inc-1"]
     finally:
         personal.conn.close()
-        cori.conn.close()
+        team.conn.close()

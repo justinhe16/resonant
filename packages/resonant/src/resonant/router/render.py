@@ -170,7 +170,7 @@ def _repo_line(r: dict[str, Any]) -> str:
 
 
 def render_repos(d: dict[str, Any]) -> str:
-    """``/repos``: ``- dori · jhe/dori · push, CI · ~/code/dori`` (or ``· not cloned``), most
+    """``/repos``: ``- acme · alice/acme · push, CI · ~/code/acme`` (or ``· not cloned``), most
     recently used first."""
     repos = [r for r in (as_dict(x) for x in as_list(d.get("repos"))) if r]
     if not repos:

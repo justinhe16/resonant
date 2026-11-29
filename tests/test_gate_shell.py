@@ -569,7 +569,7 @@ def test_a_grant_covers_only_the_action_that_was_shown(
     assert not take_grant(db, other, task_id="T", now=now)
 
 
-# --- PER-291: Cori's brain shell follows her read scope --------------------------------------
+# --- PER-291: Team's brain shell follows its read scope --------------------------------------
 
 
 @pytest.mark.parametrize(

@@ -111,19 +111,19 @@ def personal(home: Path, **kw: Any) -> Settings:
     return load_settings(home=home, **kw)
 
 
-def cori(tmp_path: Path) -> Settings:
+def team(tmp_path: Path) -> Settings:
     return load_settings(
-        home=tmp_path / "cori-home",
-        instance={"name": "cori"},
+        home=tmp_path / "team-home",
+        instance={"name": "team"},
         notify_owner={},
         pulse={"heartbeat": {"room": "pulse"}},
         runner={
             "session_env": {
-                "FLY_API_TOKEN": "dori/fly_staging_token",
-                "VERCEL_TOKEN": "dori/vercel_token",
+                "FLY_API_TOKEN": "acme/fly_staging_token",
+                "VERCEL_TOKEN": "acme/vercel_token",
             }
         },
-        secrets={"probes": {"dori/fly_staging_token": {"kind": "fly", "app": "dori-staging"}}},
+        secrets={"probes": {"acme/fly_staging_token": {"kind": "fly", "app": "acme-staging"}}},
     )
 
 
@@ -145,16 +145,16 @@ TARGETS: dict[str, sp.Target] = {
     "github": sp.Target("github/token", "github"),
     "github_app": sp.Target(GITHUB_APP_KEY_REF, "github_app", app_id=123),
     "linear": sp.Target("linear/token", "linear"),
-    "fly": sp.Target("dori/fly_staging_token", "fly", app="dori-staging"),
-    "vercel": sp.Target("dori/vercel_token", "vercel"),
-    "supabase": sp.Target("dori/supabase_staging_token", "supabase"),
+    "fly": sp.Target("acme/fly_staging_token", "fly", app="acme-staging"),
+    "vercel": sp.Target("acme/vercel_token", "vercel"),
+    "supabase": sp.Target("acme/supabase_staging_token", "supabase"),
     "anthropic": sp.Target(ANTHROPIC_KEY_REF, "anthropic"),
 }
 URLS = {
     "github": "https://api.github.com/user",
     "github_app": "https://api.github.com/app",
     "linear": "https://api.linear.app/graphql",
-    "fly": "https://api.machines.dev/v1/apps/dori-staging",
+    "fly": "https://api.machines.dev/v1/apps/acme-staging",
     "vercel": "https://api.vercel.com/v2/user",
     "supabase": "https://api.supabase.com/v1/projects",
     "anthropic": "https://api.anthropic.com/v1/models",
@@ -250,38 +250,36 @@ def test_plan_follows_the_table_env_and_config(resonant_home: Path, tmp_path: Pa
     assert by[FLY_DEPLOY_TOKEN_REF].why == "no app"
     s = personal(
         resonant_home,
-        relay={"fly_app": "resonant-relay-jhe"},
+        relay={"fly_app": "example-relay"},
         runner={"github_app": {"app_id": 7, "installation_id": 8}},
     )
     by = {t.ref: t for t in sp.plan(s)}
-    assert by[FLY_DEPLOY_TOKEN_REF] == sp.Target(
-        FLY_DEPLOY_TOKEN_REF, "fly", app="resonant-relay-jhe"
-    )
+    assert by[FLY_DEPLOY_TOKEN_REF] == sp.Target(FLY_DEPLOY_TOKEN_REF, "fly", app="example-relay")
     assert by[GITHUB_APP_KEY_REF].app_id == 7 and by[GITHUB_APP_KEY_REF].probed
 
     c = load_settings(
         home=tmp_path / "c",
-        instance={"name": "cori"},
+        instance={"name": "team"},
         notify_owner={},
         channels={"slack": {"enabled": True, "team_id": "T0TEAM", "bot_user_id": "U0BOT"}},
         runner={
             "session_env": {
-                "FLY_API_TOKEN": "dori/fly_staging_token",
-                "VERCEL_TOKEN": "dori/vercel_token",
-                "SUPABASE_ACCESS_TOKEN": "dori/supabase_tok",
-                "DATABASE_URL": "dori/prod_db_url",
+                "FLY_API_TOKEN": "acme/fly_staging_token",
+                "VERCEL_TOKEN": "acme/vercel_token",
+                "SUPABASE_ACCESS_TOKEN": "acme/supabase_tok",
+                "DATABASE_URL": "acme/prod_db_url",
             }
         },
         secrets={
-            "probes": {"dori/extra": {"kind": "supabase"}, "dori/vercel_token": {"kind": "off"}}
+            "probes": {"acme/extra": {"kind": "supabase"}, "acme/vercel_token": {"kind": "off"}}
         },
     )
     by = {t.ref: t for t in sp.plan(c)}
-    assert by["dori/fly_staging_token"].why == "no app"  # FLY_API_TOKEN, but no app given
-    assert by["dori/vercel_token"].why == "off in config"
-    assert by["dori/supabase_tok"].kind == "supabase" and by["dori/supabase_tok"].probed
-    assert by["dori/prod_db_url"].why == "no probe for this ref"
-    assert by["dori/extra"].kind == "supabase"
+    assert by["acme/fly_staging_token"].why == "no app"  # FLY_API_TOKEN, but no app given
+    assert by["acme/vercel_token"].why == "off in config"
+    assert by["acme/supabase_tok"].kind == "supabase" and by["acme/supabase_tok"].probed
+    assert by["acme/prod_db_url"].why == "no probe for this ref"
+    assert by["acme/extra"].kind == "supabase"
     assert by["slack/bot_token"].why == "checked by auth.test"
     assert by["core/notify_token"].why == "checked by the bridge"
     with pytest.raises(ValueError, match=r"secrets\.probes"):
@@ -432,14 +430,14 @@ async def test_expired_and_rejected_together_in_health(
     assert (r.failing, r.detail) == (True, "expired: github/token; linear/token rejected")
 
 
-async def test_cori_rejection_goes_through_the_bridge_and_the_room(
+async def test_team_rejection_goes_through_the_bridge_and_the_room(
     db: sqlite3.Connection, tmp_path: Path
 ) -> None:
-    s = cori(tmp_path)
-    store, _ = keychain(s, {"dori/fly_staging_token": SENTINEL, "dori/vercel_token": SENTINEL})
+    s = team(tmp_path)
+    store, _ = keychain(s, {"acme/fly_staging_token": SENTINEL, "acme/vercel_token": SENTINEL})
     api = Api(401)
     hub = Hub()
-    bridge = OwnerBridge(db, NotifyOwnerConfig(), instance="cori", secrets=store)
+    bridge = OwnerBridge(db, NotifyOwnerConfig(), instance="team", secrets=store)
     job = sx.secrets_job(
         deps(s, db, hub, bridge),
         clock=lambda: T0,
@@ -448,24 +446,24 @@ async def test_cori_rejection_goes_through_the_bridge_and_the_room(
     )
     assert job is not None
     out = await job.run({}, CTX)
-    assert [p["ref"] for p in out["probes"]] == ["dori/fly_staging_token", "dori/vercel_token"]
+    assert [p["ref"] for p in out["probes"]] == ["acme/fly_staging_token", "acme/vercel_token"]
     assert {str(r.url) for r in api.requests} == {
-        "https://api.machines.dev/v1/apps/dori-staging",
+        "https://api.machines.dev/v1/apps/acme-staging",
         "https://api.vercel.com/v2/user",
     }
     titles = [str(v["title"]) for v in bridge.pending().values()]
     assert len(titles) == 2
-    assert all("--instance cori secret set" in t and "rejected (HTTP 401)" in t for t in titles)
+    assert all("--instance team secret set" in t and "rejected (HTTP 401)" in t for t in titles)
     assert [k for k, _, _ in hub.posts] == ["pulse", "pulse"]
-    assert all("resonant --instance cori secret set" in t for _, t, _ in hub.posts + hub.sent)
+    assert all("resonant --instance team secret set" in t for _, t, _ in hub.posts + hub.sent)
     # recovery clears on the bridge
     api.status = 200
     await job.run({}, CTX)
     box = bridge.pending()
     assert all(v["clear"] is True for v in box.values())
     assert sorted(t for _, t, _ in hub.posts[2:]) == [
-        "✓ dori/fly_staging_token works again",
-        "✓ dori/vercel_token works again",
+        "✓ acme/fly_staging_token works again",
+        "✓ acme/vercel_token works again",
     ]
 
 

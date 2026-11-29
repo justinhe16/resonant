@@ -101,7 +101,7 @@ def make_settings(home: Path, chat: FakeChatDB, **overrides: Any) -> Settings:
     )
     conn = open_db(settings.db_path)
     try:
-        exts = (("dori", "urgent"), ("trader", "normal"), ("rogue", None), ("github", "low"))
+        exts = (("acme", "urgent"), ("trader", "normal"), ("rogue", None), ("github", "low"))
         for name, grant in exts:
             install_fixture(settings, conn, manifest(name, grant), {"cli.py": "# stub\n"})
     finally:
@@ -245,19 +245,19 @@ async def test_u1_urgent_at_3am_is_texted_once_even_across_a_restart(
     resonant_home: Path, chat: FakeChatDB
 ) -> None:
     async with world(resonant_home, chat, at(10, 3, 0)) as w:
-        await w.report("dori", "incident/412", "Dori failing: triaging", urgency="urgent")
+        await w.report("acme", "incident/412", "Acme failing: triaging", urgency="urgent")
         assert [(m.handle, m.text) for m in w.osa.sent] == [
-            (OWNER_PHONE, "[dori] \U0001f534 Dori failing: triaging")
+            (OWNER_PHONE, "[acme] \U0001f534 Acme failing: triaging")
         ]
-        assert not w.item("dori", "incident/412").changed  # told
+        assert not w.item("acme", "incident/412").changed  # told
         # The scheduler keeps ticking through the quiet hours: nothing more.
         for hour in (4, 5):
             await w.tick(at(10, hour))
         # The daemon restarts and the extension reports the same thing again.
         w.restart(at(10, 5, 10))
-        await w.report("dori", "incident/412", "Dori failing: triaging", urgency="urgent")
+        await w.report("acme", "incident/412", "Acme failing: triaging", urgency="urgent")
         await w.tick(at(10, 6))  # the 06:00 pulse has nothing new either
-        assert w.texts() == ["[dori] \U0001f534 Dori failing: triaging"]
+        assert w.texts() == ["[acme] \U0001f534 Acme failing: triaging"]
 
 
 # --- U2: normal at 03:00 ---------------------------------------------------------------------
@@ -300,9 +300,9 @@ async def test_u3_a_b_a_is_told_three_times(resonant_home: Path, chat: FakeChatD
     async with world(resonant_home, chat, at(10, 9, 0)) as w:
         for step, state in enumerate(("A", "B", "A")):
             w.clock.now = at(10, 9 + step, 5)
-            await w.report("dori", "svc/api", "API check", urgency="urgent", state={"s": state})
-            await w.report("dori", "svc/api", "API check", urgency="urgent", state={"s": state})
-        assert w.texts() == ["[dori] \U0001f534 API check"] * 3
+            await w.report("acme", "svc/api", "API check", urgency="urgent", state={"s": state})
+            await w.report("acme", "svc/api", "API check", urgency="urgent", state={"s": state})
+        assert w.texts() == ["[acme] \U0001f534 API check"] * 3
     async with world(resonant_home, chat, at(10, 9, 0)) as w:  # and for a normal item, by pulse
         for step, state in enumerate(("A", "B", "A")):
             w.clock.now = at(10, 9 + step, 5)
@@ -338,14 +338,14 @@ async def test_u5_briefing_always_sends_with_updates_and_the_8am_pulse_does_not(
     async with world(resonant_home, chat, at(10, 6, 0)) as w:
         await w.tick(at(10, 7))
         await w.report("trader", "pnl", "PnL +$1k", state={"b": 1}, when=at(10, 7, 30))
-        await w.report("dori", "digest", "3 PRs open", urgency="low", when=at(10, 7, 31))
+        await w.report("acme", "digest", "3 PRs open", urgency="low", when=at(10, 7, 31))
         await w.tick(at(10, 8))
         # One message at 08:00: the briefing, with the Updates section; no "btw".
         (text,) = w.texts()
         assert "Updates:" in text
-        assert "[trader] PnL +$1k" in text and "[dori] 3 PRs open" in text
+        assert "[trader] PnL +$1k" in text and "[acme] 3 PRs open" in text
         assert not text.startswith("btw:")
-        assert not w.item("trader", "pnl").changed and not w.item("dori", "digest").changed
+        assert not w.item("trader", "pnl").changed and not w.item("acme", "digest").changed
         await w.tick(at(10, 9))
         assert len(w.texts()) == 1  # told in the briefing: not again
         # Another day with nothing to say: the briefing still sends.
@@ -361,15 +361,15 @@ async def test_u6_paused_sends_nothing_and_resume_carries_changes_once(
 ) -> None:
     async with world(resonant_home, chat, at(10, 9, 0)) as w:
         killswitch.engage(w.conn, actor="alice")
-        await w.report("dori", "inc", "Dori failing", urgency="urgent")
+        await w.report("acme", "inc", "Acme failing", urgency="urgent")
         await w.report("trader", "pnl", "PnL -$2k", state={"b": -2})
         await w.tick(at(10, 10))
         await w.tick(at(10, 11))
         assert w.texts() == []
-        assert w.item("dori", "inc").changed and w.item("trader", "pnl").changed
+        assert w.item("acme", "inc").changed and w.item("trader", "pnl").changed
         killswitch.release(w.conn, actor="alice")
         await w.tick(at(10, 12))
-        assert w.texts() == ["btw:\n[dori] \U0001f534 Dori failing\n[trader] PnL -$2k"]
+        assert w.texts() == ["btw:\n[acme] \U0001f534 Acme failing\n[trader] PnL -$2k"]
         await w.tick(at(10, 13))
         assert len(w.texts()) == 1
 
@@ -399,19 +399,19 @@ async def test_u8_muted_items_are_skipped_then_told_once_after_the_mute_if_still
     resonant_home: Path, chat: FakeChatDB
 ) -> None:
     async with world(resonant_home, chat, at(10, 9, 0)) as w:
-        mute(w.conn, "dori", at(10, 12, 0), by="alice")
-        await w.report("dori", "inc", "Dori failing", urgency="urgent")
-        await w.report("dori", "short", "Brief blip", ttl="1h")
+        mute(w.conn, "acme", at(10, 12, 0), by="alice")
+        await w.report("acme", "inc", "Acme failing", urgency="urgent")
+        await w.report("acme", "short", "Brief blip", ttl="1h")
         await w.report("trader", "pnl", "PnL +$1k", state={"b": 1})
         await w.tick(at(10, 10))
         await w.tick(at(10, 11))
-        # Only the unmuted source spoke; dori's items stay untold.
+        # Only the unmuted source spoke; acme's items stay untold.
         assert w.texts() == ["btw:\n[trader] PnL +$1k"]
-        assert w.item("dori", "inc").changed
+        assert w.item("acme", "inc").changed
         # The short item expired inside the mute: it is never said. The long one, still open
         # and still unheard, rides the first pulse after the mute, exactly once.
         await w.tick(at(10, 12))
-        assert w.texts()[1:] == ["btw:\n[dori] \U0001f534 Dori failing"]
+        assert w.texts()[1:] == ["btw:\n[acme] \U0001f534 Acme failing"]
         for hour in (13, 14):
             await w.tick(at(10, hour))
         assert len(w.texts()) == 2
@@ -508,15 +508,15 @@ async def test_crash_between_urgent_send_and_told_is_texted_once(
             raise RuntimeError("daemon died")
 
         monkeypatch.setattr(items, "mark_told", dies)
-        w.put("dori", "inc", "Dori failing", urgency="urgent")
+        w.put("acme", "inc", "Acme failing", urgency="urgent")
         await w.d.loop.run_once()  # sent, then died before mark_told: the event is retried
         assert len(w.texts()) == 1 and len(w.unrouted()) == 1
-        assert w.item("dori", "inc").changed
+        assert w.item("acme", "inc").changed
         monkeypatch.setattr(items, "mark_told", real)
         w.restart(at(10, 3, 1))
         await w.d.loop.run_once()  # routed again: the channel drops the repeated send
-        assert w.texts() == ["[dori] \U0001f534 Dori failing"] and w.unrouted() == []
-        assert not w.item("dori", "inc").changed
+        assert w.texts() == ["[acme] \U0001f534 Acme failing"] and w.unrouted() == []
+        assert not w.item("acme", "inc").changed
 
 
 async def test_crash_between_pulse_send_and_told_is_texted_once(
@@ -738,13 +738,13 @@ async def test_bf1_mixed_briefing_keeps_only_the_items_with_something_to_say(
     # From 07:30: the reports go through the loop, and at 07:00 its tick runs that hour's pulse.
     async with world(resonant_home, chat, at(10, 7, 30)) as w:
         await w.report("trader", "pnl", "PnL +$1k", state={"b": 1}, when=at(10, 7, 30))
-        await w.report("dori", "digest", "3 PRs open", urgency="low", when=at(10, 7, 31))
-        await w.report("dori", "empty", "0 incidents", urgency="low", quiet=True)
+        await w.report("acme", "digest", "3 PRs open", urgency="low", when=at(10, 7, 31))
+        await w.report("acme", "empty", "0 incidents", urgency="low", quiet=True)
         github_summary(w, 0, 0, 0, at(10, 7, 50))
         await w.tick(at(10, 8))
         (text,) = w.texts()
         assert text.startswith("Updates:\n")
-        assert "[trader] PnL +$1k" in text and "[dori] 3 PRs open" in text
+        assert "[trader] PnL +$1k" in text and "[acme] 3 PRs open" in text
         assert "github" not in text and "0 " not in text
 
 
@@ -787,7 +787,7 @@ async def test_bf1_a_quiet_item_makes_no_hourly_pulse(
 ) -> None:
     async with world(resonant_home, chat, at(10, 10, 0)) as w:
         await w.report("trader", "pnl", "PnL $0", state={"b": 0}, quiet=True)
-        await w.report("dori", "inc", "no incidents", urgency="urgent", quiet=True)
+        await w.report("acme", "inc", "no incidents", urgency="urgent", quiet=True)
         await w.tick(at(10, 11))
         assert w.texts() == []  # nothing to say: no text, urgent or hourly
         await w.report("trader", "pnl", "PnL +$1k", state={"b": 1})

@@ -319,8 +319,8 @@ async def test_an_instances_config_dir_and_brain_rules_reach_the_session(
     """PER-291: with ``runner.claude_config_dir`` the brain session gets it as
     ``CLAUDE_CONFIG_DIR`` and ``brain.instructions_file`` follows Resonant's own system text."""
     rules = tmp_path / "brain-rules.md"
-    rules.write_text("You answer the DORI team in Slack.\n")
-    config_dir = tmp_path / "cori-claude"
+    rules.write_text("You answer the ACME team in Slack.\n")
+    config_dir = tmp_path / "team-claude"
     config_dir.mkdir()
     kw = {"claude_config_dir": config_dir, "instructions_file": rules}
     async with start(resonant_home, chat, tmp_path, asks_kw=kw) as w:
@@ -329,7 +329,7 @@ async def test_an_instances_config_dir_and_brain_rules_reach_the_session(
         assert seen["config_dir"] == str(config_dir)
         system = seen["argv"][seen["argv"].index("--append-system-prompt") + 1]
         assert system.startswith("You are Resonant")  # Resonant's own text stays first
-        assert system.endswith("\n\nYou answer the DORI team in Slack.")
+        assert system.endswith("\n\nYou answer the ACME team in Slack.")
 
 
 async def test_two_hard_texts_back_to_back_queue_in_order(
@@ -829,7 +829,7 @@ async def test_the_next_turn_gets_what_resonant_texted_since_the_last_one(
     from resonant.store import system_texts
 
     failure = (
-        "Couldn't merge PR #121 in justinhe16/resonant: the github token needs Contents: "
+        "Couldn't merge PR #121 in alice/resonant: the github token needs Contents: "
         "write and Pull requests: write access. Nothing changed."
     )
     async with start(resonant_home, chat, tmp_path) as w:
@@ -839,7 +839,7 @@ async def test_the_next_turn_gets_what_resonant_texted_since_the_last_one(
             w.conn,
             "alice",
             "approval",
-            "OK to merge PR #121 in justinhe16/resonant? [P3] yes / no",
+            "OK to merge PR #121 in alice/resonant? [P3] yes / no",
             ref="p",
         )
         system_texts.record(w.conn, "alice", "result", failure, ref="r")  # fmt: skip

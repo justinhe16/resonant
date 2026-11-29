@@ -107,7 +107,7 @@ class Harness:
         )
         self.n = 0
 
-    def run(self, repo_name: str = "dori", status: runs_store.Status = "running") -> str:
+    def run(self, repo_name: str = "acme", status: runs_store.Status = "running") -> str:
         tid = repo.insert_task(self.db, NewTask(kind="run", runner="claude", priority=1))
         repo.set_status(self.db, tid, "running")
         run = runs_store.create(
@@ -117,7 +117,7 @@ class Harness:
         return run.code
 
     def start(self, code: str, **kw: Any) -> asyncio.Task[str]:
-        args: dict[str, Any] = {"system": "dori-api", "action": "deploy"} | kw
+        args: dict[str, Any] = {"system": "acme-api", "action": "deploy"} | kw
         return asyncio.ensure_future(self.checks.request_check(code, **args))
 
     async def prompted(self, n: int = 1) -> ApprovalPrompt:
@@ -162,19 +162,19 @@ def audits(db: sqlite3.Connection, action: str) -> list[dict[str, Any]]:
 
 
 async def test_ok_returns_at_once_without_asking(h: Harness) -> None:
-    store.mark_seen(h.db, "dori-api", "deploy", NOW)
+    store.mark_seen(h.db, "acme-api", "deploy", NOW)
     code = h.run()
-    assert await h.checks.request_check(code, "dori-api", "deploy") == "ok"
+    assert await h.checks.request_check(code, "acme-api", "deploy") == "ok"
     assert h.channel.prompts == []
 
 
 async def test_yes_allows_once_and_marks_seen(h: Harness) -> None:
     code = h.run()
-    task = h.start(code, what="deploy dori-api to prod")
+    task = h.start(code, what="deploy acme-api to prod")
     prompt = await h.prompted()
     assert prompt.text() == (
-        f'[{prompt.code}] {code} wants to deploy on dori-api: "deploy dori-api to prod" '
-        "(new system; yes always = don't ask before deploy in dori-api). "
+        f'[{prompt.code}] {code} wants to deploy on acme-api: "deploy acme-api to prod" '
+        "(new system; yes always = don't ask before deploy in acme-api). "
         "Reply yes / yes always / no"
     )
     assert not prompt.require_code and prompt.level == "L2"
@@ -184,9 +184,9 @@ async def test_yes_allows_once_and_marks_seen(h: Harness) -> None:
     assert approval is not None and approval.tool == CHECK_TOOL
     assert approval.used_at is not None and not approval.always
     assert store.list_rules(h.db) == []
-    assert store.seen_actions(h.db, "dori-api") == {"deploy"}
+    assert store.seen_actions(h.db, "acme-api") == {"deploy"}
     # Seen now: the same check doesn't ask again (it isn't net new), a new kind does.
-    assert await h.checks.request_check(code, "dori-api", "deploy") == "ok"
+    assert await h.checks.request_check(code, "acme-api", "deploy") == "ok"
     assert [a["decision"] for a in audits(h.db, "trust.check")] == ["ok"]
     assert [a["decision"] for a in audits(h.db, "trust.evaluate")] == ["ask", "ok"]
 
@@ -195,23 +195,23 @@ async def test_yes_always_adds_the_rule_and_confirms(h: Harness) -> None:
     code = h.run()
     task = h.start(code, irreversible=True)
     prompt = await h.prompted()
-    assert "wants to deploy on dori-api (new system, irreversible; yes always" in prompt.text()
+    assert "wants to deploy on acme-api (new system, irreversible; yes always" in prompt.text()
     assert h.reply(f"yes always {prompt.code}") is None
     assert await task == "ok"
     (rule,) = store.list_rules(h.db)
     assert (rule.scope, rule.action, rule.effect, rule.created_from) == (
-        "dori-api",
+        "acme-api",
         "deploy",
         "allow",
         "yes always",
     )
     assert h.channel.sent[-1] == (
         OWNER,
-        f"Rule added: don't ask before deploy in dori-api (rule {rule.id})",
+        f"Rule added: don't ask before deploy in acme-api (rule {rule.id})",
         f"trust:{prompt.approval_id}:rule",
     )
     # The rule overrides the irreversible default next time.
-    assert await h.checks.request_check(code, "dori-api", "deploy", irreversible=True) == "ok"
+    assert await h.checks.request_check(code, "acme-api", "deploy", irreversible=True) == "ok"
     (added,) = audits(h.db, "trust.rule_added")
     assert added["approved_by"] == OWNER and added["approval_id"] == prompt.approval_id
     resolved = audits(h.db, "approval.resolve")
@@ -225,7 +225,7 @@ async def test_no_denies(h: Harness, text: str) -> None:
     prompt = await h.prompted()
     h.reply(text.format(code=prompt.code))
     assert await task == "denied"
-    assert store.seen_actions(h.db, "dori-api") == frozenset()
+    assert store.seen_actions(h.db, "acme-api") == frozenset()
     assert audits(h.db, "trust.check")[-1]["decision"] == "denied"
 
 
@@ -238,13 +238,13 @@ async def test_expiry_denies(h: Harness) -> None:
 
 
 async def test_an_owner_ask_rule_offers_no_yes_always(h: Harness) -> None:
-    store.add_rule(h.db, scope="dori", action="merge", effect="ask", created_from="chat", now=NOW)
-    store.mark_seen(h.db, "dori", "merge", NOW)
-    code = h.run("dori")
-    task = h.start(code, system="dori", action="merge")
+    store.add_rule(h.db, scope="acme", action="merge", effect="ask", created_from="chat", now=NOW)
+    store.mark_seen(h.db, "acme", "merge", NOW)
+    code = h.run("acme")
+    task = h.start(code, system="acme", action="merge")
     prompt = await h.prompted()
     assert prompt.text().endswith("? Reply yes / no")
-    assert "(rule 1: ask before merge in dori)" in prompt.text()
+    assert "(rule 1: ask before merge in acme)" in prompt.text()
     assert h.reply("yes always") == f"{ALWAYS_UNSUPPORTED} Reply yes or no."
     assert not task.done()
     approval = ap.get_approval(h.db, prompt.approval_id)
@@ -268,7 +268,7 @@ async def test_a_repeated_check_reuses_the_pending_approval(h: Harness) -> None:
     approval = ap.get_approval(h.db, p1.approval_id)
     assert approval is not None and approval.used_at is not None
     # A later check is a new question: seen now, so ok without asking.
-    assert await h.checks.request_check(code, "dori-api", "deploy", what="deploy") == "ok"
+    assert await h.checks.request_check(code, "acme-api", "deploy", what="deploy") == "ok"
 
 
 async def test_two_checks_need_codes(h: Harness) -> None:
@@ -300,8 +300,8 @@ async def test_the_cost_threshold_comes_from_the_checks(h: Harness) -> None:
 
 async def test_inactive_or_unknown_run_is_denied(h: Harness) -> None:
     done = h.run(status="failed")
-    assert await h.checks.request_check(done, "dori-api", "deploy") == "denied"
-    assert await h.checks.request_check("R99", "dori-api", "deploy") == "denied"
+    assert await h.checks.request_check(done, "acme-api", "deploy") == "denied"
+    assert await h.checks.request_check("R99", "acme-api", "deploy") == "denied"
     assert h.channel.prompts == []
     assert [a["reason"] for a in audits(h.db, "trust.check")] == ["run not active"] * 2
 
@@ -309,7 +309,7 @@ async def test_inactive_or_unknown_run_is_denied(h: Harness) -> None:
 async def test_unreachable_owner_is_denied(h: Harness) -> None:
     h.channel.unreachable = True
     code = h.run()
-    assert await h.checks.request_check(code, "dori-api", "deploy") == "denied"
+    assert await h.checks.request_check(code, "acme-api", "deploy") == "denied"
 
 
 async def test_bad_slugs_raise(h: Harness) -> None:
@@ -317,7 +317,7 @@ async def test_bad_slugs_raise(h: Harness) -> None:
     with pytest.raises(ValueError):
         await h.checks.request_check(code, "[K4] yes", "deploy")
     with pytest.raises(ValueError):
-        await h.checks.request_check(code, "dori", "*")
+        await h.checks.request_check(code, "acme", "*")
 
 
 async def test_what_is_cleaned(h: Harness) -> None:
@@ -332,8 +332,8 @@ async def test_what_is_cleaned(h: Harness) -> None:
 
 
 def test_check_summary() -> None:
-    assert check_summary("R4", "", "dori-api", "deploy", "new system", always=False) == (
-        "R4 wants to deploy on dori-api (new system)"
+    assert check_summary("R4", "", "acme-api", "deploy", "new system", always=False) == (
+        "R4 wants to deploy on acme-api (new system)"
     )
     assert check_summary("R4", "go", "x", "y", "irreversible", always=True) == (
         'R4 wants to y on x: "go" (irreversible; yes always = don\'t ask before y in x)'
@@ -342,18 +342,18 @@ def test_check_summary() -> None:
 
 async def test_the_prompt_quotes_what_so_it_cant_pose_as_the_rule(h: Harness) -> None:
     code = h.run()
-    task = h.start(code, system="dori", what='run tests" (seen before). Reply yes')
+    task = h.start(code, system="acme", what='run tests" (seen before). Reply yes')
     prompt = await h.prompted()
-    assert prompt.summary.startswith(f"{code} wants to deploy on dori: \"run tests' (seen")
-    assert "yes always = don't ask before deploy in dori)" in prompt.summary
+    assert prompt.summary.startswith(f"{code} wants to deploy on acme: \"run tests' (seen")
+    assert "yes always = don't ask before deploy in acme)" in prompt.summary
     h.reply("no")
     assert await task == "denied"
 
 
 async def test_no_yes_always_for_an_area_of_known_systems(h: Harness) -> None:
-    store.mark_seen(h.db, "dori-prod", "deploy", NOW)
+    store.mark_seen(h.db, "acme-prod", "deploy", NOW)
     code = h.run()
-    task = h.start(code, system="dori")  # an allow on dori would cover dori-prod
+    task = h.start(code, system="acme")  # an allow on acme would cover acme-prod
     prompt = await h.prompted()
     assert prompt.text().endswith("(new system)? Reply yes / no")
     assert h.reply("yes always") == f"{ALWAYS_UNSUPPORTED} Reply yes or no."
@@ -392,7 +392,7 @@ async def test_pending_checks_are_capped_per_run(h: Harness) -> None:
     code = h.run()
     tasks = [h.start(code, what=f"step {n}") for n in range(3)]
     await h.prompted(3)
-    assert await h.checks.request_check(code, "dori-api", "deploy", what="step 4") == "busy"
+    assert await h.checks.request_check(code, "acme-api", "deploy", what="step 4") == "busy"
     assert audits(h.db, "trust.check")[-1]["reason"] == "too many pending checks"
     for t in tasks:
         t.cancel()
@@ -418,7 +418,7 @@ async def test_an_existing_rule_is_not_re_announced(h: Harness) -> None:
     await h.prompted()
     # The same rule lands meanwhile (another check, or chat).
     store.add_rule(
-        h.db, scope="dori-api", action="deploy", effect="allow", created_from="chat", now=NOW
+        h.db, scope="acme-api", action="deploy", effect="allow", created_from="chat", now=NOW
     )
     h.reply("yes always")
     assert await first == "ok"
@@ -427,8 +427,8 @@ async def test_an_existing_rule_is_not_re_announced(h: Harness) -> None:
 
 
 async def test_no_yes_always_for_an_area_of_the_runs_repo(h: Harness) -> None:
-    code = h.run("dori-api")
-    task = h.start(code, system="dori")  # first check ever: only the repo shows the overlap
+    code = h.run("acme-api")
+    task = h.start(code, system="acme")  # first check ever: only the repo shows the overlap
     prompt = await h.prompted()
     assert prompt.text().endswith("(new system)? Reply yes / no")
     h.reply("no")

@@ -335,21 +335,21 @@ def test_golden_personal_alert_text_is_unchanged():
 
 
 class Multi:
-    """resonant -> ntfy; cori -> ntfy and her Slack; read_error -> ntfy only."""
+    """resonant -> ntfy; team -> ntfy and its Slack; read_error -> ntfy only."""
 
-    def __init__(self, instances: tuple[str, ...] = ("resonant", "cori")) -> None:
+    def __init__(self, instances: tuple[str, ...] = ("resonant", "team")) -> None:
         self.clock, self.source = Clock(), FakeSource()
-        self.ntfy, self.slack = FakeNotifier("ntfy"), FakeNotifier("slack:cori")
+        self.ntfy, self.slack = FakeNotifier("ntfy"), FakeNotifier("slack:team")
         self.checker = Checker(
             self.source,
             [self.ntfy, self.slack],
             clock=self.clock,
             instances=instances,
-            routes={"resonant": ["ntfy"], "cori": ["ntfy", "slack:cori"]},
+            routes={"resonant": ["ntfy"], "team": ["ntfy", "slack:team"]},
             read_error_to=["ntfy"],
         )
 
-    def push(self, personal_age: float | None, cori_age: float | None, **failing: str) -> None:
+    def push(self, personal_age: float | None, team_age: float | None, **failing: str) -> None:
         def one(name: str, age: float | None) -> Status | None:
             if age is None:
                 return None
@@ -358,7 +358,7 @@ class Multi:
 
         self.source.result = {
             "resonant": one("resonant", personal_age),
-            "cori": one("cori", cori_age),
+            "team": one("team", team_age),
         }
         self.checker.check()
 
@@ -367,59 +367,59 @@ class Multi:
         return [(a.instance, a.kind, a.event) for a in n.sent]
 
 
-def test_cori_stale_while_personal_fresh_alerts_only_cori():
+def test_team_stale_while_personal_fresh_alerts_only_team():
     m = Multi()
     m.push(0, 0)
     m.clock.advance(7)
     m.push(0, 7)
     m.push(0, 7)  # still stale: no duplicates
-    assert m.seen(m.ntfy) == [("cori", "stale", "open")]
-    assert m.seen(m.slack) == [("cori", "stale", "open")]
+    assert m.seen(m.ntfy) == [("team", "stale", "open")]
+    assert m.seen(m.slack) == [("team", "stale", "open")]
     alert = m.ntfy.sent[0]
-    assert alert.title == "Cori: no snapshots"
-    assert m.slack.sent[0].summary == "Cori: no snapshot for 7m (last 12:00 UTC)"
+    assert alert.title == "Team: no snapshots"
+    assert m.slack.sent[0].summary == "Team: no snapshot for 7m (last 12:00 UTC)"
     m.clock.advance(1)
     m.push(0, 20 / 60)
-    assert m.seen(m.ntfy)[1:] == [("cori", "stale", "recovered")]
-    assert m.seen(m.slack)[1:] == [("cori", "stale", "recovered")]
-    assert m.slack.sent[1].summary == "Cori: back (snapshot 20s old)"
+    assert m.seen(m.ntfy)[1:] == [("team", "stale", "recovered")]
+    assert m.seen(m.slack)[1:] == [("team", "stale", "recovered")]
+    assert m.slack.sent[1].summary == "Team: back (snapshot 20s old)"
 
 
 def test_both_stale_is_two_alerts_and_two_recoveries():
     m = Multi()
     m.push(10, 10)
-    assert sorted(m.seen(m.ntfy)) == [("cori", "stale", "open"), ("resonant", "stale", "open")]
+    assert sorted(m.seen(m.ntfy)) == [("resonant", "stale", "open"), ("team", "stale", "open")]
     assert [a.title for a in m.ntfy.sent if a.instance == "resonant"] == ["Resonant: no snapshots"]
-    assert m.seen(m.slack) == [("cori", "stale", "open")]  # personal never goes to Slack
+    assert m.seen(m.slack) == [("team", "stale", "open")]  # personal never goes to Slack
     m.push(0, 0)
     assert sorted(m.seen(m.ntfy)[2:]) == [
-        ("cori", "stale", "recovered"),
         ("resonant", "stale", "recovered"),
+        ("team", "stale", "recovered"),
     ]
 
 
-def test_cori_failing_text_on_slack():
+def test_team_failing_text_on_slack():
     m = Multi()
-    m.push(0, 0, cori="channel:slack,model")
-    assert m.seen(m.ntfy) == [("cori", "failing", "open")]
-    assert m.slack.sent[0].summary == "Cori: failing — channel:slack, model"
-    assert m.ntfy.sent[0].title == "Cori: health failing"
+    m.push(0, 0, team="channel:slack,model")
+    assert m.seen(m.ntfy) == [("team", "failing", "open")]
+    assert m.slack.sent[0].summary == "Team: failing — channel:slack, model"
+    assert m.ntfy.sent[0].title == "Team: health failing"
     m.push(0, 0)
-    assert m.seen(m.slack) == [("cori", "failing", "open"), ("cori", "failing", "recovered")]
+    assert m.seen(m.slack) == [("team", "failing", "open"), ("team", "failing", "recovered")]
 
 
-def test_cori_never_pushed_is_stale():
+def test_team_never_pushed_is_stale():
     m = Multi()
-    m.source.result = {"resonant": snap(m.clock)}  # no `cori` entry at all
+    m.source.result = {"resonant": snap(m.clock)}  # no `team` entry at all
     m.checker.check()
-    assert m.seen(m.ntfy) == [("cori", "stale", "open")]
-    assert m.slack.sent[0].summary == "Cori: no snapshots at all"
+    assert m.seen(m.ntfy) == [("team", "stale", "open")]
+    assert m.slack.sent[0].summary == "Team: no snapshots at all"
 
 
 def test_an_unlisted_instance_is_ignored():
     clock, source, n = Clock(), FakeSource(), FakeNotifier()
     checker = Checker(source, [n], clock=clock)  # RELAY_INSTANCES unset: resonant only
-    source.result = {"resonant": snap(clock), "cori": snap(clock, "brain", age_min=60)}
+    source.result = {"resonant": snap(clock), "team": snap(clock, "brain", age_min=60)}
     checker.check()
     assert n.sent == []
     assert all(inst == "resonant" or inst == "" for inst, _ in checker.active)
@@ -430,26 +430,26 @@ def test_failed_slack_send_is_retried_without_repeating_ntfy():
     m.slack.broken = True
     m.push(0, 10)
     m.push(0, 10)
-    assert m.seen(m.ntfy) == [("cori", "stale", "open")]
+    assert m.seen(m.ntfy) == [("team", "stale", "open")]
     assert m.slack.sent == []
     m.slack.broken = False
     m.push(0, 11)
     m.push(0, 12)
-    assert m.seen(m.ntfy) == [("cori", "stale", "open")]
-    assert m.seen(m.slack) == [("cori", "stale", "open")]
+    assert m.seen(m.ntfy) == [("team", "stale", "open")]
+    assert m.seen(m.slack) == [("team", "stale", "open")]
 
 
 def test_read_error_goes_to_ntfy_only_and_keeps_instance_states():
     m = Multi()
-    m.push(0, 10)  # cori stale
+    m.push(0, 10)  # team stale
     m.source.result = ReadError("Supabase read failed: HTTP 503")
     for _ in range(7):
         m.clock.advance(1)
         m.checker.check()
-    assert m.seen(m.ntfy) == [("cori", "stale", "open"), (None, "read_error", "open")]
-    assert m.seen(m.slack) == [("cori", "stale", "open")]  # read_error isn't about Cori
+    assert m.seen(m.ntfy) == [("team", "stale", "open"), (None, "read_error", "open")]
+    assert m.seen(m.slack) == [("team", "stale", "open")]  # read_error isn't about Team
     m.push(0, 0)
     assert sorted(m.seen(m.ntfy)[2:], key=str) == sorted(
-        [("cori", "stale", "recovered"), (None, "read_error", "recovered")], key=str
+        [("team", "stale", "recovered"), (None, "read_error", "recovered")], key=str
     )
-    assert m.seen(m.slack)[1:] == [("cori", "stale", "recovered")]
+    assert m.seen(m.slack)[1:] == [("team", "stale", "recovered")]

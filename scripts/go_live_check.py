@@ -637,7 +637,7 @@ def _mcp_servers(config_dir: Path) -> list[str]:
 
 
 def claude_config_row(settings: Settings) -> Row:
-    """PER-291: ``runner.claude_config_dir`` (Cori's ``~/cori/claude``): its skills, and a
+    """PER-291: ``runner.claude_config_dir`` (Team's ``~/team/claude``): its skills, and a
     FAIL when any MCP server is configured there (the instance's workers and brain must load
     none of the owner's). Unset: SKIP (workers load the owner's ~/.claude, GD-1)."""
     step = "runner claude config dir"
@@ -645,7 +645,7 @@ def claude_config_row(settings: Settings) -> Row:
     if config_dir is None:
         return ("SKIP", False, step, "not set: workers load your own ~/.claude (GD-1)")
     if not config_dir.is_dir():
-        return ("FAIL", False, step, f"{config_dir} doesn't exist (docs/go-live.md, Cori)")
+        return ("FAIL", False, step, f"{config_dir} doesn't exist (docs/go-live.md, Team)")
     skills_dir = config_dir / "skills"
     skills = (
         sorted(p.name for p in skills_dir.iterdir() if p.is_dir()) if skills_dir.is_dir() else []

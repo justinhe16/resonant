@@ -84,10 +84,10 @@ async def test_private_or_missing_repo_is_no_access(db: sqlite3.Connection) -> N
 
 
 async def test_registry_name_and_alias_win_before_github(db: sqlite3.Connection) -> None:
-    r = repos.add(db, "me/dori-oncall", base="main", source="owner", aliases=["pager"])
+    r = repos.add(db, "me/acme-oncall", base="main", source="owner", aliases=["pager"])
     gh = FakeGitHub()
     resolver = Resolver(db)
-    assert await resolver.resolve("dori-oncall", gh) == Resolved(r, new=False)
+    assert await resolver.resolve("acme-oncall", gh) == Resolved(r, new=False)
     assert await resolver.resolve("Pager", gh) == Resolved(r, new=False)
     assert gh.calls == []
 
@@ -160,9 +160,9 @@ async def test_link_to_a_repo_you_cant_push_to_is_not_registered(db: sqlite3.Con
 
 
 async def test_fuzzy_match_on_the_owners_repo_list(db: sqlite3.Connection) -> None:
-    gh = FakeGitHub([info("me/dori-oncall"), info("me/resonant"), info("me/blog")])
-    got = await Resolver(db).resolve("dori oncall", gh)
-    assert isinstance(got, Resolved) and got.new and got.repo.slug == "me/dori-oncall"
+    gh = FakeGitHub([info("me/acme-oncall"), info("me/resonant"), info("me/blog")])
+    got = await Resolver(db).resolve("acme oncall", gh)
+    assert isinstance(got, Resolved) and got.new and got.repo.slug == "me/acme-oncall"
     near = await Resolver(db).resolve("resonat", gh)
     assert isinstance(near, Resolved) and near.repo.slug == "me/resonant"
 

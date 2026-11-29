@@ -155,7 +155,7 @@ def _filled(value: Any) -> str | None:
 
 def fill_summary(template: str, args: Mapping[str, Any]) -> str | None:
     """A tool's ``approval_summary`` filled from ``args`` (PER-268), e.g. ``merge PR #121 in
-    justinhe16/resonant``; None when an arg outside ``[...]`` is unset or the template can't
+    alice/resonant``; None when an arg outside ``[...]`` is unset or the template can't
     be read (the caller falls back to the arg list). Each value is cleaned and clipped like
     ``describe_args``'s; the template's own words are cleaned too. Every set arg the
     template doesn't name follows in parentheses (``describe_args``), so nothing a call

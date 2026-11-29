@@ -103,13 +103,13 @@ def test_resonant_itself_by_default_newest_first_with_pr_numbers(
 def test_a_registered_repo_by_name_slug_or_alias(
     db: sqlite3.Connection, world: tuple[Settings, ReadScope, Path], tmp_path: Path
 ) -> None:
-    make_repo(tmp_path / "code" / "dori", ["Merge pull request #17 from x/y", "fix login"])
-    repo_store.add(db, "justinhe16/dori", base="main", source="test", name="dori")
-    for key in ("dori", "justinhe16/dori", "DORI"):
+    make_repo(tmp_path / "code" / "acme", ["Merge pull request #17 from x/y", "fix login"])
+    repo_store.add(db, "alice/acme", base="main", source="test", name="acme")
+    for key in ("acme", "alice/acme", "ACME"):
         out = run(db, world, repo=key)
-        assert out["repo"] == "justinhe16/dori"
+        assert out["repo"] == "alice/acme"
         assert [c.get("pr") for c in out["commits"]] == [None, 17]
-    by_path = run(db, world, repo=str(tmp_path / "code" / "dori"))
+    by_path = run(db, world, repo=str(tmp_path / "code" / "acme"))
     assert len(by_path["commits"]) == 2
 
 

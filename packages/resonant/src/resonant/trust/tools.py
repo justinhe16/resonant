@@ -8,7 +8,7 @@ removes it:
 
 - ``action``: ``tool:<name>`` for a builtin, ``tool:<extension>.<name>`` for an extension's
   tool (``tool_action``). Worker checks never name such an action, so a tool rule only ever
-  widens that one tool, and a worker rule (``allow deploy in dori``) never widens a tool.
+  widens that one tool, and a worker rule (``allow deploy in acme``) never widens a tool.
 - ``scope``: the tool's natural scope. A call with a ``repo`` argument is scoped to that repo
   (the registered name when the registry knows it, else the argument as a slug); otherwise
   an extension's tool is scoped to its extension and a builtin to ``*``.
@@ -89,7 +89,7 @@ class ToolScope:
 
     @property
     def text(self) -> str:
-        """``don't ask before running github.merge_pr in jhe/dori``."""
+        """``don't ask before running github.merge_pr in alice/acme``."""
         return store.describe(self.scope, self.action, "allow")
 
 

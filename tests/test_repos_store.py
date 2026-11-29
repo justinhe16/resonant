@@ -108,10 +108,10 @@ def test_odd_repo_names_get_valid_handles(db: sqlite3.Connection) -> None:
 
 
 def test_find_by_slug_name_or_alias(db: sqlite3.Connection) -> None:
-    r = repos.add(db, "me/dori-oncall", base="main", source="owner", aliases=["oncall"])
-    for key in ("me/dori-oncall", "DORI-ONCALL", " oncall "):
+    r = repos.add(db, "me/acme-oncall", base="main", source="owner", aliases=["oncall"])
+    for key in ("me/acme-oncall", "ACME-ONCALL", " oncall "):
         assert repos.find(db, key) == r
-    assert repos.find(db, "dori") is None
+    assert repos.find(db, "acme") is None
 
 
 def test_list_is_most_recently_used_first_then_newest(db: sqlite3.Connection) -> None:

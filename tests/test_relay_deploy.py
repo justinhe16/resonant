@@ -259,10 +259,10 @@ def test_missing_repo_refuses(env: Env, tmp_path: Path) -> None:
 def test_non_default_instance_refuses(
     env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    cori = tmp_path / ".resonant-cori"
-    cori.mkdir()
-    monkeypatch.setenv("RESONANT_HOME", str(cori))
-    result = CliRunner().invoke(app, ["--instance", "cori", "relay", "deploy"])
+    team = tmp_path / ".resonant-team"
+    team.mkdir()
+    monkeypatch.setenv("RESONANT_HOME", str(team))
+    result = CliRunner().invoke(app, ["--instance", "team", "relay", "deploy"])
     assert result.exit_code == 2, result.output
     assert "personal Resonant's" in result.output
     assert env.runner.calls == [] and env.keychain.calls == []
@@ -327,7 +327,7 @@ def test_subprocess_runner_streams_masks_and_times_out(tmp_path: Path) -> None:
 
 
 def test_config_validates_fly_app() -> None:
-    assert RelayConfig(fly_app="resonant-relay-jhe").fly_app == "resonant-relay-jhe"
+    assert RelayConfig(fly_app="example-relay").fly_app == "example-relay"
     with pytest.raises(ValueError, match="Fly app name"):
         RelayConfig(fly_app="Bad App")
 

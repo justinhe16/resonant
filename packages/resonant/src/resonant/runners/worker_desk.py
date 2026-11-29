@@ -31,7 +31,7 @@ checks and owner messages for running Claude workers.
   CLI's reply, exit 0 when the tool ran, else 1; or, after the CLI gave up (exit 3), the
   resume prompt's ``Your request (…): …``. ``runner.ask_timeout`` and a restart close it
   like a check (its approval expires: ask again if you still need it). A call that ran goes
-  on the run's side-effect list (``ran dori.prod_deploy commit=abc (approved by Bob)``).
+  on the run's side-effect list (``ran acme.prod_deploy commit=abc (approved by Bob)``).
 
 - ``restart``/``update`` (GD-1): Resonant itself, through the same ``Ops`` as ``/restart
   resonant`` and ``/update`` (``SelfOps``). Allowed without asking when the run's requester is

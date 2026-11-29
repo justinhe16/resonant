@@ -13,7 +13,7 @@ For one event, in order:
    (``digest`` is stored for the briefing, never notified; github's ``ci_failed`` and the
    PR events are read by the hourly rollup, ``extensions/rollup.py``). The owner's trust
    rules override the manifest per event type (GH-2): a ``notify_now`` rule naming the type
-   (``text me right away when CI fails in dori``: scope ``dori``, action ``ci_failed``)
+   (``text me right away when CI fails in acme``: scope ``acme``, action ``ci_failed``)
    sends it from here on although ``notify.on`` leaves it out, and a ``notify_digest`` rule
    naming it holds a listed one (``ext.notify_held`` ``reason=rule``). Matched like a
    standing allow: system = the extension, repo = the event's ``data.repo``.
@@ -319,11 +319,11 @@ class Notifier:
         a ``*`` action never matches, so "text me everything" can't wake every event an
         extension stores; nor does a worker event's name, ``WORKER_EVENTS``). A rule scoped
         to a repo covers that event type from any extension reporting on the repo ("CI fails
-        in dori"). Matched like a standing allow, system = the extension, against
+        in acme"). Matched like a standing allow, system = the extension, against
         the event's ``data.repo``: its registered name, else ``owner/name`` and ``name``
         (the most specific rule wins). Unreadable: None."""
         if etype in WORKER_EVENTS:
-            return None  # "text me when dori runs fail" is about workers, never an extension
+            return None  # "text me when acme runs fail" is about workers, never an extension
         try:
             action = trust_store.slug(etype)
             rules = [r for r in trust_store.list_rules(self.conn) if r.action == action]

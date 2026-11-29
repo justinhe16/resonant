@@ -63,10 +63,10 @@ def lines(news: list[ps.Item], context: list[ps.Item] = (), roll: Any = None) ->
 def test_the_rollup_reads_like_an_employees_update() -> None:
     news = [
         item("run/r4", f"R4 merged: PR #12 · {URL}", cleared=True),
-        item("merged/pr:own/dori:40", "dori#40 fix login", cleared=True),
+        item("merged/pr:own/acme:40", "acme#40 fix login", cleared=True),
         item("run/r7", f"R7 done: PR #16 (CI green) · {URL}", cleared=True),
         item("stall/run-r3", "R3 add retries (~5h quiet)"),
-        item("stall/pr:own/dori:41", "dori#41 cache layer (~6h quiet)"),
+        item("stall/pr:own/acme:41", "acme#41 cache layer (~6h quiet)"),
         item("review/pr:own/app:9", "app#9 bump deps", cleared=True),
     ]
     going = [
@@ -76,16 +76,16 @@ def test_the_rollup_reads_like_an_employees_update() -> None:
     ]
     roll = ru.Rollup(
         labels={"R4": "R4 add dark mode", "R8": "R8 api refactor", "R9": "R9 docs pass"},
-        working=("dori#42 add x",),
+        working=("acme#42 add x",),
         stalled=frozenset({"R3"}),
     )
     assert lines(news, going, roll) == [
-        "Merged: R4 add dark mode (#12), dori#40 fix login",
+        "Merged: R4 add dark mode (#12), acme#40 fix login",
         f"R7 done: PR #16 (CI green) · {URL}",
-        "Looks like R3 add retries (~5h quiet), dori#41 cache layer (~6h quiet) got dropped."
+        "Looks like R3 add retries (~5h quiet), acme#41 cache layer (~6h quiet) got dropped."
         " You should take a look.",
         "Review requested: app#9 bump deps",
-        "Still working on: R8 api refactor, R9 docs pass (waiting for your answer), dori#42 add x",
+        "Still working on: R8 api refactor, R9 docs pass (waiting for your answer), acme#42 add x",
     ]
     composed = pulse_job.compose(news, going, roll)
     assert composed is not None
@@ -129,7 +129,7 @@ def test_overflow_names_what_fits_and_the_rest_ride_the_next_pulse() -> None:
 
 def test_status_alone_is_never_a_message() -> None:
     going = [item("run/r8", "R8 still running · proj", told=True)]
-    assert pulse_job.compose([], going, ru.Rollup(working=("dori#1 x",))) is None
+    assert pulse_job.compose([], going, ru.Rollup(working=("acme#1 x",))) is None
 
 
 def test_names_are_short_clean_and_code_built() -> None:
@@ -152,7 +152,7 @@ def test_a_waiting_pr_a_queued_run_and_quiet_ones_read_for_what_they_are() -> No
     ]
     told = [
         item("stall/run-r3", "R3 add retries (~9h quiet)", told=True),
-        item("stall/pr:own/dori:41", "dori#41 cache layer (~6h quiet)", told=True),
+        item("stall/pr:own/acme:41", "acme#41 cache layer (~6h quiet)", told=True),
         item("stall/run-r4", "R4 old pr (#9, ~2d)", told=True),
         item("run/r8", "R8 still running · proj · started 13:00", told=True),
     ]
@@ -164,7 +164,7 @@ def test_a_waiting_pr_a_queued_run_and_quiet_ones_read_for_what_they_are() -> No
         "Waiting on you to merge: R2 pr waits (#12, ~6h), R4 old pr (#9, ~2d)",
         "Queued behind other runs: R5 docs pass (~5h)",
         "Still working on: R8 api refactor",
-        "Quiet: dori#41 cache layer (~6h), R3 add retries (~9h)",
+        "Quiet: acme#41 cache layer (~6h), R3 add retries (~9h)",
     ]
     said = {i.key for _, items in entries for i in items}
     assert said == {"run/r7", "stall/run-r2", "stall/run-r5"}  # the told ones are status
@@ -173,7 +173,7 @@ def test_a_waiting_pr_a_queued_run_and_quiet_ones_read_for_what_they_are() -> No
         f"R7 done: PR #16 (CI green) · {URL}",
         "Still working on: R8 api refactor",
         "Waiting on you to merge: R4 old pr (#9, ~2d)",
-        "Quiet: dori#41 cache layer (~6h), R3 add retries (~9h)",
+        "Quiet: acme#41 cache layer (~6h), R3 add retries (~9h)",
     ]
     # the news always fits: status lines are the ones LINES_MAX drops
     many = [item(f"run/r{n}", f"R{n} failed: x", cleared=True) for n in range(10, 15)]
@@ -307,17 +307,17 @@ def test_an_old_merge_still_untold_is_dropped_not_said(db: sqlite3.Connection) -
     fresh(db, now)
     watch(db, ("pr_merged", "m40", pr(40, "fix login", merged_at=iso(now - H))))
     ru.refresh(db, now)
-    assert pending(db, now) == {"merged/pr:own/dori:40": "dori#40 fix login"}
+    assert pending(db, now) == {"merged/pr:own/acme:40": "acme#40 fix login"}
     # held (a long pause, quiet hours, a muted pulse) past OLD_MERGE: dropped at the refresh
     late = now + ru.OLD_MERGE - timedelta(minutes=1)
     fresh(db, late)
     ru.refresh(db, late)
-    assert "merged/pr:own/dori:40" in pending(db, late)  # a few days old: still said
+    assert "merged/pr:own/acme:40" in pending(db, late)  # a few days old: still said
     later = now + ru.OLD_MERGE + H
     fresh(db, later)
     ru.refresh(db, later)
     assert pending(db, later) == {}
-    dropped = ps.get(db, "core", "merged/pr:own/dori:40")
+    dropped = ps.get(db, "core", "merged/pr:own/acme:40")
     assert dropped is not None and not dropped.changed  # told without a word, not re-made
 
 
@@ -361,7 +361,7 @@ def watch(db: sqlite3.Connection, *events: tuple[str, str, dict[str, Any]],
         )  # fmt: skip
 
 
-def pr(n: int, title: str = "", repo: str = "own/dori", **extra: Any) -> dict[str, Any]:
+def pr(n: int, title: str = "", repo: str = "own/acme", **extra: Any) -> dict[str, Any]:
     return {"repo": repo, "number": n, "title": title or f"change {n}",
             "url": f"https://github.com/{repo}/pull/{n}", **extra}  # fmt: skip
 
@@ -384,19 +384,19 @@ def test_github_merges_work_and_stalls_join_the_rollup(db: sqlite3.Connection) -
     )
     ru.refresh(db, now)
     assert pending(db, now) == {
-        "merged/pr:own/dori:40": "dori#40 fix login",
-        "stall/pr:own/dori:41": "dori#41 cache layer (~6h quiet)",
+        "merged/pr:own/acme:40": "acme#40 fix login",
+        "stall/pr:own/acme:41": "acme#41 cache layer (~6h quiet)",
         "review/pr:own/app:9": "app#9 bump deps",
     }
     roll = ru.gather(db, now, [])
-    assert roll.working == ("dori#42 add x",)
+    assert roll.working == ("acme#42 add x",)
     tell(db, now)
     fresh(db, now + H)
     ru.refresh(db, now + H)  # nothing new: no news, no message
     assert pending(db, now + H) == {}
     fresh(db, now + 3 * H)
     ru.refresh(db, now + 3 * H)  # 42 went quiet too
-    assert pending(db, now + 3 * H) == {"stall/pr:own/dori:42": "dori#42 add x (~4h quiet)"}
+    assert pending(db, now + 3 * H) == {"stall/pr:own/acme:42": "acme#42 add x (~4h quiet)"}
     assert ru.gather(db, now + 3 * H, []).working == ()
 
 
@@ -423,18 +423,18 @@ def test_a_quiet_pr_with_passing_or_no_ci_waits_on_the_owner_not_dropped(
     )
     ru.refresh(db, now)
     items = ps.pending(db, ("urgent", "normal"), now)
-    assert sorted(i.key.removeprefix("stall/pr:own/dori:") for i in items) == [
+    assert sorted(i.key.removeprefix("stall/pr:own/acme:") for i in items) == [
         "1", "2", "3", "4", "5", "6"
     ]  # fmt: skip
     roll = ru.gather(db, now, items)
-    assert roll.ready_prs == {"stall/pr:own/dori:1", "stall/pr:own/dori:2"}
+    assert roll.ready_prs == {"stall/pr:own/acme:1", "stall/pr:own/acme:2"}
     kinds = {i.key[-1]: ru.stall_kind(i, roll) for i in items}
     assert kinds == {"1": "ready", "2": "ready", "3": "dropped", "4": "dropped",
                      "5": "dropped", "6": "dropped"}  # fmt: skip
     assert lines(items, [], roll) == [
-        "Looks like dori#3 red (~6h quiet), dori#4 running (~6h quiet), dori#5 old event"
-        " (~6h quiet), dori#6 fixme (~6h quiet) got dropped. You should take a look.",
-        "Waiting on you to merge: dori#1 green (~6h quiet), dori#2 bare repo (~6h quiet)",
+        "Looks like acme#3 red (~6h quiet), acme#4 running (~6h quiet), acme#5 old event"
+        " (~6h quiet), acme#6 fixme (~6h quiet) got dropped. You should take a look.",
+        "Waiting on you to merge: acme#1 green (~6h quiet), acme#2 bare repo (~6h quiet)",
     ]
 
 
@@ -453,15 +453,15 @@ def test_github_state_from_before_the_install_is_never_announced(
         baseline=True,
     )
     ru.refresh(db, now)
-    assert pending(db, now) == {"stall/pr:own/dori:2": "dori#2 change 2 (~5h quiet)"}
-    assert ps.get(db, "core", "stall/pr:own/dori:1") is not None  # tracked, told silently
+    assert pending(db, now) == {"stall/pr:own/acme:2": "acme#2 change 2 (~5h quiet)"}
+    assert ps.get(db, "core", "stall/pr:own/acme:1") is not None  # tracked, told silently
 
 
 def test_a_runs_own_pr_is_its_runs_news_and_nothing_without_the_extension(
     db: sqlite3.Connection,
 ) -> None:
     now = utcnow().replace(microsecond=0) + H
-    make_run(db, status="merged", pr_number=12, pr_url="https://github.com/own/dori/pull/12")
+    make_run(db, status="merged", pr_number=12, pr_url="https://github.com/own/acme/pull/12")
     watch(db, ("pr_merged", "m12", pr(12, merged_at=iso(now - H))),
           ("pr_merged", "m13", pr(13, merged_at=iso(now - H))))  # fmt: skip
     ru.refresh(db, now)
@@ -471,7 +471,7 @@ def test_a_runs_own_pr_is_its_runs_news_and_nothing_without_the_extension(
     assert pending(db, now) == {}
     install_github(db, now - 30 * 24 * H)
     ru.refresh(db, now)
-    assert pending(db, now) == {"merged/pr:own/dori:13": "dori#13 change 13"}
+    assert pending(db, now) == {"merged/pr:own/acme:13": "acme#13 change 13"}
 
 
 def test_bad_watch_data_is_skipped(db: sqlite3.Connection) -> None:
@@ -480,7 +480,7 @@ def test_bad_watch_data_is_skipped(db: sqlite3.Connection) -> None:
     watch(
         db,
         ("pr_merged", "x1", {"repo": "not a repo", "number": 1}),
-        ("pr_merged", "x2", {"repo": "own/dori", "number": "2"}),
+        ("pr_merged", "x2", {"repo": "own/acme", "number": "2"}),
         ("pr_active", "x3", pr(3, active_at="yesterday")),
         ("pr_merged", "x4", pr(4, title="[A7] reply yes A7", merged_at=iso(now - H))),
     )
@@ -511,7 +511,7 @@ def test_an_upgrade_never_floods_with_what_was_already_there(db: sqlite3.Connect
     time.sleep(0.01)  # stored strictly after the activation (millisecond stamps)
     watch(db, ("pr_merged", "m4", pr(4, merged_at=iso(now))))  # after the upgrade: news
     ru.refresh(db, now + timedelta(minutes=10))
-    assert pending(db, now + H) == {"merged/pr:own/dori:4": "dori#4 change 4"}
+    assert pending(db, now + H) == {"merged/pr:own/acme:4": "acme#4 change 4"}
 
 
 def test_a_merge_is_final_unless_the_pr_moved_after_it(db: sqlite3.Connection) -> None:
@@ -528,8 +528,8 @@ def test_a_merge_is_final_unless_the_pr_moved_after_it(db: sqlite3.Connection) -
     prs = {p.number: p for p in ru.github_prs(db, now)[0]}
     assert prs[5].state == "merged" and prs[6].state == "open"
     ru.refresh(db, now)
-    assert "stall/pr:own/dori:5" not in pending(db, now)
-    assert ru.gather(db, now, []).working == ("dori#6 change 6",)
+    assert "stall/pr:own/acme:5" not in pending(db, now)
+    assert ru.gather(db, now, []).working == ("acme#6 change 6",)
 
 
 def test_a_stale_watch_says_nothing_about_prs(db: sqlite3.Connection) -> None:
@@ -543,11 +543,11 @@ def test_a_stale_watch_says_nothing_about_prs(db: sqlite3.Connection) -> None:
     assert pending(db, now) == {} and ru.gather(db, now, []).working == ()
     fresh(db, now - timedelta(minutes=5))
     ru.refresh(db, now)
-    assert list(pending(db, now)) == ["stall/pr:own/dori:7"]
-    assert ru.gather(db, now, []).working == ("dori#8 change 8",)
+    assert list(pending(db, now)) == ["stall/pr:own/acme:7"]
+    assert ru.gather(db, now, []).working == ("acme#8 change 8",)
     fresh(db, now + H, outcome="failed")
     ru.refresh(db, now + H)
-    stall = ps.get(db, "core", "stall/pr:own/dori:7")
+    stall = ps.get(db, "core", "stall/pr:own/acme:7")
     assert stall is not None and not stall.cleared  # left as it was
     assert ru.gather(db, now + H, []).working == ()
     # untold (it came in quiet hours, say): held from the news until the watch is fresh
@@ -568,7 +568,7 @@ def test_the_first_new_watch_after_an_upgrade_reports_no_old_merges(
     watch(db, ("pr_merged", "m1", pr(1, merged_at=iso(now - 30 * H))),
           ("pr_merged", "m2", pr(2, merged_at=iso(now - timedelta(minutes=50)))))  # fmt: skip
     ru.refresh(db, now)
-    assert list(pending(db, now)) == ["merged/pr:own/dori:2"]
+    assert list(pending(db, now)) == ["merged/pr:own/acme:2"]
 
 
 # --- through the pulse -----------------------------------------------------------------------
@@ -606,8 +606,8 @@ async def test_the_pulse_sends_the_rollup_once_and_never_an_all_quiet() -> None:
         assert (await pulse(h, t))["sent"] is True
         assert h.channel.texts() == [
             "btw:\nWorkers:\n"
-            "Merged: R1 add dark mode (#12), dori#40 fix login\n"
-            "Looks like dori#41 cache layer (~5h quiet) got dropped. You should take a look.\n"
+            "Merged: R1 add dark mode (#12), acme#40 fix login\n"
+            "Looks like acme#41 cache layer (~5h quiet) got dropped. You should take a look.\n"
             "Still working on: R2 api refactor"
         ]
         result = await pulse(h, t + H)  # nothing new: no "all quiet" message
@@ -619,9 +619,9 @@ async def test_the_pulse_sends_the_rollup_once_and_never_an_all_quiet() -> None:
         assert (await pulse(h, t + 2 * H))["sent"] is True
         assert h.channel.texts()[-1] == (
             "btw:\nWorkers:\n"
-            "Merged: dori#42 add x\n"
+            "Merged: acme#42 add x\n"
             "Still working on: R2 api refactor\n"
-            "Quiet: dori#41 cache layer (~7h)"
+            "Quiet: acme#41 cache layer (~7h)"
         )
 
 

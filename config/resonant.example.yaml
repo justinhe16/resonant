@@ -57,7 +57,7 @@ gate:
 trust:
   cost_ask_over_usd: 20.0               # a worker check costing more than this asks you; at or under, cost alone doesn't
 
-# PER-299: channel watchers (Slack only; Cori). Every key has a default.
+# PER-299: channel watchers (Slack only; Team). Every key has a default.
 # watchers:
 #   max_per_hour: 20                    # runs per watcher an hour; the next match pauses it with one note
 #   ask_timeout_s: 20                   # the optional `ask` filter's local-model yes/no; late = no
@@ -113,7 +113,7 @@ pulse:
   enabled: true                         # hourly "btw" messages and urgent interrupts
   quiet_hours: "00:00-06:00"            # local time in `timezone`; only urgent items go out inside it
   remention_after: 10m                  # a pending approval is mentioned once more after this (capped at half gate.approval_ttl_s)
-  # heartbeat: {room: null}            # PER-303: an hourly alive line to a channels.slack.rooms key (Cori)
+  # heartbeat: {room: null}            # PER-303: an hourly alive line to a channels.slack.rooms key (Team)
 
 # PER-323: a run's milestone lines (PR opened, CI failed and being fixed, review asked for
 # changes, merged, deployed to staging) in the conversation that asked, each once, after a
@@ -233,16 +233,16 @@ pulse:
 #   gh_path: /opt/homebrew/bin/gh
 #   repos:                              # optional overrides; repos register on first use, and
 #                                       # Resonant's own checkout (ops.repo_path) is "resonant"
-#     dori:
-#       remote: github.com/you/dori
+#     acme:
+#       remote: github.com/you/acme
 #       base: main
-#       path: ~/work/dori               # checkout elsewhere than <code_dir>/dori
+#       path: ~/work/acme               # checkout elsewhere than <code_dir>/acme
 #       allow_github_changes: false     # refuses .github/ changes (unset keeps the default: on)
 #       quote_ask: true                 # quote your ask in the PR body (unset keeps the default)
 
 # PER-306: other Resonant instances on this Mac the dashboard can switch to (a header switcher,
-# "Resonant · Cori"). The page reads each one through this daemon over loopback, with its Remote
+# "Resonant · Team"). The page reads each one through this daemon over loopback, with its Remote
 # Control links and approval codes left out. Unset: no switcher, nothing changes.
 # instances:
-#   - name: cori
+#   - name: team
 #     url: http://127.0.0.1:7778          # its api.host:api.port (loopback http only)

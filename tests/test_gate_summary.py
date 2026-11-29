@@ -11,7 +11,7 @@ from resonant_sdk import Effect, Level, ToolSpec
 
 ADD_NOTE = ToolSpec(name="add_note", effect=Effect.WRITE, level=Level.L3)
 RESTART = ToolSpec(name="restart_resonant", effect=Effect.WRITE, level=Level.L2)
-EXT_RESTART = ToolSpec(name="restart", effect=Effect.WRITE, level=Level.L3, extension="dori")
+EXT_RESTART = ToolSpec(name="restart", effect=Effect.WRITE, level=Level.L3, extension="acme")
 
 
 def intent(spec: ToolSpec = ADD_NOTE, **args: Any) -> Intent:
@@ -24,7 +24,7 @@ def intent(spec: ToolSpec = ADD_NOTE, **args: Any) -> Intent:
 def test_summary_from_tool_and_args() -> None:
     assert summarize(intent(text="buy milk")) == 'add note text="buy milk"'
     assert summarize(intent(RESTART)) == "restart resonant"
-    assert summarize(intent(EXT_RESTART, service="api")) == 'dori: restart service="api"'
+    assert summarize(intent(EXT_RESTART, service="api")) == 'acme: restart service="api"'
 
 
 def test_action_replaces_heading() -> None:
@@ -134,8 +134,8 @@ MERGE_PR = ToolSpec(
 def test_a_template_fills_from_args_and_falls_back_when_it_cant() -> None:
     from resonant.gate.summary import fill_summary
 
-    args = {"repo": "justinhe16/resonant", "number": 121, "head_sha": "bcc563b" * 5}
-    assert summarize(intent(MERGE_PR, **args)) == "merge PR #121 in justinhe16/resonant"
+    args = {"repo": "alice/resonant", "number": 121, "head_sha": "bcc563b" * 5}
+    assert summarize(intent(MERGE_PR, **args)) == "merge PR #121 in alice/resonant"
     # an arg it needs is missing: today's arg list
     assert summarize(intent(MERGE_PR, number=121)) == "github: merge pr number=121"
     # optional parts, booleans as conditions, values cleaned and clipped
@@ -208,10 +208,10 @@ BUILTIN_PROMPTS = {
     ),
     "cancel_reminder": ({"id": 2}, "OK to cancel reminder 2? [X6] yes / no"),
     "remember": (
-        {"name": "dori-path", "description": "dori lives in ~/code/dori"},
-        'OK to remember dori-path: "dori lives in ~/code/dori"? [X6] yes / no',
+        {"name": "acme-path", "description": "acme lives in ~/code/acme"},
+        'OK to remember acme-path: "acme lives in ~/code/acme"? [X6] yes / no',
     ),
-    "forget": ({"name": "dori-path"}, "OK to forget the fact dori-path? [X6] yes / no"),
+    "forget": ({"name": "acme-path"}, "OK to forget the fact acme-path? [X6] yes / no"),
     "create_repo": ({"name": "garden"}, "OK to create a GitHub repo named garden? [X6] yes / no"),
     "add_ci": ({"repo": "garden"}, "OK to add CI to garden? [X6] yes / no"),
     "add_repo": ({"repo": "own/garden"}, "OK to add the repo own/garden for runs? [X6] yes / no"),
@@ -248,10 +248,10 @@ def test_extension_templates_and_the_prompt_variants() -> None:
         for s in load_manifest(root / ext / "resonant.yaml").tool_specs()
     }
     cases = {
-        "merge_pr": ({"repo": "justinhe16/resonant", "number": 121, "head_sha": "b" * 40},
-                     "merge PR #121 in justinhe16/resonant"),
-        "rerun_failed": ({"repo": "justinhe16/resonant", "number": 121},
-                         "re-run the failed CI on PR #121 in justinhe16/resonant"),
+        "merge_pr": ({"repo": "alice/resonant", "number": 121, "head_sha": "b" * 40},
+                     "merge PR #121 in alice/resonant"),
+        "rerun_failed": ({"repo": "alice/resonant", "number": 121},
+                         "re-run the failed CI on PR #121 in alice/resonant"),
         "save_issue": ({"id": "RES-12", "title": "Flaky login", "state": "Done"},
                        "save a Linear issue RES-12: \"Flaky login\" (state=\"Done\")"),
         "save_comment": ({"issueId": "RES-12", "body": "fixed in #12"},
@@ -266,13 +266,13 @@ def test_extension_templates_and_the_prompt_variants() -> None:
     said = summarize(intent(specs["merge_pr"], **cases["merge_pr"][0]))
     assert (
         approval_text("P3", said, phrased=True)
-        == "OK to merge PR #121 in justinhe16/resonant? [P3] yes / no"
+        == "OK to merge PR #121 in alice/resonant? [P3] yes / no"
     )
     assert approval_text("D7", said, destructive=True, phrased=True) == (
-        "OK to merge PR #121 in justinhe16/resonant? This can't be undone. [D7] yes D7 / no"
+        "OK to merge PR #121 in alice/resonant? This can't be undone. [D7] yes D7 / no"
     )
     assert approval_text("P3", said, require_code=True, phrased=True) == (
-        "OK to merge PR #121 in justinhe16/resonant? [P3] reply exactly: yes P3 / no P3"
+        "OK to merge PR #121 in alice/resonant? [P3] reply exactly: yes P3 / no P3"
     )
     # no template: the arg list, as before
     assert approval_text("P3", "github: merge pr number=121") == (
@@ -297,17 +297,17 @@ def test_a_failed_call_says_the_tools_own_reason() -> None:
         "the github token needs Contents: write and Pull requests: write access (see the "
         "github extension README). Nothing changed."
     )
-    merge = intent(MERGE_PR, repo="justinhe16/resonant", number=121, head_sha="b" * 40)
+    merge = intent(MERGE_PR, repo="alice/resonant", number=121, head_sha="b" * 40)
     failed = ToolResult(ok=False, error="ToolFailed: exit 1", reason=reason)
     assert failure_reply(merge, failed) == (
-        "Couldn't merge PR #121 in justinhe16/resonant: the github token needs Contents: "
+        "Couldn't merge PR #121 in alice/resonant: the github token needs Contents: "
         "write and Pull requests: write access (see the github extension README). Nothing "
         "changed."
     )
     # no stderr: the handler's own reason; a definite failure changed nothing
     plain = ToolResult(ok=False, error="ToolFailed: exit 1")
     assert failure_reply(merge, plain) == (
-        "Couldn't merge PR #121 in justinhe16/resonant: exit 1. Nothing changed."
+        "Couldn't merge PR #121 in alice/resonant: exit 1. Nothing changed."
     )
     # no template: as before, with the reason when there is one
     bare = intent(RESTART)

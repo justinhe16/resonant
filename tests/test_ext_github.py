@@ -27,7 +27,7 @@ EXT = REPO / "extensions/github"
 CLI = EXT / "cli.py"
 FAKE_GH = REPO / "tests/fixtures/fake_gh.py"
 TOKEN = "sentinel-token-not-real-0123456789"
-RESONANT = "justinhe16/resonant"
+RESONANT = "alice/resonant"
 
 
 @dataclass
@@ -255,7 +255,7 @@ def test_ext_validate_cli_passes() -> None:
 def test_prs_shape_ci_states_and_order(gh: FakeGh) -> None:
     gh.state["mine"] = [
         pr_node(41, "b" * 40, contexts=[check("lint", conclusion="FAILURE"), check("test")]),
-        pr_node(7, "a" * 40, repo="justinhe16/other", contexts=[check("ci")]),
+        pr_node(7, "a" * 40, repo="alice/other", contexts=[check("ci")]),
         pr_node(40, "c" * 40, contexts=[check("test", conclusion=None, status="IN_PROGRESS")]),
         pr_node(
             42,
@@ -269,7 +269,7 @@ def test_prs_shape_ci_states_and_order(gh: FakeGh) -> None:
     assert r.code == 0, r.err
     prs = r.out["prs"]
     assert [(p["repo"], p["number"]) for p in prs] == [
-        ("justinhe16/other", 7),
+        ("alice/other", 7),
         (RESONANT, 40),
         (RESONANT, 41),
         (RESONANT, 42),
@@ -300,11 +300,11 @@ def test_search_uses_config_author_and_repos(gh: FakeGh) -> None:
     assert "review=is:pr is:open archived:false review-requested:@me" in call["argv"]
 
     (gh.data / "config.json").write_text(
-        json.dumps({"author": "justinhe16", "repos": ["b/two", "a/one"]})
+        json.dumps({"author": "alice", "repos": ["b/two", "a/one"]})
     )
     gh.run("prs")
     argv = gh.calls()[-1]["argv"]
-    assert "mine=is:pr is:open archived:false repo:a/one repo:b/two author:justinhe16" in argv
+    assert "mine=is:pr is:open archived:false repo:a/one repo:b/two author:alice" in argv
 
 
 @pytest.mark.parametrize(
@@ -323,10 +323,10 @@ def test_pr_shape(gh: FakeGh) -> None:
         f"{RESONANT}#40": {
             "number": 40,
             "title": "Add github",
-            "url": "https://github.com/justinhe16/resonant/pull/40",
+            "url": "https://github.com/alice/resonant/pull/40",
             "state": "OPEN",
             "isDraft": False,
-            "author": {"login": "justinhe16"},
+            "author": {"login": "alice"},
             "headRefName": "p3-9",
             "headRefOid": "a" * 40,
             "baseRefName": "main",
@@ -343,7 +343,7 @@ def test_pr_shape(gh: FakeGh) -> None:
     r = gh.run("pr", "--repo", RESONANT, "--number", "40")
     assert r.code == 0, r.err
     assert r.out["state"] == "open" and r.out["review"] == "approved"
-    assert r.out["mergeable"] == "mergeable" and r.out["author"] == "justinhe16"
+    assert r.out["mergeable"] == "mergeable" and r.out["author"] == "alice"
     assert r.out["ci"] == "failing" and r.out["failing"] == ["lint"]
     assert r.out["checks"] == [
         {"name": "test", "state": "success"},
@@ -356,7 +356,7 @@ def test_pr_shape(gh: FakeGh) -> None:
 def test_pr_failing_checks_carry_their_details_link(gh: FakeGh) -> None:
     """A red Vercel status or check run links to where the failure is explained; green ones
     and non-https links don't."""
-    vercel = "https://vercel.com/team/voyager-web/Dyxog"
+    vercel = "https://vercel.com/acme/web/Dyxog"
     gh.state["prs"] = {
         f"{RESONANT}#41": view(
             41,
@@ -391,7 +391,7 @@ def test_recent_prs_newest_first_any_state(gh: FakeGh) -> None:
             "url": f"https://github.com/{RESONANT}/pull/{n}",
             "state": state,
             "isDraft": False,
-            "author": {"login": "justinhe16"},
+            "author": {"login": "alice"},
             "createdAt": "2026-10-18T00:00:00Z",
             "mergedAt": merged,
             "closedAt": merged,
@@ -1060,7 +1060,7 @@ def test_extension_reads_secrets_only_from_the_pipe() -> None:
 
 # --- PER-336: pr_diff, pr_comments, comment_pr, and an App-minted token -----------------
 
-DORI = "dori-app-code/voyager-web"
+ACME = "acme/web"
 APP_TOKEN = "ghs_" + "AppMinted0123456789" * 2
 
 
@@ -1075,14 +1075,14 @@ def diff_file(name: str, patch: str | None, *, adds: int = 1, dels: int = 0) -> 
 def test_pr_diff_lists_files_and_clips_patches(gh: FakeGh) -> None:
     big = "@@ -1 +1 @@\n" + "+x\n" * 2000  # 4000+ chars: over the per-file cap
     gh.state["api"] = {
-        f"repos/{DORI}/pulls/159/files": [
+        f"repos/{ACME}/pulls/159/files": [
             diff_file("src/a.ts", "@@ -1 +1 @@\n-old\n+new", adds=1, dels=1),
             diff_file("logo.png", None),
             {**diff_file("src/big.ts", big, adds=2000), "status": "renamed",
              "previous_filename": "src/old.ts"},
         ]
     }  # fmt: skip
-    r = gh.run("pr_diff", "--repo", DORI, "--number", "159")
+    r = gh.run("pr_diff", "--repo", ACME, "--number", "159")
     assert r.code == 0, r.err
     a, png, renamed = r.out["files"]
     assert a == {"file": "src/a.ts", "status": "modified", "additions": 1, "deletions": 1,
@@ -1091,15 +1091,15 @@ def test_pr_diff_lists_files_and_clips_patches(gh: FakeGh) -> None:
     assert renamed["previous_file"] == "src/old.ts" and renamed["patch_clipped"] is True
     assert 2990 <= len(json.dumps(renamed["patch"])) <= 3002  # bytes as the executor counts
     assert renamed["patch"].startswith("@@ -1 +1 @@\n+x\n")
-    assert r.out["summary"] == "voyager-web#159: 3 files, +2002 -1; some patches clipped"
+    assert r.out["summary"] == "web#159: 3 files, +2002 -1; some patches clipped"
     assert r.out["truncated"] is False
-    assert gh.calls()[0]["argv"] == ["api", f"repos/{DORI}/pulls/159/files?per_page=100&page=1"]
+    assert gh.calls()[0]["argv"] == ["api", f"repos/{ACME}/pulls/159/files?per_page=100&page=1"]
 
 
 def test_pr_diff_pages_and_keeps_the_total_under_the_cap(gh: FakeGh) -> None:
     files = [diff_file(f"f{i}.py", "+" + "y" * 2999) for i in range(250)]
-    gh.state["api"] = {f"repos/{DORI}/pulls/7/files": files}
-    r = gh.run("pr_diff", "--repo", DORI, "--number", "7")
+    gh.state["api"] = {f"repos/{ACME}/pulls/7/files": files}
+    r = gh.run("pr_diff", "--repo", ACME, "--number", "7")
     assert r.code == 0, r.err
     assert [c["argv"][1].rsplit("=", 1)[-1] for c in gh.calls()] == ["1", "2", "3"]
     assert len(r.out["files"]) == 100 and r.out["truncated"] is True
@@ -1113,9 +1113,9 @@ def test_pr_diff_pages_and_keeps_the_total_under_the_cap(gh: FakeGh) -> None:
 def test_pr_diff_budget_counts_json_escapes(gh: FakeGh) -> None:
     quoted = '"\\' * 1500 + "é" * 500  # escapes double; é is two bytes
     gh.state["api"] = {
-        f"repos/{DORI}/pulls/8/files": [diff_file(f"q{i}", quoted) for i in range(9)]
+        f"repos/{ACME}/pulls/8/files": [diff_file(f"q{i}", quoted) for i in range(9)]
     }
-    r = gh.run("pr_diff", "--repo", DORI, "--number", "8")
+    r = gh.run("pr_diff", "--repo", ACME, "--number", "8")
     assert r.code == 0, r.err
     sizes = [len(json.dumps(f["patch"])) for f in r.out["files"] if "patch" in f]
     assert sum(sizes) <= 18000 and len(json.dumps(r.out)) <= 30000
@@ -1125,8 +1125,8 @@ def test_pr_diff_fits_the_store_cap_with_long_names_and_non_ascii(gh: FakeGh) ->
     """The executor measures ``json.dumps`` (ASCII escapes): \u00e9 is 6 bytes there."""
     name = "src/" + "deeply/nested/" * 5 + "file"
     files = [diff_file(f"{name}{i}.py", "é" * 2900) for i in range(120)]
-    gh.state["api"] = {f"repos/{DORI}/pulls/9/files": files}
-    r = gh.run("pr_diff", "--repo", DORI, "--number", "9")
+    gh.state["api"] = {f"repos/{ACME}/pulls/9/files": files}
+    r = gh.run("pr_diff", "--repo", ACME, "--number", "9")
     assert r.code == 0, r.err
     assert len(json.dumps(r.out)) <= 30000 < 32 * 1024
     assert r.out["files"] and r.out["truncated"] is True
@@ -1135,7 +1135,7 @@ def test_pr_diff_fits_the_store_cap_with_long_names_and_non_ascii(gh: FakeGh) ->
 
 def test_pr_comments_reviews_inline_and_conversation(gh: FakeGh) -> None:
     gh.state["api"] = {
-        f"repos/{DORI}/pulls/159/reviews": [
+        f"repos/{ACME}/pulls/159/reviews": [
             {"user": {"login": "ana"}, "state": "CHANGES_REQUESTED", "body": "fix the test",
              "submitted_at": "2026-11-20T10:00:00Z", "commit_id": "a" * 40},
             {"user": {"login": "ana"}, "state": "APPROVED", "body": "",
@@ -1146,17 +1146,17 @@ def test_pr_comments_reviews_inline_and_conversation(gh: FakeGh) -> None:
              "submitted_at": "2026-11-21T12:00:00Z", "commit_id": "b" * 40},
             {"user": {"login": "me"}, "state": "PENDING", "body": "draft"},
         ],
-        f"repos/{DORI}/pulls/159/comments": [
+        f"repos/{ACME}/pulls/159/comments": [
             {"id": 11, "user": {"login": "bo"}, "path": "src/a.ts", "line": 3,
              "body": "rename this", "created_at": "2026-11-21T11:00:00Z"},
             {"id": 12, "user": {"login": "bob"}, "path": "src/a.ts", "line": 3,
              "in_reply_to_id": 11, "body": "done", "created_at": "2026-11-21T12:00:00Z"},
         ],
-        f"repos/{DORI}/issues/159/comments": [
+        f"repos/{ACME}/issues/159/comments": [
             {"user": {"login": "bob"}, "body": "ready", "created_at": "2026-11-22T09:00:00Z"},
         ],
     }  # fmt: skip
-    r = gh.run("pr_comments", "--repo", DORI, "--number", "159")
+    r = gh.run("pr_comments", "--repo", ACME, "--number", "159")
     assert r.code == 0, r.err
     # The latest deciding review per reviewer; a comment-only review doesn't count.
     assert r.out["review_states"] == {"ana": "approved", "cy": "changes_requested"}
@@ -1171,24 +1171,24 @@ def test_pr_comments_reviews_inline_and_conversation(gh: FakeGh) -> None:
         {"author": "bob", "created_at": "2026-11-22T09:00:00Z", "body": "ready"}
     ]
     assert r.out["summary"] == (
-        "voyager-web#159: 4 reviews; 2 review comments; 1 comments; approved by ana; "
+        "web#159: 4 reviews; 2 review comments; 1 comments; approved by ana; "
         "changes requested by cy"
     )
 
 
 def test_comment_pr_posts_on_the_pr_conversation(gh: FakeGh) -> None:
-    gh.state["prs"] = {f"{DORI}#159": {"number": 159, "state": "OPEN", "url": "u"}}
+    gh.state["prs"] = {f"{ACME}#159": {"number": 159, "state": "OPEN", "url": "u"}}
     body = "- looks good\n- merging after CI"
-    r = gh.run("comment_pr", "--repo", DORI, "--number", "159", f"--body={body}")
+    r = gh.run("comment_pr", "--repo", ACME, "--number", "159", f"--body={body}")
     assert r.code == 0, r.err
     view_call, post = gh.calls()
-    assert view_call["argv"][:5] == ["pr", "view", "159", "--repo", DORI]
+    assert view_call["argv"][:5] == ["pr", "view", "159", "--repo", ACME]
     assert post["argv"] == [
-        "api", f"repos/{DORI}/issues/159/comments", "--method", "POST", "-f", f"body={body}",
+        "api", f"repos/{ACME}/issues/159/comments", "--method", "POST", "-f", f"body={body}",
     ]  # fmt: skip
     assert r.out == {
-        "summary": "commented on voyager-web#159", "repo": DORI, "number": 159,
-        "url": f"https://github.com/repos/{DORI}/issues/159/comments#issuecomment-1",
+        "summary": "commented on web#159", "repo": ACME, "number": 159,
+        "url": f"https://github.com/repos/{ACME}/issues/159/comments#issuecomment-1",
     }  # fmt: skip
 
 
@@ -1197,23 +1197,23 @@ def test_comment_pr_posts_on_the_pr_conversation(gh: FakeGh) -> None:
     [("   ", "the comment is empty"), ("x" * 1001, "at most 1000")],
 )
 def test_comment_pr_refuses_bad_bodies_without_calling_gh(gh: FakeGh, body: str, err: str) -> None:
-    r = gh.run("comment_pr", "--repo", DORI, "--number", "159", f"--body={body}")
+    r = gh.run("comment_pr", "--repo", ACME, "--number", "159", f"--body={body}")
     assert r.code == 1 and err in r.err and gh.calls() == []
 
 
 def test_comment_pr_refuses_an_issue_number(gh: FakeGh) -> None:
-    r = gh.run("comment_pr", "--repo", DORI, "--number", "5", "--body=hi")
+    r = gh.run("comment_pr", "--repo", ACME, "--number", "5", "--body=hi")
     assert r.code == 1 and "Could not resolve to a PullRequest" in r.err
     assert [c["argv"][0] for c in gh.calls()] == ["pr"]  # nothing posted
 
 
 def test_comment_pr_without_write_access_says_what_to_widen(gh: FakeGh) -> None:
-    gh.state["prs"] = {f"{DORI}#159": {"number": 159, "state": "OPEN", "url": "u"}}
+    gh.state["prs"] = {f"{ACME}#159": {"number": 159, "state": "OPEN", "url": "u"}}
     gh.state["fail_on"] = {
-        f"api repos/{DORI}/issues/159/comments": {
+        f"api repos/{ACME}/issues/159/comments": {
             "exit": 1, "stderr": "Resource not accessible by integration (HTTP 403)"}
     }  # fmt: skip
-    r = gh.run("comment_pr", "--repo", DORI, "--number", "159", "--body=hi")
+    r = gh.run("comment_pr", "--repo", ACME, "--number", "159", "--body=hi")
     assert r.code == 1 and "needs Pull requests: write access" in r.err
 
 
@@ -1221,29 +1221,29 @@ def test_comment_pr_without_write_access_says_what_to_widen(gh: FakeGh) -> None:
 
 
 def test_close_pr_closes_then_comments(gh: FakeGh) -> None:
-    gh.state["prs"] = {f"{DORI}#161": {"number": 161, "state": "OPEN", "url": "u161"}}
-    r = gh.run("close_pr", "--repo", DORI, "--number", "161",
+    gh.state["prs"] = {f"{ACME}#161": {"number": 161, "state": "OPEN", "url": "u161"}}
+    r = gh.run("close_pr", "--repo", ACME, "--number", "161",
                "--comment=Closing as a duplicate of #162.")  # fmt: skip
     assert r.code == 0, r.err
     view_call, close, post = gh.calls()
-    assert view_call["argv"][:5] == ["pr", "view", "161", "--repo", DORI]
-    assert close["argv"] == ["pr", "close", "161", "--repo", DORI]
+    assert view_call["argv"][:5] == ["pr", "view", "161", "--repo", ACME]
+    assert close["argv"] == ["pr", "close", "161", "--repo", ACME]
     assert post["argv"] == [
-        "api", f"repos/{DORI}/issues/161/comments", "--method", "POST",
+        "api", f"repos/{ACME}/issues/161/comments", "--method", "POST",
         "-f", "body=Closing as a duplicate of #162.",
     ]  # fmt: skip
     assert r.out == {
-        "summary": "closed voyager-web#161 with a comment", "repo": DORI, "number": 161,
+        "summary": "closed web#161 with a comment", "repo": ACME, "number": 161,
         "url": "u161", "commented": True,
     }  # fmt: skip
 
 
 def test_close_pr_with_a_blank_comment_posts_none(gh: FakeGh) -> None:
-    gh.state["prs"] = {f"{DORI}#161": {"number": 161, "state": "OPEN", "url": "u161"}}
-    r = gh.run("close_pr", "--repo", DORI, "--number", "161", "--comment=  ")
+    gh.state["prs"] = {f"{ACME}#161": {"number": 161, "state": "OPEN", "url": "u161"}}
+    r = gh.run("close_pr", "--repo", ACME, "--number", "161", "--comment=  ")
     assert r.code == 0, r.err
     assert [c["argv"][:2] for c in gh.calls()] == [["pr", "view"], ["pr", "close"]]
-    assert r.out["summary"] == "closed voyager-web#161" and r.out["commented"] is False
+    assert r.out["summary"] == "closed web#161" and r.out["commented"] is False
 
 
 @pytest.mark.parametrize(
@@ -1251,39 +1251,39 @@ def test_close_pr_with_a_blank_comment_posts_none(gh: FakeGh) -> None:
     [("MERGED", "already merged; nothing to close"), ("CLOSED", "is already closed")],
 )
 def test_close_pr_refuses_a_pr_that_isnt_open(gh: FakeGh, state: str, err: str) -> None:
-    gh.state["prs"] = {f"{DORI}#161": {"number": 161, "state": state, "url": "u"}}
-    r = gh.run("close_pr", "--repo", DORI, "--number", "161", "--comment=dup")
+    gh.state["prs"] = {f"{ACME}#161": {"number": 161, "state": state, "url": "u"}}
+    r = gh.run("close_pr", "--repo", ACME, "--number", "161", "--comment=dup")
     assert r.code == 1 and err in r.err
     assert [c["argv"][:2] for c in gh.calls()] == [["pr", "view"]]  # nothing changed
 
 
 def test_close_pr_refuses_an_issue_number_and_a_long_comment(gh: FakeGh) -> None:
-    r = gh.run("close_pr", "--repo", DORI, "--number", "5", "--comment=dup")
+    r = gh.run("close_pr", "--repo", ACME, "--number", "5", "--comment=dup")
     assert r.code == 1 and "Could not resolve to a PullRequest" in r.err
     assert [c["argv"][0] for c in gh.calls()] == ["pr"]
-    r = gh.run("close_pr", "--repo", DORI, "--number", "161", "--comment=" + "x" * 1001)
+    r = gh.run("close_pr", "--repo", ACME, "--number", "161", "--comment=" + "x" * 1001)
     assert r.code == 1 and "at most 1000" in r.err
     assert len(gh.calls()) == 1  # no gh call for the long comment
 
 
 def test_close_pr_without_write_access_says_what_to_widen(gh: FakeGh) -> None:
-    gh.state["prs"] = {f"{DORI}#161": {"number": 161, "state": "OPEN", "url": "u"}}
+    gh.state["prs"] = {f"{ACME}#161": {"number": 161, "state": "OPEN", "url": "u"}}
     gh.state["fail_on"] = {
         "pr close": {"exit": 1, "stderr": "Resource not accessible by integration (HTTP 403)"}
     }
-    r = gh.run("close_pr", "--repo", DORI, "--number", "161", "--comment=dup")
+    r = gh.run("close_pr", "--repo", ACME, "--number", "161", "--comment=dup")
     assert r.code == 1 and "needs Pull requests: write access" in r.err
     assert [c["argv"][:2] for c in gh.calls()] == [["pr", "view"], ["pr", "close"]]
 
 
 def test_close_pr_reports_the_close_when_only_the_comment_fails(gh: FakeGh) -> None:
-    gh.state["prs"] = {f"{DORI}#161": {"number": 161, "state": "OPEN", "url": "u"}}
+    gh.state["prs"] = {f"{ACME}#161": {"number": 161, "state": "OPEN", "url": "u"}}
     gh.state["fail_on"] = {
-        f"api repos/{DORI}/issues/161/comments": {"exit": 1, "stderr": "HTTP 502"}
+        f"api repos/{ACME}/issues/161/comments": {"exit": 1, "stderr": "HTTP 502"}
     }
-    r = gh.run("close_pr", "--repo", DORI, "--number", "161", "--comment=dup")
+    r = gh.run("close_pr", "--repo", ACME, "--number", "161", "--comment=dup")
     assert r.code == 0, r.err  # it closed: success, with what didn't happen
-    assert r.out["summary"] == "closed voyager-web#161" and r.out["commented"] is False
+    assert r.out["summary"] == "closed web#161" and r.out["commented"] is False
     assert r.out["warning"].startswith("closed, but the comment didn't post: gh api failed")
 
 
@@ -1296,17 +1296,17 @@ def test_app_token_reads_and_merges_an_org_pr_by_someone_else(gh: FakeGh) -> Non
     """An App-minted token (``ghs_``) on an org repo, a PR the token's owner didn't open:
     pr, pr_diff and merge_pr work exactly as with a person's token."""
     secrets = app_gh(gh)
-    gh.state["prs"] = {f"{DORI}#159": {**view(159), "author": {"login": "bob"},
-                                       "url": f"https://github.com/{DORI}/pull/159"}}  # fmt: skip
-    gh.state["api"] = {f"repos/{DORI}/pulls/159/files": [diff_file("a.ts", "+a")]}
-    shown = gh.run("pr", "--repo", DORI, "--number", "159", secrets=secrets)
+    gh.state["prs"] = {f"{ACME}#159": {**view(159), "author": {"login": "bob"},
+                                       "url": f"https://github.com/{ACME}/pull/159"}}  # fmt: skip
+    gh.state["api"] = {f"repos/{ACME}/pulls/159/files": [diff_file("a.ts", "+a")]}
+    shown = gh.run("pr", "--repo", ACME, "--number", "159", secrets=secrets)
     assert shown.code == 0, shown.err
     assert shown.out["author"] == "bob" and shown.out["ci"] == "passing"
-    assert gh.run("pr_diff", "--repo", DORI, "--number", "159", secrets=secrets).code == 0
-    merged = gh.run("merge_pr", "--repo", DORI, "--number", "159", "--head-sha", HEAD,
+    assert gh.run("pr_diff", "--repo", ACME, "--number", "159", secrets=secrets).code == 0
+    merged = gh.run("merge_pr", "--repo", ACME, "--number", "159", "--head-sha", HEAD,
                     secrets=secrets)  # fmt: skip
     assert merged.code == 0, merged.err
-    assert merged.out["summary"] == "merged voyager-web#159 (squash) at a1b2c3d"
+    assert merged.out["summary"] == "merged web#159 (squash) at a1b2c3d"
     assert all(c["token_ok"] for c in gh.calls())
     assert APP_TOKEN not in shown.stdout + merged.stdout
 
@@ -1324,12 +1324,12 @@ def test_app_token_has_no_person_for_my_prs(gh: FakeGh) -> None:
 
 def test_app_token_with_an_author_searches_for_that_person(gh: FakeGh) -> None:
     secrets = app_gh(gh)
-    (gh.data / "config.json").write_text(json.dumps({"author": "bob", "repos": [DORI]}))
-    gh.state["mine"] = [pr_node(159, "a" * 40, repo=DORI, contexts=[check("ci")])]
+    (gh.data / "config.json").write_text(json.dumps({"author": "bob", "repos": [ACME]}))
+    gh.state["mine"] = [pr_node(159, "a" * 40, repo=ACME, contexts=[check("ci")])]
     r = gh.run("prs", secrets=secrets)
     assert r.code == 0, r.err
     assert r.out["summary"] == "1 open PRs, 0 failing CI, 0 awaiting your review"
-    assert f"repo:{DORI} author:bob" in " ".join(gh.calls()[0]["argv"])
+    assert f"repo:{ACME} author:bob" in " ".join(gh.calls()[0]["argv"])
 
 
 def test_app_token_health_lists_installation_repos(gh: FakeGh) -> None:

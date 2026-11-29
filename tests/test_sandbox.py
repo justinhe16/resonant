@@ -640,7 +640,7 @@ def test_cli_check_with_the_guard_off_skips_every_probe_and_says_so() -> None:
 
 
 def test_git_is_started_through_an_exec_script_not_a_symlink(tmp_path: Path) -> None:
-    # Cori 2026-11-25: Xcode's git, symlinked into <run>/bin, looked for git-remote-https in
+    # Team 2026-11-25: Xcode's git, symlinked into <run>/bin, looked for git-remote-https in
     # <run>/libexec/git-core and every https push failed.
     params = params_in(tmp_path)
     prepare_dirs(params)

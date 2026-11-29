@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -164,11 +167,11 @@ def test_instances_default_to_personal_with_the_global_channels():
     assert s.slack_webhooks == {}
 
 
-def test_cori_with_her_slack_webhook_routes_to_ntfy_and_slack():
-    s = load({**BASE, "RELAY_INSTANCES": "resonant, cori", "SLACK_WEBHOOK_CORI": SLACK})
-    assert s.instances == ("resonant", "cori")
+def test_team_with_its_slack_webhook_routes_to_ntfy_and_slack():
+    s = load({**BASE, "RELAY_INSTANCES": "resonant, team", "SLACK_WEBHOOK_TEAM": SLACK})
+    assert s.instances == ("resonant", "team")
     assert s.channels_for("resonant") == ("ntfy",)
-    assert s.channels_for("cori") == ("ntfy", "slack")
+    assert s.channels_for("team") == ("ntfy", "slack")
     assert SLACK in s.secrets()
     assert "slack-secret-3" not in repr(s)
 
@@ -177,48 +180,65 @@ def test_explicit_notify_list():
     s = load(
         {
             **BASE,
-            "RELAY_INSTANCES": "resonant,cori",
-            "SLACK_WEBHOOK_CORI": SLACK,
-            "RELAY_NOTIFY_CORI": "ntfy,slack",
+            "RELAY_INSTANCES": "resonant,team",
+            "SLACK_WEBHOOK_TEAM": SLACK,
+            "RELAY_NOTIFY_TEAM": "ntfy,slack",
         }
     )
-    assert s.channels_for("cori") == ("ntfy", "slack")
-    s = load({**BASE, "RELAY_INSTANCES": "resonant,cori", "RELAY_NOTIFY_CORI": "ntfy"})
-    assert s.channels_for("cori") == ("ntfy",)
+    assert s.channels_for("team") == ("ntfy", "slack")
+    s = load({**BASE, "RELAY_INSTANCES": "resonant,team", "RELAY_NOTIFY_TEAM": "ntfy"})
+    assert s.channels_for("team") == ("ntfy",)
+
+
+def test_instances_parse_from_the_environment_alone(monkeypatch: pytest.MonkeyPatch):
+    """PER-358: fly.toml's [env] names no instance; `fly secrets set RELAY_INSTANCES=…
+    RELAY_NOTIFY_<NAME>=…` reaches the relay as plain environment variables."""
+    fly = tomllib.loads((Path(__file__).resolve().parents[1] / "fly.toml").read_text())
+    assert not [k for k in fly["env"] if k.startswith(("RELAY_INSTANCES", "RELAY_NOTIFY_"))]
+    for key in list(os.environ):
+        if key.startswith(("RELAY_", "SLACK_WEBHOOK_", "NTFY_", "SUPABASE_", "WEBHOOK_")):
+            monkeypatch.delenv(key)
+    secrets = {"RELAY_INSTANCES": "resonant,team", "RELAY_NOTIFY_TEAM": "ntfy,slack"}
+    for key, value in {**fly["env"], **BASE, **secrets, "SLACK_WEBHOOK_TEAM": SLACK}.items():
+        monkeypatch.setenv(key, value)
+    s = load(os.environ)
+    assert s.instances == ("resonant", "team")
+    assert s.channels_for("resonant") == ("ntfy",)
+    assert s.channels_for("team") == ("ntfy", "slack")
 
 
 def test_missing_slack_secret_only_means_no_slack():
-    s = load({**BASE, "RELAY_INSTANCES": "resonant,cori"})
-    assert s.channels_for("cori") == ("ntfy",)
+    s = load({**BASE, "RELAY_INSTANCES": "resonant,team"})
+    assert s.channels_for("team") == ("ntfy",)
 
 
 def test_a_slack_webhook_for_an_unwatched_instance_is_ignored():
-    s = load({**BASE, "SLACK_WEBHOOK_CORI": SLACK})
+    s = load({**BASE, "SLACK_WEBHOOK_TEAM": SLACK})
     assert s.instances == ("resonant",) and s.slack_webhooks == {}
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        {"RELAY_INSTANCES": "Cori!"},
-        {"RELAY_INSTANCES": "resonant,9cori"},
-        {"RELAY_INSTANCES": "resonant,cori", "SLACK_WEBHOOK_CORI": "http://hooks.slack.com/x"},
-        {"RELAY_INSTANCES": "resonant,cori", "SLACK_WEBHOOK_CORI": "https://evil.example/x"},
+        {"RELAY_INSTANCES": "Team!"},
+        {"RELAY_INSTANCES": "resonant,9team"},
+        {"RELAY_INSTANCES": "resonant,team", "SLACK_WEBHOOK_TEAM": "http://hooks.slack.com/x"},
+        {"RELAY_INSTANCES": "resonant,team", "SLACK_WEBHOOK_TEAM": "https://evil.example/x"},
         {
-            "RELAY_INSTANCES": "resonant,cori",
-            "SLACK_WEBHOOK_CORI": "https://hooks.slack.com.evil/x",
+            "RELAY_INSTANCES": "resonant,team",
+            "SLACK_WEBHOOK_TEAM": "https://hooks.slack.com.evil/x",
         },
-        {"RELAY_INSTANCES": "resonant,cori", "SLACK_WEBHOOK_CORI": "https://u:p@hooks.slack.com/x"},
-        {"RELAY_INSTANCES": "resonant,cori", "SLACK_WEBHOOK_CORI": "https://hooks.slack.com:abc/x"},
+        {"RELAY_INSTANCES": "resonant,team", "SLACK_WEBHOOK_TEAM": "https://u:p@hooks.slack.com/x"},
+        {"RELAY_INSTANCES": "resonant,team", "SLACK_WEBHOOK_TEAM": "https://hooks.slack.com:abc/x"},
         {
-            "RELAY_INSTANCES": "resonant,cori",
-            "SLACK_WEBHOOK_CORI": "https://hooks.slack.com:99999/x",
+            "RELAY_INSTANCES": "resonant,team",
+            "SLACK_WEBHOOK_TEAM": "https://hooks.slack.com:99999/x",
         },
-        {"RELAY_INSTANCES": "resonant,cori", "SLACK_WEBHOOK_CORI": "https://[hooks.slack.com/x"},
-        {"RELAY_INSTANCES": "resonant,cori", "RELAY_NOTIFY_CORI": "ntfy,slack"},  # no URL
-        {"RELAY_INSTANCES": "resonant,cori", "RELAY_NOTIFY_CORI": "pager"},
-        {"RELAY_INSTANCES": "resonant,cori", "RELAY_NOTIFY_CORI": "webhook"},  # no WEBHOOK_URL
-        {"RELAY_INSTANCES": "resonant,cori", "RELAY_NOTIFY_CORI": " , "},
+        {"RELAY_INSTANCES": "resonant,team", "SLACK_WEBHOOK_TEAM": "https://[hooks.slack.com/x"},
+        {"RELAY_INSTANCES": "resonant,team", "RELAY_NOTIFY_TEAM": "ntfy,slack"},  # no URL
+        {"RELAY_INSTANCES": "resonant,team", "RELAY_NOTIFY_TEAM": "pager"},
+        {"RELAY_INSTANCES": "resonant,team", "RELAY_NOTIFY_TEAM": "webhook"},  # no WEBHOOK_URL
+        {"RELAY_INSTANCES": "resonant,team", "RELAY_NOTIFY_TEAM": " , "},
     ],
 )
 def test_bad_instance_settings(change: dict[str, str]):
@@ -231,8 +251,8 @@ def test_slack_errors_never_echo_the_url():
         load(
             {
                 **BASE,
-                "RELAY_INSTANCES": "resonant,cori",
-                "SLACK_WEBHOOK_CORI": "http://hooks.slack.com/services/slack-secret-4",
+                "RELAY_INSTANCES": "resonant,team",
+                "SLACK_WEBHOOK_TEAM": "http://hooks.slack.com/services/slack-secret-4",
             }
         )
     assert "slack-secret-4" not in str(e.value)

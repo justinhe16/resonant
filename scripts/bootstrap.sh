@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Take a fresh Mac to a running Resonant daemon in one command:
 #
-#   git clone https://github.com/justinhe16/resonant && cd resonant && scripts/bootstrap.sh
+#   git clone https://github.com/alice/resonant && cd resonant && scripts/bootstrap.sh
 #
 # Idempotent: safe to re-run. It never overwrites existing config in ~/.resonant.
 # Flags:

@@ -29,7 +29,7 @@ at call time: the runner is built after the tools are registered) and return cod
   ``headline``, the step, the last few commands (redacted at write time, cleaned and
   clipped), the last text, the ``did:`` list with detected side effects, and seconds since
   the last event. No ``code``: ``repo``'s latest run, else the only active run, else the most
-  recent (several active: "Which run? R4 dori, R6 trading."). ``/runs R4`` carries the same
+  recent (several active: "Which run? R4 acme, R6 trading."). ``/runs R4`` carries the same
   ``activity`` on ``list_runs``. No model is involved.
 - ``cancel_run{code}``: L3.
 - ``continue_run{code}``: L3 (PER-344). A failed run that a limit stopped (the time limit, the
@@ -245,7 +245,7 @@ RUN_ACTIVITY = ToolSpec(
         "What a Claude run is doing right now, from its transcript: the current step, its "
         "last few commands, its last words, side effects seen in its commands and how long "
         "since it last did anything. For 'what's R4 doing', 'status on the trading run', "
-        "'is the dori worker stuck'. Give `code` (R4), or `repo` for that repo's latest run, "
+        "'is the acme worker stuck'. Give `code` (R4), or `repo` for that repo's latest run, "
         "or neither for the only active run. Read only."
     ),
     args_schema={
@@ -372,7 +372,7 @@ def specs_for(ctx: BuiltinContext) -> tuple[ToolSpec, ...]:
 
 def summary_action(conn: sqlite3.Connection, intent: Intent) -> str | None:
     """The approval and dry-run heading for ``merge_run`` (matched by registry identity):
-    ``merge R7: PR #41 in dori https://github.com/o/dori/pull/41, changes Makefile``, built from
+    ``merge R7: PR #41 in acme https://github.com/o/acme/pull/41, changes Makefile``, built from
     the run's row. None for another tool or a run that isn't there."""
     if intent.extension is not None or intent.tool != MERGE_RUN.name:
         return None

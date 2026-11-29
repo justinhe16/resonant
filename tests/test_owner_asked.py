@@ -81,7 +81,7 @@ def gate(db: sqlite3.Connection) -> PolicyGate:
 
 def _run(db: sqlite3.Connection, ask: str, pr: int, repo: str = "site") -> str:
     if repos_store.find(db, repo) is None:
-        repos_store.add(db, f"justinhe16/{repo}", base="main", source="test", name=repo)
+        repos_store.add(db, f"alice/{repo}", base="main", source="test", name=repo)
     run = runs_store.create(db, repo=repo, ask=ask, principal=OWNER, session_id=f"s-{pr}",
                             max_seconds=60)  # fmt: skip
     runs_store.update(db, run.code, status="ready", pr_number=pr, head_sha="a" * 40,

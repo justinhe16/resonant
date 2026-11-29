@@ -156,7 +156,7 @@ function CredentialList({ group: g }: { group: CredentialGroup }) {
 const TONE_TEXT: Partial<Record<BadgeTone, string>> = { bad: "text-bad", warn: "text-warn-foreground" };
 
 /** The soonest credential expiries of each instance, side by side when there is more than one:
- * "Resonant: runner/claude_token 300d · Cori: runner/claude_token 364d (assumed)". */
+ * "Resonant: runner/claude_token 300d · Team: runner/claude_token 364d (assumed)". */
 export function Credentials({ groups, now }: { groups: CredentialGroup[]; now: number }) {
   return (
     <Section title="Credentials" explainer="credentials">

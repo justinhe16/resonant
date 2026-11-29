@@ -97,7 +97,7 @@ def principals() -> Principals:
     return Principals(
         principals={
             OWNER: Principal(role="owner", identities=("imessage:+15550000000",)),
-            MEMBER: Principal(identities=("imessage:+15551111111",), grants={"dori": ("request",)}),
+            MEMBER: Principal(identities=("imessage:+15551111111",), grants={"acme": ("request",)}),
         }
     )
 
@@ -118,7 +118,7 @@ def registry() -> ToolRegistry:
     reg = ToolRegistry()
     for spec in BUILTIN_SPECS:
         reg.register(spec)
-    reg.register(_ext_tool("deploy_status", "dori"))  # not in any Phase 1 intent toolset
+    reg.register(_ext_tool("deploy_status", "acme"))  # not in any Phase 1 intent toolset
     return reg
 
 
@@ -280,7 +280,7 @@ def test_match_fast_path(text: str, command: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "what's the status of the dori deploy",
+        "what's the status of the acme deploy",
         "status of my tasks please",
         "ping me tomorrow",
         # Plain words go to the brain (triage), not a keyword.

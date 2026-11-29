@@ -197,10 +197,10 @@ async def test_check_ok_or_denied(
     tmp_path: Path, db: sqlite3.Connection, answer: str, rc: int, summary: str | None
 ) -> None:
     trust = Trust(answer)
-    h = rig(tmp_path, db, "--check", "Dori-API:deploy:deploy to prod", trust=trust)
+    h = rig(tmp_path, db, "--check", "Acme-API:deploy:deploy to prod", trust=trust)
     code = await start(h)
     await h.drain()
-    assert trust.calls == [("R1", "dori-api", "deploy", False, 0.0, "deploy to prod")]
+    assert trust.calls == [("R1", "acme-api", "deploy", False, 0.0, "deploy to prod")]
     [call] = cli_calls(h)
     assert call["rc"] == rc and call["out"].startswith(answer)
     run = h.run(code)
@@ -347,9 +347,9 @@ def test_parse_request_validates() -> None:
         {"cmd": "note", "text": "n", "urgent": "yes"},
         {"cmd": "rm"},
         {"cmd": "request", "tool": "prod_deploy"},  # no extension
-        {"cmd": "request", "tool": "dori.prod_deploy", "args": ["commit=abc"]},
-        {"cmd": "request", "tool": "dori.prod_deploy", "args": {"commit": 1}},
-        {"cmd": "request", "tool": "dori.prod_deploy", "reason": "x" * 400},
+        {"cmd": "request", "tool": "acme.prod_deploy", "args": ["commit=abc"]},
+        {"cmd": "request", "tool": "acme.prod_deploy", "args": {"commit": 1}},
+        {"cmd": "request", "tool": "acme.prod_deploy", "reason": "x" * 400},
         [],
     ]
     for bad in bads:
@@ -358,9 +358,9 @@ def test_parse_request_validates() -> None:
 
 
 def test_parse_request_reads_a_tool_request() -> None:
-    req = {"cmd": "request", "tool": " dori.prod_deploy ", "args": {"commit": "abc"},
+    req = {"cmd": "request", "tool": " acme.prod_deploy ", "args": {"commit": "abc"},
            "reason": " hotfix "}  # fmt: skip
-    assert parse_request(req) == ToolRequest("dori", "prod_deploy", (("commit", "abc"),), "hotfix")
+    assert parse_request(req) == ToolRequest("acme", "prod_deploy", (("commit", "abc"),), "hotfix")
     assert parse_request({"cmd": "request", "tool": "a.b"}) == ToolRequest("a", "b")
 
 
@@ -369,7 +369,7 @@ async def test_the_shims_request_lists_tools_and_sends_key_values(tmp_path: Path
     k=v`` pairs and ``--reason`` reach the socket as a ``ToolRequest``."""
     ctl = worker_cli.make_ctl_dir(tmp_path / "w", "R1")
     token = worker_cli.write_token(ctl)
-    tools = [("dori.prod_deploy", "Deploy DORI to production.")]
+    tools = [("acme.prod_deploy", "Deploy ACME to production.")]
     shim = worker_cli.write_shim(tmp_path / "bin", ctl, 5.0, sys.executable, requestable=tools)
 
     def run(*argv: str) -> subprocess.CompletedProcess[str]:
@@ -377,8 +377,8 @@ async def test_the_shims_request_lists_tools_and_sends_key_values(tmp_path: Path
 
     helped = await asyncio.to_thread(run, "request", "--help")
     assert helped.returncode == 0
-    assert "dori.prod_deploy  Deploy DORI to production." in helped.stdout
-    bad = await asyncio.to_thread(run, "request", "dori.prod_deploy", "--arg", "commit")
+    assert "acme.prod_deploy  Deploy ACME to production." in helped.stdout
+    bad = await asyncio.to_thread(run, "request", "acme.prod_deploy", "--arg", "commit")
     assert bad.returncode == 2 and "key=value" in bad.stdout
     seen: list[Request] = []
 
@@ -390,13 +390,13 @@ async def test_the_shims_request_lists_tools_and_sends_key_values(tmp_path: Path
     await server.start()
     try:
         done = await asyncio.to_thread(
-            run, "request", "dori.prod_deploy", "--arg", "commit=a=b", "--arg", "build=7",
+            run, "request", "acme.prod_deploy", "--arg", "commit=a=b", "--arg", "build=7",
             "--reason", "hotfix",
         )  # fmt: skip
     finally:
         await server.close()
     assert (done.returncode, done.stdout.strip()) == (0, "Approved by Bob: Done.")
-    assert seen == [ToolRequest("dori", "prod_deploy", (("commit", "a=b"), ("build", "7")),
+    assert seen == [ToolRequest("acme", "prod_deploy", (("commit", "a=b"), ("build", "7")),
                                 "hotfix")]  # fmt: skip
     none_here = worker_cli.shim_text(ctl, 5.0, sys.executable)
     assert "REQUESTABLE = []" in none_here

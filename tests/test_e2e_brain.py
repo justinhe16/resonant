@@ -52,7 +52,7 @@ principals:
 """
 FAKE_CLAUDE = Path(__file__).parent / "fakes" / "claude"
 TOKEN = "sk-ant-oat01-FAKETOKENVALUE0123456789"
-ANSWER = "Mycelium is in ~/code/mycelium."  # PER-256: no "Claude: " prefix
+ANSWER = "Finances is in ~/code/finances."  # PER-256: no "Claude: " prefix
 READS = ["list_dir", "read_file", "read_transcript", "recent_changes", "search", "tail_log"]
 GREETING = {"handler": "local", "kind": "general", "message_type": "greeting", "say": "Hey there!"}
 NEWS = {"handler": "local", "kind": "general", "message_type": "news_check", "say": ""}
@@ -272,7 +272,7 @@ async def test_a_question_goes_to_claude_whose_answer_is_the_only_message(
     resonant_home: Path, chat: FakeChatDB, tmp_path: Path
 ) -> None:
     async with start(resonant_home, chat, tmp_path) as b:
-        assert await b.say("where is mycelium?") == [ANSWER]
+        assert await b.say("where is finances?") == [ANSWER]
         await asyncio.sleep(0.2)
         assert len(b.osa.sent) == 1  # fast: no ack, no "Claude: " prefix, no second text
         (task,) = b.brain_tasks()
@@ -321,7 +321,7 @@ async def test_claude_off_says_so_instead_of_answering(
     resonant_home: Path, chat: FakeChatDB, tmp_path: Path
 ) -> None:
     async with start(resonant_home, chat, tmp_path, ask={"enabled": False}) as b:
-        assert await b.say("where is mycelium?") == [UNAVAILABLE_REPLY]
+        assert await b.say("where is finances?") == [UNAVAILABLE_REPLY]
         (task,) = b.brain_tasks()
         assert b.result(task)["refused"] == "off"
 

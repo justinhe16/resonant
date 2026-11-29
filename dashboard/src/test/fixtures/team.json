@@ -4,8 +4,8 @@
   "taken_at": "2026-10-16T09:00:00Z",
   "version": "3ef397a1",
   "instance": {
-    "name": "cori",
-    "display_name": "Cori"
+    "name": "team",
+    "display_name": "Team"
   },
   "started_at": "2026-10-15T21:14:00Z",
   "last_tick": "2026-10-16T08:59:58Z",

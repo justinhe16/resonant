@@ -605,7 +605,7 @@ def build_stack(
         trust=trust,
         # GD-1: a worker's `resonant restart|update` runs the same ops as /restart and
         # /update, and the daemon's own checkout is the repo "resonant" (not with
-        # runner.self_repo false, PER-290: Cori registers no such repo)
+        # runner.self_repo false, PER-290: Team registers no such repo)
         self_ops=_worker_ops(conn, settings, components, owner_name),
         owner=owner_name,
         self_repo=settings.ops.repo_path if settings.runner.self_repo else None,

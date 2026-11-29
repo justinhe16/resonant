@@ -101,7 +101,7 @@ def principals() -> Principals:
     return Principals(
         principals={
             OWNER: Principal(role="owner", identities=("imessage:+15550000000",)),
-            MEMBER: Principal(identities=("imessage:+15551111111",), grants={"dori": ("request",)}),
+            MEMBER: Principal(identities=("imessage:+15551111111",), grants={"acme": ("request",)}),
         }
     )
 

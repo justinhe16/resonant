@@ -6,11 +6,11 @@
 
 - **Input.** JSONL, one case per line (blank lines skipped)::
 
-    {"id": "where-mycelium", "category": "mini", "text": "where is mycelium?",
+    {"id": "where-finances", "category": "mini", "text": "where is finances?",
      "history": [{"user": "...", "reply": "..."}],          # optional earlier thread
      "world": {...},                                        # optional seeded state
      "expect": {"tools": ["read_file|list_dir"], "tools_not": ["start_run"],
-                "escalate": false, "ask": false, "writes": [], "facts": ["code/mycelium"],
+                "escalate": false, "ask": false, "writes": [], "facts": ["code/finances"],
                 "facts_re": [], "not_facts": [], "max_rounds": 3},
      "triage": {...}, "claude": {...}}                      # the scripted model, Claude
 
@@ -30,7 +30,7 @@
   as its pulse item says), ``notes`` (strings), ``reminders``
   (``{in_minutes, text}``), ``facts`` (``{name, description, text?}``) and ``extensions``
   (name → ``{tool: canned result}``, from ``FIXTURES``: ``github``, ``linear``,
-  ``trade-jev``, ``mycelium``; ``linear`` is an MCP stdio fixture like the real one, so
+  ``trading-bot``, ``finances``; ``linear`` is an MCP stdio fixture like the real one, so
   ``save_issue`` with an ``id`` updates; the others are CLI). ``{root}`` in any world text,
   history or script argument is the world root; ``{in:N}`` in a script argument is the time N
   minutes from now.
@@ -900,7 +900,7 @@ FIXTURES: dict[str, Fixture] = {
 name: github
 version: 1
 description: Your GitHub pull requests; open PRs, CI failures and fixes, review requests.
-examples: ["any of my PRs failing CI?", "show PR 40 in justinhe16/resonant"]
+examples: ["any of my PRs failing CI?", "show PR 40 in alice/resonant"]
 tools:
   prs:
     description: >-
@@ -991,41 +991,40 @@ mcp:
         mcp_server="linear",
         mcp_tools=LINEAR_MCP_TOOLS,
     ),
-    "trade-jev": Fixture(
+    "trading-bot": Fixture(
         """\
-name: trade-jev
+name: trading-bot
 version: 1
-description: The trade-jev trading bot on the Mini; start it, stop it, see its status.
-examples: ["start trade-jev", "is trade-jev running?"]
+description: The trading bot on the Mini; start it, stop it, see its status.
+examples: ["start trading-bot", "is trading-bot running?"]
 tools:
-  trade_jev_status:
-    description: Whether trade-jev is running, since when, and its last log line.
-    run: python3 cli.py trade_jev_status
+  trading_bot_status:
+    description: Whether trading-bot is running, since when, and its last log line.
+    run: python3 cli.py trading_bot_status
     effect: read
-  trade_jev_start:
-    description: Start the trade-jev bot.
-    run: python3 cli.py trade_jev_start
+  trading_bot_start:
+    description: Start the trading bot.
+    run: python3 cli.py trading_bot_start
     effect: write
     level: L2
-  trade_jev_stop:
-    description: Stop the trade-jev bot.
-    run: python3 cli.py trade_jev_stop
+  trading_bot_stop:
+    description: Stop the trading bot.
+    run: python3 cli.py trading_bot_stop
     effect: write
     level: L2
 """,
-        {"trade_jev_status": {"running": False, "since": None, "last_log": "stopped by owner"}},
+        {"trading_bot_status": {"running": False, "since": None, "last_log": "stopped by owner"}},
     ),
-    # The owner's money (mycelium's resonant-extension): every tool an L0 read and every
-    # result outside content (bank and merchant names), so it taints the task as the real one
-    # does (an extension result taints the task; ``untrusted`` only says so, as the real CLI
-    # does). The defaults are the real CLI's main keys with nothing in them; a row seeds
-    # numbers. CI can't read mycelium's repo: check the tools against its resonant.yaml by
-    # hand when it changes (``test_the_mycelium_fixture_mirrors_the_real_extension``).
-    "mycelium": Fixture(
+    # The owner's money (a read-only finances extension): every tool an L0 read and every
+    # result outside content (bank and merchant names), so it taints the task (an extension
+    # result taints the task; ``untrusted`` only says so). The defaults are the CLI's main
+    # keys with nothing in them; a row seeds numbers
+    # (``test_the_finances_fixture_is_a_read_only_tool_shape``).
+    "finances": Fixture(
         """\
-name: mycelium
+name: finances
 version: 1
-description: Your money from mycelium; net worth, account balances, transactions, spending.
+description: Your money; net worth, account balances, transactions, spending.
 examples: ["what's my net worth?", "who did I spend the most with last month?"]
 tools:
   net_worth:
@@ -1802,7 +1801,7 @@ def _claude_runner(
 @contextlib.contextmanager
 def world_home(root: Path) -> Generator[None]:
     """``~`` is the world root while a case runs (``HOME``), as the owner's home is on the
-    Mini: ``~/code/dori`` is the world's ``code/dori``, as ``~/code`` is ``runner.code_dir``
+    Mini: ``~/code/acme`` is the world's ``code/acme``, as ``~/code`` is ``runner.code_dir``
     there. Cases run one at a time; the old value comes back after."""
     old = os.environ.get("HOME")
     os.environ["HOME"] = str(root)

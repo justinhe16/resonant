@@ -3,9 +3,9 @@
 The real daemon (router, gate, loop, ``ClaudeRunner``, worker CLI) as in
 ``test_e2e_channels``, over ``e2e.FakeChannel("slack", vouch=True)`` only, with a team:
 
-- alice (owner), bob (approver), carol (member: ``dori`` per-tool grants), and the workspace
+- alice (owner), bob (approver), carol (member: ``acme`` per-tool grants), and the workspace
   default (any unlisted ``slack:<id>`` the adapter vouches for: ``file_ticket`` only).
-- A tiny ``dori`` fixture extension with ``file_ticket`` (L3 write) and ``prod_deploy``
+- A tiny ``acme`` fixture extension with ``file_ticket`` (L3 write) and ``prod_deploy``
   (L2 write).
 
 Acceptance (the ticket's criteria):
@@ -59,28 +59,28 @@ principals:
   bob: {{role: approver, identities: ["slack:{BOB}"]}}
   carol:
     identities: ["slack:{CAROL}"]
-    grants: {{dori: {{request: [file_ticket, find_tickets]}}}}
-default: {{channel: slack, grants: {{dori: {{request: [file_ticket]}}}}}}
+    grants: {{acme: {{request: [file_ticket, find_tickets]}}}}
+default: {{channel: slack, grants: {{acme: {{request: [file_ticket]}}}}}}
 """
-DORI = """\
-name: dori
+ACME = """\
+name: acme
 version: 1
-description: DORI tickets and deploys (a test fixture).
+description: ACME tickets and deploys (a test fixture).
 tools:
   file_ticket:
-    description: File a DORI ticket.
+    description: File an ACME ticket.
     run: ./cli.py file {title}
     effect: write
     level: L3
     args: {title: string}
   prod_deploy:
-    description: Deploy DORI to production.
+    description: Deploy ACME to production.
     run: ./cli.py deploy {service}
     effect: write
     level: L2
     args: {service: string}
 """
-DORI_CLI = r"""
+ACME_CLI = r"""
 import json, sys
 print(json.dumps({"op": sys.argv[1], "arg": sys.argv[2], "ok": True}))
 """
@@ -95,7 +95,7 @@ async def team(
     mp: pytest.MonkeyPatch,
     extra: list[str] | None = None,
 ) -> AsyncGenerator[tuple[World, Daemon, FakeChannel]]:
-    """The daemon over the fake Slack adapter only (iMessage off), with the team and dori.
+    """The daemon over the fake Slack adapter only (iMessage off), with the team and acme.
     ``extra``: the fake worker's options (``--ask``, ``--check``)."""
     w = make_world(tmp_path, home, chat, mp, scenario="happy", runner_opts={"ask_block_s": 0.5},
                    extra=extra or [])  # fmt: skip
@@ -103,7 +103,7 @@ async def team(
     w.settings = w.settings.model_copy(update={"channels": ChannelsConfig()})
     conn = open_db(w.settings.db_path)
     try:
-        install_fixture(w.settings, conn, DORI, {"cli.py": DORI_CLI})
+        install_fixture(w.settings, conn, ACME, {"cli.py": ACME_CLI})
     finally:
         conn.close()
     fake = FakeChannel("slack", load_principals(home / "principals.yaml"), vouch=True)
@@ -158,9 +158,9 @@ async def test_members_file_tickets_but_never_deploy_or_start_work(
             user = Slack(fake, uid, name)
             if uid == STRANGER:
                 user.seen = len(user.texts())
-            filed = await user.say('/dori file_ticket "login is broken"')
+            filed = await user.say('/acme file_ticket "login is broken"')
             assert filed != NOT_ALLOWED and "file" in filed.lower(), filed
-            assert await user.say("/dori prod_deploy api") == NOT_ALLOWED
+            assert await user.say("/acme prod_deploy api") == NOT_ALLOWED
             assert await user.say(f"/run {REPO} fix the login bug") == WORK_LINE
             assert await user.say("/merge R1") == WORK_LINE
             assert await user.say("/kill") == NOT_ALLOWED
@@ -168,12 +168,12 @@ async def test_members_file_tickets_but_never_deploy_or_start_work(
             # Claude offers them only what they may request (no start_run, no prod_deploy)
             assert d.stack is not None and d.stack.brain is not None
             names = {(s.extension, s.name) for s in d.stack.brain.tools_for(name)}
-            assert ("dori", "file_ticket") in names and ("dori", "prod_deploy") not in names
+            assert ("acme", "file_ticket") in names and ("acme", "prod_deploy") not in names
             assert (None, "start_run") not in names and (None, "merge_run") not in names
         assert kv_get(d.conn, "paused") is False
         rows = d.conn.execute(
             "SELECT tool, decision FROM audit_log WHERE action = 'gate.evaluate' "
-            "AND extension = 'dori' ORDER BY id"
+            "AND extension = 'acme' ORDER BY id"
         ).fetchall()
         assert [(r["tool"], r["decision"]) for r in rows] == [("file_ticket", "Allow")] * 2
 
@@ -265,7 +265,7 @@ async def test_bob_has_no_admin_and_pauses_this_instance_only(
 ) -> None:
     async with team(tmp_path, resonant_home, chat, monkeypatch) as (_w, d, fake):
         bob = Slack(fake, BOB, "bob")
-        for admin in ("/update", "/ext list", "/ext run dori/x", "/pulse"):
+        for admin in ("/update", "/ext list", "/ext run acme/x", "/pulse"):
             assert await bob.say(admin) == NOT_ALLOWED, admin
 
         assert await bob.say("pause") == KILL_REPLY
@@ -288,7 +288,7 @@ async def test_bob_has_no_admin_and_pauses_this_instance_only(
 # --- PER-294: a run's questions and checks go to its thread ----------------------------------
 
 QUESTION = "Fix both READMEs or just the top one?"
-CHECK = "dori-api:deploy:deploy dori-api to prod"
+CHECK = "acme-api:deploy:deploy acme-api to prod"
 
 
 @pytest.mark.parametrize("answerer", [(BOB, "bob"), (ALICE, "alice")])

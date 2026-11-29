@@ -325,19 +325,19 @@ async def test_room_and_dm_outputs_reach_the_run(
 async def test_the_repo_is_gone_the_job_pauses_and_says_so(
     components: Components, db: sqlite3.Connection
 ) -> None:
-    repos_store.add(db, "own/dori", base="main", source="test", name="dori")
-    await add(components, db, repo="dori", output="room:digest")
-    repos_store.forget(db, "dori")
+    repos_store.add(db, "own/acme", base="main", source="test", name="acme")
+    await add(components, db, repo="acme", output="room:digest")
+    repos_store.forget(db, "acme")
     runner, ch = FakeRunner(db), Recorder()
     await tick(db, components, runner, ch, MONDAY_9)
     assert runner.calls == []
     job = store.get(db, "J1")
-    assert job is not None and job.state == "paused" and job.last_error == "its repo dori is gone"
+    assert job is not None and job.state == "paused" and job.last_error == "its repo acme is gone"
     assert ch.rooms == [
         (
             "digest",
             "J1 (check flaky CI and file tickets) paused itself: its repo "
-            "dori is gone. Resume it once the repo is back.",
+            "acme is gone. Resume it once the repo is back.",
         )
     ]
 

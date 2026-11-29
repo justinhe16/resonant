@@ -1,7 +1,7 @@
 """PER-269: one request per action.
 
 A run's merge check, the brain's ``merge_pr`` and a job each could open their own approval for
-one PR merge (mycelium PR #2: Y6 from R8's check, M6 from the brain). Now an action has one
+one PR merge (finances PR #2: Y6 from R8's check, M6 from the brain). Now an action has one
 identity (``gate.actions``), a second path points to the open request instead of asking again,
 and when the PR is merged or closed the open asks for it expire as ``obsolete``. The real
 PolicyGate, TrustChecks, Executor and ToolCore over the fake channel of
@@ -48,7 +48,7 @@ class Channel(PromptChannel):
         return SelfTestResult(True, "ok")
 
 
-SLUG = "justinhe16/mycelium"
+SLUG = "alice/finances"
 ARGS: dict[str, Any] = {"repo": SLUG, "number": 2, "head_sha": "ab" * 20}
 
 
@@ -74,7 +74,7 @@ def merge_pr(level: Level) -> ToolSpec:
 
 
 class H:
-    """A run (R1 on mycelium) whose worker can check, and a brain that can call merge_pr.
+    """A run (R1 on finances) whose worker can check, and a brain that can call merge_pr.
     ``level`` is merge_pr's: L2 asks (as installed), L3 runs at once (a standing allow)."""
 
     def __init__(self, db: sqlite3.Connection, level: Level = Level.L2) -> None:
@@ -102,10 +102,10 @@ class H:
         self.inbox = ApprovalInbox(db, principals=self.principals, gate=self.gate)
         self.checks = TrustChecks(db, self.channel, self.principals,
                                   approval_ttl_s=TTL_S, clock=self.clock, poll_s=0.001)  # fmt: skip
-        repo_store.add(db, SLUG, base="main", source="test", name="mycelium")
+        repo_store.add(db, SLUG, base="main", source="test", name="finances")
         tid = task_store.insert_task(db, NewTask(kind="run", runner="claude", priority=1))
         task_store.set_status(db, tid, "running")
-        run = runs_store.create(db, repo="mycelium", ask="x", principal=OWNER, session_id="s",
+        run = runs_store.create(db, repo="finances", ask="x", principal=OWNER, session_id="s",
                                 max_seconds=60)  # fmt: skip
         runs_store.update(db, run.code, task_id=tid, status="running")
         self.code = run.code
@@ -325,7 +325,7 @@ def test_a_batched_approval_is_left_to_its_batch(db: sqlite3.Connection) -> None
         ("merge PR #2", f"{SLUG}#2"),
         ("squash-merge pr 2 into main", f"{SLUG}#2"),
         ("merge pull request 7", f"{SLUG}#7"),
-        ("merge JUSTINHE16/Mycelium#5 too", f"{SLUG}#5"),
+        ("merge ALICE/Finances#5 too", f"{SLUG}#5"),
         ("merge other/repo#5 too", None),  # never another repo's PR
         ("merge it", None),  # no PR named and the run has none yet
     ],
@@ -350,7 +350,7 @@ def test_intent_identities(h: H) -> None:
     def intent(spec: ToolSpec, args: dict[str, Any]) -> Intent:
         return Intent.for_tool(spec, task_id="t", principal=OWNER, args=args)
 
-    act = action_ids.for_intent(h.db, intent(h.spec, ARGS | {"repo": "JUSTINHE16/Mycelium"}))
+    act = action_ids.for_intent(h.db, intent(h.spec, ARGS | {"repo": "ALICE/Finances"}))
     assert act is not None and act.key == f"github merge {SLUG}#2"
     assert action_ids.merged_by(intent(h.spec, ARGS)) == f"{SLUG}#2"
     assert action_ids.for_intent(h.db, intent(h.spec, ARGS | {"number": 0})) is None

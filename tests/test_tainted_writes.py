@@ -232,12 +232,12 @@ def staff_allowed(db: sqlite3.Connection) -> list[bool | None]:
 
 @pytest.mark.parametrize("principal", [OWNER, APPROVER])
 def test_allow_runs_an_untainted_staff_l2_write(db: sqlite3.Connection, principal: str) -> None:
-    """Bob's fresh "merge #159" and "move DORI-1 to In Review" run with no prompt."""
+    """Bob's fresh "merge #159" and "move ACME-1 to In Review" run with no prompt."""
     gate = _staff_gate(db)
-    merge = evaluate(db, gate, MERGE_PR, {"repo": "jhe/dori", "number": 159},
+    merge = evaluate(db, gate, MERGE_PR, {"repo": "alice/acme", "number": 159},
                      origin="inferred", principal=principal)  # fmt: skip
     assert isinstance(merge, Allow) and merge.unattended and merge.approval_id is None
-    save = evaluate(db, gate, SAVE_ISSUE, {"id": "DORI-1", "state": "In Review"},
+    save = evaluate(db, gate, SAVE_ISSUE, {"id": "ACME-1", "state": "In Review"},
                     origin="inferred", principal=principal)  # fmt: skip
     assert isinstance(save, Allow) and save.unattended
     rows = evaluated(db)
@@ -263,7 +263,7 @@ def test_allow_lifts_the_real_github_close_pr(
     gate = make_gate(db, tainted_writes="allow")
     spec = _github_spec("close_pr")
     gate.registry.register(spec)
-    args = {"repo": "jhe/dori", "number": 161, "comment": "Closing as a duplicate of #162."}
+    args = {"repo": "alice/acme", "number": 161, "comment": "Closing as a duplicate of #162."}
     d = evaluate(db, gate, spec, args, origin=origin, principal=principal)
     assert isinstance(d, Allow) and d.unattended and d.approval_id is None
     gate = make_gate(db, tainted_writes="ask")
@@ -275,9 +275,9 @@ def test_allow_lifts_the_real_github_close_pr(
 def test_ask_keeps_an_untainted_staff_l2_write_asking(db: sqlite3.Connection) -> None:
     """The default: the owner's fresh L2 asks and offers yes always, the audit row as before."""
     gate = _staff_gate(db, tainted_writes="ask")
-    d = evaluate(db, gate, MERGE_PR, {"repo": "jhe/dori", "number": 159}, origin="inferred")
+    d = evaluate(db, gate, MERGE_PR, {"repo": "alice/acme", "number": 159}, origin="inferred")
     assert isinstance(d, NeedsApproval) and d.allow_always and not d.require_code
-    assert asks(evaluate(db, gate, SAVE_ISSUE, {"id": "DORI-1"}, origin="inferred",
+    assert asks(evaluate(db, gate, SAVE_ISSUE, {"id": "ACME-1"}, origin="inferred",
                          principal=APPROVER))  # fmt: skip
     rows = evaluated(db)
     assert all("staff_allowed" not in r["detail"] and "tainted_allowed" not in r["detail"]

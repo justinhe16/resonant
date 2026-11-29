@@ -20,9 +20,9 @@ one, else of ``title``. So keep ``state`` coarse (bucket the PnL, leave timestam
 ``urgency`` is clamped to the ``report.max_urgency`` your manifest was approved for.
 
     from emit import report
-    report("dori/incident/inc-412", "Dori failing: checkout 5xx", urgency="urgent",
+    report("acme/incident/inc-412", "Acme failing: checkout 5xx", urgency="urgent",
            state={"status": "triaging"})
-    report("dori/incident/inc-412", "Dori recovered", state={"status": "resolved"}, clear=True)
+    report("acme/incident/inc-412", "Acme recovered", state={"status": "resolved"}, clear=True)
 
 ``quiet=True`` says there is nothing worth saying right now (every count is 0, an empty
 digest): Resonant closes the item without a word, so the briefing and the hourly pulse

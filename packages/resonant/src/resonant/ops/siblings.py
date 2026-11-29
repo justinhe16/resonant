@@ -10,7 +10,7 @@ reached only through what is already its own:
   next tick (``Scheduler.tick`` fires the pause hooks). Personal ``/resume`` runs ``resonant
   resume --if-by sibling:resonant``, which resumes the sibling only when that pause is the
   one in force: a pause an approver made on the sibling stays. A sibling whose CLI fails is
-  named in the reply ("Cori: couldn't pause (exit 1)"); personal is paused either way.
+  named in the reply ("Team: couldn't pause (exit 1)"); personal is paused either way.
 - **Deploys** (``tools.ops.Ops.update_resonant``): one pull and one sync for all; on a
   migration-bearing deploy every store is backed up first (``backup_store``, with the running
   code, before any daemon restarts on the new code); then each loaded sibling gets the restart

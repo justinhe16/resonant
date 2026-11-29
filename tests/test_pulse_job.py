@@ -97,7 +97,7 @@ async def test_not_scheduled_when_disabled_or_unreachable() -> None:
 
 async def test_sends_one_btw_message_with_changed_items_then_nothing() -> None:
     async with harness() as h:
-        report(h, "dori", "inc/1", "Dori recovered", clear=True, at=T9 - timedelta(minutes=30))
+        report(h, "acme", "inc/1", "Acme recovered", clear=True, at=T9 - timedelta(minutes=30))
         report(h, "trader", "pnl", "PnL -$1.8k today", at=T9 - timedelta(minutes=20))
         report(h, "low", "x", "wait for 8", urgency="low")
         out = await pulse(h, T9)
@@ -105,11 +105,11 @@ async def test_sends_one_btw_message_with_changed_items_then_nothing() -> None:
         assert h.channel.sent == [
             (
                 OWNER,
-                "btw:\n[dori] ✓ Dori recovered\n[trader] PnL -$1.8k today",
+                "btw:\n[acme] ✓ Acme recovered\n[trader] PnL -$1.8k today",
                 "pulse:2026-10-13:09",
             )
         ]
-        assert told(h, "trader", "pnl") and told(h, "dori", "inc/1")
+        assert told(h, "trader", "pnl") and told(h, "acme", "inc/1")
         assert not told(h, "low", "x")
         # An hour later nothing changed: nothing sent.
         out = await pulse(h, T9 + timedelta(hours=1))
@@ -125,10 +125,10 @@ async def test_urgent_held_items_come_first_with_a_marker_and_oldest_first() -> 
     async with harness() as h:
         report(h, "a", "k1", "older normal", at=T9 - timedelta(minutes=50))
         report(h, "a", "k2", "newer normal", at=T9 - timedelta(minutes=10))
-        report(h, "dori", "k", "Dori failing", urgency="urgent", at=T9 - timedelta(minutes=40))
+        report(h, "acme", "k", "Acme failing", urgency="urgent", at=T9 - timedelta(minutes=40))
         await pulse(h, T9)
         assert h.channel.texts() == [
-            "btw:\n[dori] 🔴 Dori failing\n[a] older normal\n[a] newer normal"
+            "btw:\n[acme] 🔴 Acme failing\n[a] older normal\n[a] newer normal"
         ]
 
 
@@ -151,7 +151,7 @@ async def test_skips_the_briefing_hour_and_keeps_items_for_the_next_pulse() -> N
 async def test_quiet_hours_hold_everything_until_six() -> None:
     async with harness() as h:
         report(h, "a", "k", "x", at=local(10, 13, 23))
-        report(h, "dori", "u", "held urgent", urgency="urgent", at=local(10, 13, 23))
+        report(h, "acme", "u", "held urgent", urgency="urgent", at=local(10, 13, 23))
         for hour in (0, 3, 5):
             out = await pulse(h, local(10, 14, hour))
             assert out == {"sent": False, "count": 0, "skipped": "quiet"}
@@ -184,10 +184,10 @@ async def test_paused_sends_nothing_and_resume_carries_what_changed_once() -> No
 async def test_muted_source_is_skipped_and_not_marked_told() -> None:
     async with harness() as h:
         report(h, "noisy", "k", "spam")
-        report(h, "dori", "k", "real")
+        report(h, "acme", "k", "real")
         notify.mute(h.db, "noisy", T9 + timedelta(hours=3), by=OWNER)
         await pulse(h, T9)
-        assert h.channel.texts() == ["btw:\n[dori] real"]
+        assert h.channel.texts() == ["btw:\n[acme] real"]
         assert not told(h, "noisy", "k")
 
 
@@ -316,22 +316,22 @@ async def test_an_approval_item_from_before_is_cleared_silently() -> None:
 
 async def test_briefing_updates_section_lists_open_items_and_marks_them_told() -> None:
     async with harness() as h:
-        report(h, "dori", "k", "Dori failing", urgency="urgent")
+        report(h, "acme", "k", "Acme failing", urgency="urgent")
         report(h, "trader", "pnl", "PnL -$1.8k")
         report(h, "github", "summary", "3 open PRs", urgency="low")
         report(h, "core", "approval/a7", "✋ A7 still waiting: x")  # core: never listed
-        report(h, "dori", "gone", "Dori recovered", clear=True)  # cleared: not listed
+        report(h, "acme", "gone", "Acme recovered", clear=True)  # cleared: not listed
         h.db.execute(  # one the owner already heard is left out (PER-350)
             "UPDATE pulse_items SET told_fingerprint = fingerprint WHERE key = 'summary'"
         )
         out = await bf.send_briefing(h.db, h.channel, OWNER, tz="America/Los_Angeles", now=T9)
         ((_, text, _),) = h.channel.sent
-        assert text == "Updates:\n[dori] 🔴 Dori failing\n[trader] PnL -$1.8k"
+        assert text == "Updates:\n[acme] 🔴 Acme failing\n[trader] PnL -$1.8k"
         assert "updates" in out["sections"]
         assert (
-            told(h, "dori", "k") and told(h, "trader", "pnl") and not told(h, "core", "approval/a7")
+            told(h, "acme", "k") and told(h, "trader", "pnl") and not told(h, "core", "approval/a7")
         )
-        assert not told(h, "dori", "gone")  # the held clear still rides the pulse
+        assert not told(h, "acme", "gone")  # the held clear still rides the pulse
         # Told and unchanged since: not listed again while they are open (PER-350).
         await bf.send_briefing(
             h.db,
@@ -474,10 +474,10 @@ async def test_briefing_rerun_same_day_with_a_new_item_does_not_mark_it() -> Non
 async def test_briefing_updates_skip_muted_sources_and_do_not_mark_them() -> None:
     async with harness() as h:
         report(h, "noisy", "k", "spam")
-        report(h, "dori", "k", "real")
+        report(h, "acme", "k", "real")
         notify.mute(h.db, "noisy", T9 + timedelta(hours=3), by=OWNER)
         await bf.send_briefing(h.db, h.channel, OWNER, tz=TZ, now=T9)
-        assert h.channel.texts() == ["Updates:\n[dori] real"]
+        assert h.channel.texts() == ["Updates:\n[acme] real"]
         assert not told(h, "noisy", "k")
 
 
@@ -498,7 +498,7 @@ def test_remention_delay_is_capped_at_half_the_approval_ttl() -> None:
 # --- Claude's voice (PER-273) ------------------------------------------------------------------
 
 KEY = "pulse.inflight:pulse:2026-10-13:09"
-PROSE = "R1 couldn't finish adding retries to the notion client in dori: its tests still fail."
+PROSE = "R1 couldn't finish adding retries to the notion client in acme: its tests still fail."
 
 
 class Flaky(FakeChannel):
@@ -515,7 +515,7 @@ class Flaky(FakeChannel):
 def failed_run(h: Harness, at: datetime = T9) -> str:
     """A worker that failed, the way the runner leaves it: a run row and its urgent item."""
     run = runs_store.create(
-        h.db, repo="dori", ask="add retries to the notion client", principal=OWNER,
+        h.db, repo="acme", ask="add retries to the notion client", principal=OWNER,
         session_id="s", max_seconds=600,
     )  # fmt: skip
     runs_store.update(h.db, run.code, status="running")
@@ -595,7 +595,7 @@ async def test_another_hours_unsent_voiced_text_is_finished_not_rewritten() -> N
 
 @pytest.mark.parametrize(
     "answer",
-    ["btw: R1 failed.", "R1 failed in dori. Want me to look?", "A different run entirely.", ""],
+    ["btw: R1 failed.", "R1 failed in acme. Want me to look?", "A different run entirely.", ""],
 )
 async def test_a_guard_miss_sends_exactly_the_code_built_pulse(answer: str) -> None:
     async with harness() as h:
@@ -652,7 +652,7 @@ async def test_extension_items_and_the_overflow_stay_code_built() -> None:
     async with harness() as h:
         code = failed_run(h)
         for n in range(8):
-            report(h, "dori", f"k{n}", f"incident {n} " + "x" * 150, at=T9 - timedelta(minutes=n))
+            report(h, "acme", f"k{n}", f"incident {n} " + "x" * 150, at=T9 - timedelta(minutes=n))
         expected = pj.preview(h.db, T9)
         assert expected is not None and "more" in expected.splitlines()[-1]
         script = Script(PROSE)
@@ -664,19 +664,19 @@ async def test_extension_items_and_the_overflow_stay_code_built() -> None:
         assert lines[0] == PROSE and lines[-1] == f"Needs you: a look at {code}."
         assert lines[-2].endswith(" more") and lines[-2].startswith("+")  # +N more, verbatim
         shown = [line for line in lines[1:-2]]
-        assert shown and all(line.startswith("[dori] ") for line in shown)  # [name] prefixes
+        assert shown and all(line.startswith("[acme] ") for line in shown)  # [name] prefixes
         assert len(text) <= pj.MAX_CHARS
-        untold = [n for n in range(8) if not told(h, "dori", f"k{n}")]
+        untold = [n for n in range(8) if not told(h, "acme", f"k{n}")]
         assert untold  # what did not fit waits for the next pulse
 
 
 async def test_a_pulse_of_only_extension_items_makes_no_call() -> None:
     async with harness() as h:
-        report(h, "dori", "k", "Dori recovered", clear=True)
+        report(h, "acme", "k", "Acme recovered", clear=True)
         script = Script(PROSE)
         use_voice(h, script)
         await pulse(h, T9)
-        assert h.channel.texts() == ["btw:\n[dori] ✓ Dori recovered"] and script.calls == 0
+        assert h.channel.texts() == ["btw:\n[acme] ✓ Acme recovered"] and script.calls == 0
 
 
 async def test_a_cancel_during_the_call_leaves_no_record_and_sends_nothing() -> None:
@@ -741,10 +741,10 @@ class RoomChannel(FakeChannel):
         return [t for _, t, _ in self.posts]
 
 
-def cori(h: Harness, *, room: str | None = "pulse") -> RoomChannel:
-    """Cori's settings: the heartbeat on (``room``) and her name; the hub with a room."""
+def team(h: Harness, *, room: str | None = "pulse") -> RoomChannel:
+    """Team's settings: the heartbeat on (``room``) and its name; the hub with a room."""
     h.settings.pulse.heartbeat.room = room
-    h.settings.instance.display_name = "Cori"
+    h.settings.instance.display_name = "Team"
     h.channel = RoomChannel()
     return h.channel
 
@@ -776,7 +776,7 @@ def running(h: Harness, n: int) -> list[str]:
     codes: list[str] = []
     for _ in range(n):
         run = runs_store.create(
-            h.db, repo="dori", ask="a private ask", principal=OWNER, session_id="s",
+            h.db, repo="acme", ask="a private ask", principal=OWNER, session_id="s",
             max_seconds=600,
         )  # fmt: skip
         runs_store.update(h.db, run.code, status="running")
@@ -787,7 +787,7 @@ def running(h: Harness, n: int) -> list[str]:
 async def test_heartbeat_off_leaves_the_pulse_job_unchanged() -> None:
     # golden: room null -> the same job, the same result, the same sends, no room post
     async with harness() as h:
-        ch = cori(h, room=None)
+        ch = team(h, room=None)
         report(h, "trader", "pnl", "PnL -$1.8k today", at=T9 - timedelta(minutes=20))
         job = pj.pulse_job(h.deps(ch), clock=h.clock)
         assert job is not None and job.runs_while_paused is False
@@ -802,7 +802,7 @@ async def test_heartbeat_off_leaves_the_pulse_job_unchanged() -> None:
 
 async def test_heartbeat_all_healthy_one_line_an_hour_with_runs_and_next_job() -> None:
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         codes = running(h, 2)
         registered_job(h, "J3", "0 14 * * *")
         registered_job(h, "J4", "0 10 * * *", state="paused")
@@ -813,7 +813,7 @@ async def test_heartbeat_all_healthy_one_line_an_hour_with_runs_and_next_job() -
         assert ch.posts == [
             (
                 "pulse",
-                f"✓ Cori up · healthy · running {codes[0]}, {codes[1]} · next job J3 at 14:00",
+                f"✓ Team up · healthy · running {codes[0]}, {codes[1]} · next job J3 at 14:00",
                 "heartbeat:2026-10-13:09",
             )
         ]
@@ -822,7 +822,7 @@ async def test_heartbeat_all_healthy_one_line_an_hour_with_runs_and_next_job() -
         for code in codes:
             runs_store.finish(h.db, code, "done", step="reply")
         await beat(h, local(10, 13, 15))
-        assert ch.beats()[-1] == "✓ Cori up · healthy · idle · next job J3 at Wed 14:00"
+        assert ch.beats()[-1] == "✓ Team up · healthy · idle · next job J3 at Wed 14:00"
         assert [k for _, _, k in ch.posts] == ["heartbeat:2026-10-13:09", "heartbeat:2026-10-13:15"]
         # recorded once per key as the room's system text, kind heartbeat
         rows = h.db.execute("SELECT principal, kind, ref, outside FROM system_texts").fetchall()
@@ -835,11 +835,11 @@ async def test_heartbeat_all_healthy_one_line_an_hour_with_runs_and_next_job() -
 async def test_heartbeat_without_registered_jobs_or_owner() -> None:
     # not owner-gated: no owner, pulse.enabled false -> still scheduled for the room
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         h.settings.pulse.enabled = False
         out = await beat(h, T9, owner=None)
         assert out["heartbeat"] == {"posted": True} and out["skipped"] == "unreachable"
-        assert ch.beats() == ["✓ Cori up · healthy · idle"] and ch.sent == []
+        assert ch.beats() == ["✓ Team up · healthy · idle"] and ch.sent == []
         # a hub without rooms and no owner pulse: nothing to schedule
         plain = CoreDeps(h.settings, h.db, h.components, FakeChannel(), None)
         assert pj.pulse_job(plain) is None
@@ -847,7 +847,7 @@ async def test_heartbeat_without_registered_jobs_or_owner() -> None:
 
 async def test_heartbeat_health_lines_approvals_and_cap() -> None:
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         since = local(10, 13, 8, 30)
         with atomic(h.db):
             kv_set(h.db, "health.model", {"state": "degraded", "since": iso(since),
@@ -857,7 +857,7 @@ async def test_heartbeat_health_lines_approvals_and_cap() -> None:
         approval(h.db, "A2", T9 - timedelta(minutes=5))
         await beat(h, T9)
         assert ch.beats() == [
-            "✓ Cori up · 2 checks degraded · idle\n"
+            "✓ Team up · 2 checks degraded · idle\n"
             "⚠ model: degraded since 08:30\n"
             "⚠ slack: degraded since 08:30\n"
             "Waiting: 2 approvals (oldest 40m)"
@@ -869,7 +869,7 @@ async def test_heartbeat_health_lines_approvals_and_cap() -> None:
                 kv_set(h.db, f"health.ext:noisy{i}", {"state": "degraded"})
         text = pj.heartbeat_text(h.db, h.settings, T9, paused=False)
         lines = text.splitlines()
-        assert lines[0].startswith("✓ Cori up · 8 checks degraded")
+        assert lines[0].startswith("✓ Team up · 8 checks degraded")
         assert sum(line.startswith("⚠ ") for line in lines) == 5
         assert "+3 more" in lines and len(text) < 500
 
@@ -877,35 +877,35 @@ async def test_heartbeat_health_lines_approvals_and_cap() -> None:
 async def test_heartbeat_lists_a_failing_secrets_row() -> None:
     # PER-313: an expired secret is a failing health row; the heartbeat shows it hourly
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         since = local(10, 13, 8, 30)
         with atomic(h.db):
             kv_set(h.db, "health.secrets", {"state": "failing", "since": iso(since),
                                             "detail": "expired: runner/claude_token"})  # fmt: skip
         await beat(h, T9)
-        assert ch.beats() == ["✓ Cori up · 1 check failing · idle\n⚠ secrets: failing since 08:30"]
+        assert ch.beats() == ["✓ Team up · 1 check failing · idle\n⚠ secrets: failing since 08:30"]
         with atomic(h.db):
             kv_set(h.db, "health.model", {"state": "degraded", "since": iso(since)})
         text = pj.heartbeat_text(h.db, h.settings, T9, paused=False)
-        assert text.startswith("✓ Cori up · 2 checks degraded or failing · idle\n")
+        assert text.startswith("✓ Team up · 2 checks degraded or failing · idle\n")
 
 
 async def test_heartbeat_posts_paused_and_skips_the_owner_step() -> None:
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         report(h, "trader", "pnl", "PnL -$1.8k today", at=T9 - timedelta(minutes=20))
         set_paused(h, True)
         out = await beat(h, T9)
         assert out == {
             "sent": False, "count": 0, "skipped": "paused", "heartbeat": {"posted": True},
         }  # fmt: skip
-        assert ch.beats() == ["⏸ Cori paused · healthy · idle"] and ch.sent == []
+        assert ch.beats() == ["⏸ Team paused · healthy · idle"] and ch.sent == []
         assert not told(h, "trader", "pnl")
 
 
 async def test_scheduler_runs_the_heartbeat_while_paused() -> None:
     async with harness(at=local(10, 13, 8, 59)) as h:
-        ch = cori(h)
+        ch = team(h)
         set_paused(h, True)
         s = Scheduler.from_components(
             h.settings, h.db, h.components, started_at=h.clock.now, channel=ch,
@@ -915,12 +915,12 @@ async def test_scheduler_runs_the_heartbeat_while_paused() -> None:
         s.jobs = tuple(j for j in s.jobs if j.core)
         assert [j.runs_while_paused for j in s.jobs] == [True]
         await h.tick(local(10, 13, 9, 0))
-        assert ch.beats() == ["⏸ Cori paused · healthy · idle"]
+        assert ch.beats() == ["⏸ Team paused · healthy · idle"]
 
 
 async def test_heartbeat_ignores_quiet_hours_unless_asked() -> None:
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         night = local(10, 14, 3)  # inside 00:00-06:00; the owner pulse is quiet
         report(h, "trader", "pnl", "PnL", at=night - timedelta(minutes=5))
         out = await beat(h, night)
@@ -934,14 +934,14 @@ async def test_heartbeat_ignores_quiet_hours_unless_asked() -> None:
 
 async def test_heartbeat_posts_in_the_briefing_hour() -> None:
     async with harness(briefing={"enabled": True, "at": "08:00"}) as h:
-        cori(h)
+        team(h)
         out = await beat(h, local(10, 13, 8))
         assert out["skipped"] == "briefing" and out["heartbeat"] == {"posted": True}
 
 
 async def test_heartbeat_restart_in_the_same_hour_posts_once() -> None:
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         await beat(h, T9)
         # a restart: a new job and a channel that forgot its dedupe keys (only the store knows)
         ch.keys.clear()
@@ -952,7 +952,7 @@ async def test_heartbeat_restart_in_the_same_hour_posts_once() -> None:
 
 async def test_heartbeat_room_missing_or_bot_removed_leaves_the_owner_pulse() -> None:
     async with harness() as h:
-        ch = cori(h, room="nowhere")  # not a configured room
+        ch = team(h, room="nowhere")  # not a configured room
         report(h, "trader", "pnl", "PnL -$1.8k today", at=T9 - timedelta(minutes=20))
         out = await beat(h, T9)
         assert out == {
@@ -973,7 +973,7 @@ async def test_heartbeat_room_missing_or_bot_removed_leaves_the_owner_pulse() ->
 
 async def test_owner_step_failure_still_beats() -> None:
     async with harness() as h:
-        ch = cori(h)
+        ch = team(h)
         report(h, "trader", "pnl", "PnL", at=T9 - timedelta(minutes=20))
 
         async def broken(*_a: Any, **_k: Any) -> MessageRef:

@@ -45,14 +45,14 @@ def write(path: Path, text: str | bytes) -> Path:
 def root(tmp_path: Path) -> Path:
     r = tmp_path / "code"
     write(r / "app" / "main.py", "".join(f"line {i}\n" for i in range(1, 31)))
-    write(r / "app" / "README.md", "hello mycelium\n")
+    write(r / "app" / "README.md", "hello finances\n")
     write(r / ".env", f"GITHUB_TOKEN={TOKEN}\n")
     return r.resolve()
 
 
 @pytest.fixture
 def outside(tmp_path: Path) -> Path:
-    return write(tmp_path / "outside" / "secret.txt", "mycelium outside\n").resolve()
+    return write(tmp_path / "outside" / "secret.txt", "finances outside\n").resolve()
 
 
 def scope_for(*roots: Path, deny: tuple[str, ...] = (), always: tuple[Path, ...] = ()) -> ReadScope:
@@ -81,7 +81,7 @@ def test_read_file_lines_offset_limit(root: Path) -> None:
 
 def test_home_relative_paths(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(root.parent))
-    assert read(scope_for(root), "~/code/app/README.md")["content"] == "1: hello mycelium"
+    assert read(scope_for(root), "~/code/app/README.md")["content"] == "1: hello finances"
 
 
 @pytest.mark.parametrize(
@@ -198,7 +198,7 @@ def test_default_scope_from_settings(tmp_path: Path) -> None:
         settings.principals_path,
     ):
         assert scope.denied(denied), denied
-    assert scope.inside(Path(os.path.realpath(tmp_path / "c")) / "dori" / "app.py")
+    assert scope.inside(Path(os.path.realpath(tmp_path / "c")) / "acme" / "app.py")
     assert scope.inside(Path(os.path.realpath(settings.logs_dir)) / "resonant.jsonl")
     assert scope.inside(Path(os.path.realpath(tmp_path / "state" / "runner" / "transcripts")))
     assert not scope.inside(Path(os.path.realpath(settings.home)) / "config.yaml")
@@ -317,7 +317,7 @@ def test_secret_split_by_the_line_clip_is_still_redacted(root: Path) -> None:
 async def test_long_lines_stay_fast(root: Path, tmp_path: Path) -> None:
     import time
 
-    evil = "a." * 100_000 + " mycelium"
+    evil = "a." * 100_000 + " finances"
     write(root / "evil.txt", evil + "\n")
     write(tmp_path / "logs" / "x.log", evil + "\n")
     write(tmp_path / "logs" / "resonant.jsonl", json.dumps({"event": evil}) + "\n")
@@ -377,14 +377,14 @@ def test_list_dir(root: Path, outside: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 async def test_search_python_walk(root: Path, outside: Path) -> None:
-    write(root / "app" / "notes.txt", f"mycelium (a.b) {TOKEN}\n")
-    write(root / "app" / "server.pem", "mycelium\n")
-    write(root / "app" / "blob.bin", b"mycelium\0\0")
-    write(root / ".hidden" / "x.txt", "mycelium\n")
-    write(root / "node_modules" / "x.txt", "mycelium\n")
+    write(root / "app" / "notes.txt", f"finances (a.b) {TOKEN}\n")
+    write(root / "app" / "server.pem", "finances\n")
+    write(root / "app" / "blob.bin", b"finances\0\0")
+    write(root / ".hidden" / "x.txt", "finances\n")
+    write(root / "node_modules" / "x.txt", "finances\n")
     (root / "app" / "out.txt").symlink_to(outside)
     scope = scope_for(root)
-    out = await files.search(scope, None, {"pattern": "mycelium"})
+    out = await files.search(scope, None, {"pattern": "finances"})
     assert out["engine"] == "python" and out["untrusted"] is True
     assert {(Path(h["path"]).name, h["line"]) for h in out["hits"]} == {
         ("README.md", 1),
@@ -394,9 +394,9 @@ async def test_search_python_walk(root: Path, outside: Path) -> None:
     assert TOKEN not in hit["text"] and "[redacted]" in hit["text"]
     # literal by default; regex on request; smart case
     assert (await files.search(scope, None, {"pattern": "(a.b)"}))["count"] == 1
-    assert (await files.search(scope, None, {"pattern": "Mycelium"}))["count"] == 0
+    assert (await files.search(scope, None, {"pattern": "Finances"}))["count"] == 0
     # glob, path to a file, limit
-    assert (await files.search(scope, None, {"pattern": "mycelium", "glob": "*.md"}))["count"] == 1
+    assert (await files.search(scope, None, {"pattern": "finances", "glob": "*.md"}))["count"] == 1
     one = await files.search(
         scope, None, {"pattern": "line", "path": str(root / "app" / "main.py")}
     )
@@ -409,13 +409,13 @@ async def test_search_python_walk(root: Path, outside: Path) -> None:
 
 async def test_search_nested_roots_searched_once(root: Path) -> None:
     scope = scope_for(root, root / "app")
-    out = await files.search(scope, None, {"pattern": "mycelium"})
+    out = await files.search(scope, None, {"pattern": "finances"})
     assert out["count"] == 1 and out["roots"] == [str(root)]
 
 
 async def test_search_walk_budget(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(files, "WALK_MAX_FILES", 0)
-    out = await files.search(scope_for(root), None, {"pattern": "mycelium"})
+    out = await files.search(scope_for(root), None, {"pattern": "finances"})
     assert out["partial"] == "the search budget ran out"
 
 
@@ -437,9 +437,9 @@ async def test_search_bad_args(root: Path, args: dict[str, Any]) -> None:
 async def test_search_with_ripgrep(root: Path, outside: Path, tmp_path: Path) -> None:
     argv_file = tmp_path / "argv.txt"
     lines = [
-        f"{root / 'app' / 'README.md'}\\0001:hello mycelium {TOKEN}",
-        f"{root / '.env'}\\0001:mycelium",
-        f"{outside}\\0001:mycelium outside",
+        f"{root / 'app' / 'README.md'}\\0001:hello finances {TOKEN}",
+        f"{root / '.env'}\\0001:finances",
+        f"{outside}\\0001:finances outside",
         "garbage line",
     ]
     rg = write(
@@ -449,18 +449,18 @@ async def test_search_with_ripgrep(root: Path, outside: Path, tmp_path: Path) ->
         + "".join(f"printf '{line}\\n'\n" for line in lines),
     )
     rg.chmod(rg.stat().st_mode | stat.S_IXUSR)
-    out = await files.search(scope_for(root), rg, {"pattern": "-mycelium", "glob": "*.md"})
+    out = await files.search(scope_for(root), rg, {"pattern": "-finances", "glob": "*.md"})
     assert out["engine"] == "rg"
     assert [(h["path"], h["line"]) for h in out["hits"]] == [(str(root / "app" / "README.md"), 1)]
     assert TOKEN not in out["hits"][0]["text"]
     argv = argv_file.read_text().splitlines()
     assert {"--no-config", "--fixed-strings", "--null", "--glob=*.md", "--glob=!.env*"} <= set(argv)
     assert argv.index("--glob=*.md") < argv.index("--glob=!.env*")  # the deny globs win
-    assert "--regexp=-mycelium" in argv and argv[-2:] == ["--", str(root)]
+    assert "--regexp=-finances" in argv and argv[-2:] == ["--", str(root)]
 
 
 async def test_search_missing_ripgrep_falls_back(root: Path, tmp_path: Path) -> None:
-    out = await files.search(scope_for(root), tmp_path / "no-rg", {"pattern": "mycelium"})
+    out = await files.search(scope_for(root), tmp_path / "no-rg", {"pattern": "finances"})
     assert out["engine"] == "python" and out["count"] == 1
 
 
@@ -603,7 +603,7 @@ def test_grant_only_on_builtin_l0_reads() -> None:
     with pytest.raises(ValidationError, match="member grant"):
         ToolSpec(name="w", effect=Effect.WRITE, grant="files")
     with pytest.raises(ValidationError, match="member grant"):
-        ToolSpec(name="r", effect=Effect.READ, extension="dori", source="ext:dori", grant="files")
+        ToolSpec(name="r", effect=Effect.READ, extension="acme", source="ext:acme", grant="files")
     with pytest.raises(ValidationError, match="member grant"):
         ToolSpec(name="r", effect=Effect.READ, level=Level.L1, secrets=("t",), grant="files")
     with pytest.raises(ValidationError):
@@ -618,7 +618,7 @@ def principals() -> Principals:
             "principals": {
                 "alice": {"role": "owner"},
                 "reader": {"grants": {"builtin:files": ["request"]}},
-                "cofounder": {"grants": {"dori": ["request", "approve"]}},
+                "cofounder": {"grants": {"acme": ["request", "approve"]}},
             }
         }
     )
@@ -678,7 +678,7 @@ async def test_registered_handlers(db: sqlite3.Connection, root: Path, tmp_path:
     h = components.handlers
     assert (await h[(None, "read_file")]({"path": str(root / "app" / "README.md")}))["content"]
     assert (await h[(None, "list_dir")]({"path": str(root)}))["count"] == 1
-    assert (await h[(None, "search")]({"pattern": "mycelium"}))["count"] == 1
+    assert (await h[(None, "search")]({"pattern": "finances"}))["count"] == 1
     assert (await h[(None, "tail_log")]({}))["lines"] == ["hi"]
     assert (await h[(None, "read_transcript")]({"code": "R1"}))["found"] is False
     for spec in files.SPECS:
@@ -694,7 +694,7 @@ def team_settings(resonant_home: Path, user_home: Path) -> Any:
     (resonant_home / "config.yaml").write_text(TEAM_EXAMPLE.read_text())
     write(user_home / "Documents" / "accounts.yaml", "account: acct-1\n")
     write(user_home / ".resonant" / "config.yaml", "dry_run: false\n")
-    write(user_home / "code" / "mycelium" / "README.md", "personal\n")
+    write(user_home / "code" / "finances" / "README.md", "personal\n")
     write(user_home / "team" / "code" / "web" / "README.md", "acme-web\n")
     return load_settings()
 
@@ -708,7 +708,7 @@ async def test_a_team_brain_reads_only_its_repos_and_refuses_personal_files(
     scope = ReadScope.from_settings(settings)
     assert "acme-web" in read(scope, "~/team/code/web/README.md")["content"]
     for path in ("~/Documents/accounts.yaml", "~/.resonant/config.yaml",
-                 "~/code/mycelium/README.md"):  # fmt: skip
+                 "~/code/finances/README.md"):  # fmt: skip
         with pytest.raises(ToolFailed, match="deny list"):
             read(scope, path)
         with pytest.raises(ToolFailed, match="deny list"):

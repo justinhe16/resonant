@@ -130,7 +130,7 @@ class FakeWorkers:
     answers: list[tuple[str, str, int | None]] = field(default_factory=list[Any])
     messages: list[tuple[str, str]] = field(default_factory=list[Any])
 
-    def run(self, code: str, *, repo: str = "dori", principal: str = OWNER,
+    def run(self, code: str, *, repo: str = "acme", principal: str = OWNER,
             status: str = "running", requested_by: str | None = None,
             thread: str | None = None) -> None:  # fmt: skip
         self.runs[code] = SimpleNamespace(
@@ -339,7 +339,7 @@ async def test_several_questions_the_brain_picks_when_sure(rig: Callable[..., Ri
     assert await r.free("ship it") == "→ R6 (Ship it?)"
     [system, user] = r.brain.calls[0]
     assert system["content"] == RELAY_SYSTEM
-    assert '- R4 (repo dori, asked 5 min ago): "Which DB?"' in user["content"]
+    assert '- R4 (repo acme, asked 5 min ago): "Which DB?"' in user["content"]
     assert user["content"].endswith("<message>ship it</message>")
 
 
@@ -571,7 +571,7 @@ async def test_a_status_question_is_never_an_answer(rig: Callable[..., Rig]) -> 
     r.workers.ask("R4", "Which DB?")
     assert await r.free("what's R4 doing") is None
     assert await r.free("status on the trading run") is None
-    assert await r.free("is the dori worker stuck?") is None
+    assert await r.free("is the acme worker stuck?") is None
     assert r.workers.answers == []
 
 
