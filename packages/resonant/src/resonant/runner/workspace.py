@@ -1681,6 +1681,36 @@ class Workspace:
             shown = state.lower() if re.fullmatch(r"[A-Z_]{1,20}", state) else "unreadable"
             raise MergeRefused(f"its merge state is {shown}, not clean")
 
+    async def pr_state(
+        self, repo_name: str, pr_number: int, secrets: RunnerSecrets
+    ) -> tuple[str, datetime | None]:
+        """A PR's state as GitHub has it now (``OPEN``, ``CLOSED`` or ``MERGED``) and when it
+        was merged or closed (None while open, or unreadable). Raises ``RunnerError`` when
+        GitHub can't be asked or prints something unreadable."""
+        repo = self._repo(repo_name)
+        viewed = await self._gh(
+            ["pr", "view", str(pr_number), "--repo", repo.slug, "--json",
+             "state,mergedAt,closedAt"],
+            secrets, app=(repo, APP_PRS),
+        )  # fmt: skip
+        if viewed.returncode != 0:
+            raise RunnerError(f"gh pr view failed: {viewed.stderr[-120:]}")
+        try:
+            pr = json.loads(viewed.stdout)
+            state = str(pr["state"]).upper()
+            raw = pr.get("mergedAt") if state == "MERGED" else pr.get("closedAt")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RunnerError("gh pr view printed something unreadable") from None
+        if state not in ("OPEN", "CLOSED", "MERGED"):
+            raise RunnerError("gh pr view printed something unreadable")
+        at: datetime | None = None
+        if isinstance(raw, str) and raw:
+            with contextlib.suppress(ValueError):
+                at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if at is not None and at.utcoffset() is None:
+                at = None
+        return state, at
+
     async def ci_state(self, repo_name: str, pr_number: int, secrets: RunnerSecrets) -> CiState:
         """The PR's checks: ``gh pr checks`` exits 0 (green), 8 (pending) or 1 (red, or none
         reported). PER-334: with no daemon token, through the GitHub App; and when the

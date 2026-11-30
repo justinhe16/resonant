@@ -24,7 +24,9 @@ Claude workers (docs/employee-plan.md). With the channel stack on, ``runner="cla
 registered by the wiring. Before the loop starts, the daemon calls ``ClaudeRunner.start()``:
 it ends every session process a crash left behind (matched by pid and start time), wipes
 leftover token dirs and hooks the kill switch, and only then does ``Loop.run`` resume tasks.
-The scheduler also gets the ``core/run-cleanup`` job (``runners.claude.cleanup_job``).
+The scheduler also gets the ``core/run-cleanup`` job (``runners.claude.cleanup_job``) and
+``core/run-pr-sync`` (``runners.claude.pr_sync_job``: ready runs whose PR was merged or closed
+on GitHub directly end as such).
 
 The gate is always the Phase 2 ``PolicyGate``; the startup line logs
 ``gate=policy dry_run=<bool>``.
@@ -59,7 +61,7 @@ from resonant.loop import Loop, SlotPool
 from resonant.loop.echo import EchoRunner
 from resonant.observability import configure_logging
 from resonant.runners.brain import BrainRunner
-from resonant.runners.claude import cleanup_job
+from resonant.runners.claude import cleanup_job, pr_sync_job
 from resonant.secrets import SecretStore
 from resonant.store.db import open_db, utcnow
 
@@ -152,7 +154,7 @@ class Daemon:
             self.state.components,
             started_at=self.state.started_at,
             channel=None if self.stack is None else self.stack.channel,
-            core_jobs=(*CORE_JOBS, cleanup_job),
+            core_jobs=(*CORE_JOBS, cleanup_job, pr_sync_job),
             panel_first_run_s=PANEL_FIRST_RUN_S,
             bridge=None if self.stack is None else self.stack.bridge,
         )

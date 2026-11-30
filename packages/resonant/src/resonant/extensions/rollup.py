@@ -48,10 +48,13 @@ merge from days ago isn't news.
 
 Activity: a running run's transcript (``<state>/transcripts/R<n>.jsonl``: every stream line,
 the worker's notes and commands included) or its start; a queued run's creation; a ``ready``
-run's end (its PR waits for the owner's merge). A run waiting (for the owner's answer, or a
-usage reset) is never a stall: the first is on the owner, the second on a clock. A PR's
-activity is the extension's ``active_at``: its ``updatedAt`` (commits, comments, reviews) or
-its latest check, whichever is later. A stall that began before the github extension was
+run's end (its PR waits for the owner's merge). A ``ready`` run's PR merged or closed on
+GitHub directly is caught by ``core/run-pr-sync`` (``ClaudeRunner.sync_ready_prs``, every
+10 minutes): the run becomes ``merged`` (or ``cancelled``), so the next refresh clears its
+stall and only open PRs stay ``Waiting on you to merge``. A run waiting (for the owner's
+answer, or a usage reset) is never a stall: the first is on the owner, the second on a
+clock. A PR's activity is the extension's ``active_at``: its ``updatedAt`` (commits, comments,
+reviews) or its latest check, whichever is later. A stall that began before the github extension was
 installed, or before the rollup first ran (kv ``rollup.activated_at``: an upgrade of an
 existing install), is written told, and a merge or review request stored before that is not
 news: state that existed before is never announced, like the notifier's baseline. PR data is
