@@ -264,6 +264,8 @@ def _convert(md: str, line: Callable[[str], str], *, fences: bool) -> str:
 
 
 def _mrkdwn_line(line: str) -> str:
+    if len(line) > LINE_MAX:  # the line rules (a heading's) would take quadratic time too
+        return escape(line)
     if _RULE.match(line):
         return "———"
     if m := _HEADING.match(line):
@@ -278,6 +280,8 @@ def _mrkdwn_line(line: str) -> str:
 
 
 def _plain_line(line: str) -> str:
+    if len(line) > LINE_MAX:  # the line rules (a heading's) would take quadratic time too
+        return escape(line)
     if _RULE.match(line):
         return "———"
     if m := _HEADING.match(line):

@@ -284,7 +284,7 @@ def test_pathological_input_converts_fast() -> None:
     # a run of backticks once backtracked for tens of seconds
     for md in [
         "`" * 12_000, "*a" * 6_000, "**" * 6_000, "[a](" * 3_000, "_a " * 4_000,
-        "[a" * 50_000, "*a " * 35_000, "**a " * 25_000,
+        "[a" * 50_000, "*a " * 35_000, "**a " * 25_000, "# a" + " " * 60_000 + "b",
     ]:  # fmt: skip
         start = time.monotonic()
         to_mrkdwn(format_markdown(md, LINK_BASE))
