@@ -103,7 +103,7 @@ def test_team_names_the_team_and_the_requester() -> None:
     assert text.startswith("You are Team (built on Resonant), the team's agent, answering in")
     assert "from: <Name> (<role>)" in text
     assert "answer that person and name them" in text
-    assert "short Slack-friendly text" in text
+    assert "short standard Markdown: bold the key fact or number" in text
     assert "the team" in brain_system(TEAM)
 
 

@@ -6,6 +6,11 @@ and records acks. ``FakeSlackTransport`` builds both and remembers the tokens it
 (so a test can check they never reach a log or an audit row). The envelope builders make
 the Socket Mode shapes Slack sends: ``mention``, ``message``, ``click``.
 
+PER-362: ``chat.postMessage`` and ``chat.update`` check ``blocks`` the way Slack does for what
+core sends: a list of objects of a known ``type`` (``KNOWN_BLOCKS``), a ``markdown`` block's
+``text`` a string, at most ``MD_MAX`` characters of markdown text in all; else
+``invalid_blocks`` (or ``msg_blocks_too_long``). ``Post.markdown`` is the markdown text posted.
+
 Usage::
 
     web, socket = FakeSlackWeb(team_id="T1", bot_user_id="UBOT"), FakeSlackSocket()
@@ -20,9 +25,9 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
-from resonant.gateway.slack.blocks import button_value
+from resonant.gateway.slack.blocks import MD_MAX, button_value
 from resonant.gateway.slack.client import (
     Envelope,
     EnvelopeHandler,
@@ -42,10 +47,44 @@ class Post:
     thread_ts: str | None
     ts: str
     blocks: list[dict[str, Any]] | None
+    unfurl_links: bool | None = None
+    unfurl_media: bool | None = None
 
     @property
     def buttons(self) -> bool:
         return any(b.get("type") == "actions" for b in self.blocks or [])
+
+    @property
+    def markdown(self) -> str | None:
+        """The ``markdown`` blocks' text (joined), or None when there is none."""
+        texts = [str(b["text"]) for b in self.blocks or [] if b.get("type") == "markdown"]
+        return "\n".join(texts) if texts else None
+
+
+KNOWN_BLOCKS = frozenset(
+    {"markdown", "section", "actions", "context", "header", "divider", "table", "rich_text",
+     "image"}
+)  # fmt: skip
+
+
+def check_blocks(method: str, raw: object) -> None:
+    """Raise ``SlackCallError`` the way Slack refuses ``blocks`` (see the module docstring)."""
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        raise SlackCallError(method, "invalid_blocks_format")
+    size = 0
+    for item in cast(list[Any], raw):
+        block = cast(dict[str, Any], item) if isinstance(item, dict) else None
+        if block is None or block.get("type") not in KNOWN_BLOCKS:
+            raise SlackCallError(method, "invalid_blocks")
+        if block["type"] == "markdown":
+            text = block.get("text")
+            if not isinstance(text, str) or not text:
+                raise SlackCallError(method, "invalid_blocks")
+            size += len(text)
+    if size > MD_MAX:
+        raise SlackCallError(method, "msg_blocks_too_long")
 
 
 @dataclass
@@ -88,14 +127,22 @@ class FakeSlackWeb:
             case "conversations.open":
                 return {"ok": True, "channel": {"id": "D" + str(args["users"])[1:]}}
             case "chat.postMessage":
+                check_blocks(method, args.get("blocks"))
                 ts = f"1800000000.{next(self._ts):06d}"
                 self.posts.append(
                     Post(
-                        args["channel"], args["text"], args.get("thread_ts"), ts, args.get("blocks")
+                        args["channel"],
+                        args["text"],
+                        args.get("thread_ts"),
+                        ts,
+                        args.get("blocks"),
+                        args.get("unfurl_links"),
+                        args.get("unfurl_media"),
                     )
                 )
                 return {"ok": True, "channel": args["channel"], "ts": ts}
             case "chat.update":
+                check_blocks(method, args.get("blocks"))
                 self.updates.append(dict(args))
                 return {"ok": True}
             case "chat.postEphemeral":
@@ -268,10 +315,12 @@ def click(
 
 
 __all__ = [
+    "KNOWN_BLOCKS",
     "FakeSlackSocket",
     "FakeSlackTransport",
     "FakeSlackWeb",
     "Post",
+    "check_blocks",
     "click",
     "mention",
     "message",

@@ -54,10 +54,15 @@ thread (listed in ``slack_threads``), else DMs the principal's first ``slack:`` 
 with no followed thread posts in that room instead, starting ``<@U…>`` (the principal), except
 when its thread is a DM's (that conversation stays in the DM). Never any other destination: an
 unknown principal, or one without a Slack identity, raises :class:`ChannelRefused` (audited
-``slack.send_refused``). Text is escaped and split at 3,000 characters (``" (i/n)"``); PR
-URLs and run codes become links (``blocks.format_text``). A 429 waits ``Retry-After`` once
-when it is at most 30s, else raises :class:`ChannelRateLimited`; any other failure raises
-:class:`ChannelSendError` with Slack's error code, never a body. Sends dedupe on
+``slack.send_refused``). PER-362: text goes as a ``markdown`` block (the brain's standard
+Markdown; PR URLs and run codes become Markdown links, ``blocks.format_markdown``) with a plain
+``text`` fallback for notifications (``blocks.fallback``), split at 12,000 characters
+(``" (i/n)"``); a block error (``BLOCK_ERRORS``) posts that part as converted mrkdwn
+(``blocks.to_mrkdwn``, 3,000-character parts) instead. Mention tokens stay as they are (Slack
+renders them inside the block). Core's posts never unfurl links or media. A 429 waits
+``Retry-After`` once when it is at most 30s, else raises :class:`ChannelRateLimited`; any
+other failure raises :class:`ChannelSendError` with Slack's error code, never a body. Sends
+dedupe on
 ``dedupe_key`` (kv ``slack.sent:<sha256>``, 7 days), like iMessage.
 
 **Rooms.** :meth:`post_room` posts only to a key of ``channels.slack.rooms``; any other key
@@ -162,7 +167,8 @@ WATCH_THREAD_PREFIX = "slack.watch_thread:"  # PER-299: threads a watcher's run 
 WATCH_THREAD_TTL = timedelta(days=14)
 LIST_PAGES = 5  # conversations.list pages looked at to find a channel by name
 _RATE_WINDOW = timedelta(minutes=1)
-# Slack's answers that mean "these blocks", not "this room": a room post then goes as text
+# Slack's answers that mean "these blocks", not "this room": a room post then goes as text, a
+# markdown block (PER-362) as converted mrkdwn
 BLOCK_ERRORS = frozenset(
     {
         "invalid_blocks",
@@ -938,29 +944,33 @@ class SlackChannel:
             if dedupe_key is not None and (prev := self._already_sent(dedupe_key)) is not None:
                 return prev
             channel, thread_ts, room = await self._target(principal, uid, thread, dedupe_key)
-            formatted = blocks.format_text(text, self.config.link_base)
+            md = blocks.format_markdown(text, self.config.link_base)
             if room is not None:  # PER-349: an unthreaded send in a room tags whom it is for
-                formatted = f"<@{uid}> {formatted}"
+                md = f"<@{uid}> {md}"
             # PER-320: notify the approvers, in the thread only (a copy that fell back to a
             # DM tags nobody: they get their own)
             elif prompt is not None and thread_ts and (tags := self._tags(prompt.mention)):
-                formatted = f"{tags}\n{formatted}"
-            chunks = [formatted] if prompt is not None else split_text(formatted, blocks.MAX_CHUNK)
+                md = f"{tags}\n{md}"
+            # PER-362: a reply is a markdown block; an approval prompt stays mrkdwn sections
+            chunks = [blocks.to_mrkdwn(md)] if prompt is not None else split_markdown(md)
             claude = outbound.is_claude_send(dedupe_key)
             at = self.clock()
             if claude:
                 outbound.note(self.conn, principal, at, dedupe_key)
             first: str | None = None
             for i, chunk in enumerate(chunks, 1):
-                args: dict[str, Any] = {"channel": channel, "text": chunk, "unfurl_links": False}
-                if thread_ts is not None:
-                    args["thread_ts"] = thread_ts
-                if prompt is not None and prompt.effect != Effect.PAY.value:
-                    args["blocks"] = blocks.approval_blocks(prompt, chunk)
-                body = await self._call(
-                    "chat.postMessage", args, principal, dedupe_key, chunk=i, chunks=len(chunks)
-                )
-                ts = body.get("ts")
+                if prompt is None:
+                    ts = await self._post_markdown(
+                        channel, thread_ts, chunk, principal, dedupe_key, i, len(chunks)
+                    )
+                else:
+                    args = _post_args(channel, thread_ts, chunk)
+                    if prompt.effect != Effect.PAY.value:
+                        args["blocks"] = blocks.approval_blocks(prompt, chunk)
+                    body = await self._call(
+                        "chat.postMessage", args, principal, dedupe_key, chunk=i, chunks=1
+                    )
+                    ts = body.get("ts")
                 if first is None and isinstance(ts, str):
                     first = ts
             if first is None:
@@ -1069,20 +1079,12 @@ class SlackChannel:
         if dedupe_key is not None and (prev := self._already_sent(dedupe_key)) is not None:
             return prev
         async with self._send_lock:
-            formatted = blocks.format_text(text, self.config.link_base)
-            first = await self._post_blocks(key, room, formatted, rich, dedupe_key)
+            md = blocks.format_markdown(text, self.config.link_base)
+            first = await self._post_blocks(key, room, blocks.fallback(md), rich, dedupe_key)
             with_blocks = first is not None
-            chunks = [] if with_blocks else split_text(formatted, blocks.MAX_CHUNK)
+            chunks = [] if with_blocks else split_markdown(md)
             for i, chunk in enumerate(chunks, 1):
-                body = await self._call(
-                    "chat.postMessage",
-                    {"channel": room, "text": chunk, "unfurl_links": False},
-                    None,
-                    dedupe_key,
-                    chunk=i,
-                    chunks=len(chunks),
-                )
-                ts = body.get("ts")
+                ts = await self._post_markdown(room, None, chunk, None, dedupe_key, i, len(chunks))
                 if first is None and isinstance(ts, str):
                     first = ts
             if first is None:
@@ -1122,8 +1124,7 @@ class SlackChannel:
         checked = blocks.valid_blocks(raw)
         reason: str | None = None if checked is not None else "invalid"
         if checked is not None:
-            fallback = text if len(text) <= blocks.MAX_CHUNK else text[: blocks.MAX_CHUNK - 1] + "…"
-            args = {"channel": room, "text": fallback, "blocks": checked, "unfurl_links": False}
+            args = {"channel": room, "text": text, "blocks": checked, "unfurl_links": False}
             try:
                 body = await self._call("chat.postMessage", args, None, dedupe_key)
             except SlackSendError as e:
@@ -1145,6 +1146,45 @@ class SlackChannel:
                 reason=reason,
             )
         return None
+
+    async def _post_markdown(
+        self,
+        channel: str,
+        thread_ts: str | None,
+        md: str,
+        principal: str | None,
+        dedupe_key: str | None,
+        chunk: int,
+        chunks: int,
+    ) -> object:
+        """Post ``md`` as a markdown block with its plain fallback (PER-362); on a block
+        error (``BLOCK_ERRORS``) post it as converted mrkdwn instead, in 3,000-character
+        parts. The first post's ``ts`` (any value Slack answered)."""
+        args = _post_args(channel, thread_ts, blocks.fallback(md))
+        args["blocks"] = [blocks.markdown_block(md)]
+        try:
+            body = await self._call(
+                "chat.postMessage", args, principal, dedupe_key, chunk=chunk, chunks=chunks
+            )
+        except SlackSendError as e:
+            if e.error not in BLOCK_ERRORS:
+                raise
+            log.warning("slack: markdown block refused (%s); posting mrkdwn", e.error)
+        else:
+            return body.get("ts")
+        first: object = None
+        for part in split_text(blocks.to_mrkdwn(md), blocks.MAX_CHUNK):
+            body = await self._call(
+                "chat.postMessage",
+                _post_args(channel, thread_ts, part),
+                principal,
+                dedupe_key,
+                chunk=chunk,
+                chunks=chunks,
+            )
+            if first is None:
+                first = body.get("ts")
+        return first
 
     async def _target(
         self, principal: str, uid: str, thread: MessageRef | None, dedupe_key: str | None
@@ -1270,6 +1310,40 @@ class SlackChannel:
         if expired:
             return None
         return MessageRef(CHANNEL_NAME, ref, thread if isinstance(thread, str) else None)
+
+
+_PART_SUFFIX = re.compile(r" \(\d+/\d+\)$")
+
+
+def split_markdown(md: str) -> list[str]:
+    """``md`` in parts that each fit one markdown block (``split_text``'s ``" (i/n)"``
+    parts), a code fence open at a cut closed there and reopened in the next part."""
+    parts = split_text(md, blocks.MD_MAX - 2 * (len("```") + 1))
+    if len(parts) == 1:
+        return parts
+    out: list[str] = []
+    fenced = False
+    for part in parts:
+        body, suffix = part, ""
+        if m := _PART_SUFFIX.search(part):
+            body, suffix = part[: m.start()], m.group(0)
+        head = "```\n" if fenced else ""
+        fenced ^= sum(1 for line in body.split("\n") if blocks.FENCE_LINE.match(line)) % 2 == 1
+        out.append(head + body + ("\n```" if fenced else "") + suffix)
+    return out
+
+
+def _post_args(channel: str, thread_ts: str | None, text: str) -> dict[str, Any]:
+    """``chat.postMessage``'s arguments for a post by core: never unfurled (PER-362)."""
+    args: dict[str, Any] = {
+        "channel": channel,
+        "text": text,
+        "unfurl_links": False,
+        "unfurl_media": False,
+    }
+    if thread_ts is not None:
+        args["thread_ts"] = thread_ts
+    return args
 
 
 def already_text(state: _State) -> str:

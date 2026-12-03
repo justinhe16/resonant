@@ -71,8 +71,11 @@ STYLES: dict[str, Style] = {
         owner_where=", answering in Slack",
         team_where=", answering in Slack threads in a team workspace",
         session_where=", answering in Slack: one long conversation",
-        brain_style="short Slack-friendly text, no headings or tables",
-        reply_style="short Slack-friendly text",
+        # PER-362: Slack renders standard Markdown (a markdown block)
+        brain_style="short standard Markdown: bold the key fact or number, short - lists, at "
+        "most one heading level, a table only when small (6 rows at most)",
+        reply_style="short standard Markdown: bold the key fact or number, short - lists, a "
+        "table only when small (6 rows at most)",
         sent_by="in Slack",
         text="message",
         texts="messages",

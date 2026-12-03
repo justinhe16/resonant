@@ -477,20 +477,22 @@ async def test_send_refuses_unknown_principals_and_those_without_slack(w: World)
 async def test_send_chunks_dedupes_and_links(db: sqlite3.Connection) -> None:
     world = make(db, link_base="https://dash.example.com")
     await world.slack.start(submitter(world))
-    long = ("word " * 1300).strip()
+    long = ("word " * 3000).strip()  # PER-362: a markdown post holds 12,000 characters
     await world.slack.send("bob", long, dedupe_key="k1")
     n = len(world.web.posts)
-    assert n == 3 and all(len(p.text) <= 3000 for p in world.web.posts)
-    assert world.web.posts[0].text.endswith("(1/3)")
+    assert n == 2 and all(len(p.markdown or "") <= 12000 for p in world.web.posts)
+    assert all(len(p.text) <= 3000 for p in world.web.posts)
+    assert (world.web.posts[0].markdown or "").endswith("(1/2)")
     await world.slack.send("bob", long, dedupe_key="k1")
     assert len(world.web.posts) == n  # deduped
     await world.slack.send(
         "bob", "R12 opened https://github.com/alice/resonant/pull/164 <ok> & done"
     )
-    assert world.web.posts[-1].text == (
-        "<https://dash.example.com#/runs/R12|R12> opened "
-        "<https://github.com/alice/resonant/pull/164|PR #164> &lt;ok&gt; &amp; done"
+    assert world.web.posts[-1].markdown == (
+        "[R12](https://dash.example.com#/runs/R12) opened "
+        "[PR #164](https://github.com/alice/resonant/pull/164) <ok> & done"
     )
+    assert world.web.posts[-1].text == "R12 opened PR #164 &lt;ok&gt; &amp; done"
     await world.slack.stop()
 
 
@@ -602,14 +604,14 @@ async def test_invalid_room_blocks_post_the_text_alone(
     w: World, db: sqlite3.Connection, bad: list[Any]
 ) -> None:
     await w.slack.post_room("digest", "Daily: 3 orders", blocks=bad)
-    assert [(p.text, p.blocks) for p in w.web.posts] == [("Daily: 3 orders", None)]
+    assert [(p.text, p.markdown) for p in w.web.posts] == [("Daily: 3 orders", "Daily: 3 orders")]
     assert dropped(db) == ["invalid"]
 
 
 async def test_blocks_slack_rejects_fall_back_to_the_text(w: World, db: sqlite3.Connection) -> None:
     w.web.fail("chat.postMessage", SlackCallError("chat.postMessage", "invalid_blocks"))
     ref = await w.slack.post_room("digest", "Daily: 3 orders", blocks=[HEADER])
-    assert [(p.text, p.blocks) for p in w.web.posts] == [("Daily: 3 orders", None)]
+    assert [(p.text, p.markdown) for p in w.web.posts] == [("Daily: 3 orders", "Daily: 3 orders")]
     assert ref.ref == f"C0DIGEST:{w.web.posts[0].ts}" and dropped(db) == ["invalid_blocks"]
     assert "room digest" not in w.slack.health()["detail"]
     # any other failure is the room's, not the blocks': it raises, no text retry
