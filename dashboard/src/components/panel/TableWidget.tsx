@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { EM_DASH, formatValue, fromUnix, panelTone } from "@/lib/panels";
 import { absolute, relative, short } from "@/lib/time";
@@ -38,16 +39,46 @@ const rightAligned = (c: TableColumn) => (c.align ?? (c.type === "number" || c.t
 
 /** A table from `sm` up; below it, stacked rows in the list-row pattern (first column as the
  * title, a pill and a time on the right, the other columns as a quiet line underneath). */
+/** What a filter compares: a pill's or link's label, a number or string as text. */
+const cellText = (c: Cell | undefined): string => (c === null || c === undefined ? "" : typeof c === "object" ? c.label : String(c));
+
 export function TableWidget({ w, ext, now }: { w: Table; ext: string; now: number }) {
   const cols = w.columns;
+  const filters = cols.map((c, i) => [c, i] as const).filter(([c]) => c.filter);
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const rows = w.rows.filter((r) => filters.every(([c, i]) => !picked[c.key] || cellText(r[i]) === picked[c.key]));
   const pillAt = cols.findIndex((c) => c.type === "pill");
   const timeAt = cols.findIndex((c) => c.type === "time");
   const rest = cols.map((c, i) => [c, i] as const).filter(([, i]) => i !== 0 && i !== pillAt && i !== timeAt);
   const shown = w.rows.length;
   return (
     <div data-testid="table">
+      {filters.length > 0 && shown > 0 && (
+        <div className="mb-2 flex flex-wrap gap-3">
+          {filters.map(([c, i]) => (
+            <label key={c.key} className="flex items-center gap-2 text-xs">
+              <span className="text-muted-foreground">{c.label}</span>
+              <select
+                className="h-8 rounded-md border bg-background px-2 text-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                value={picked[c.key] ?? ""}
+                onChange={(e) => setPicked((p) => ({ ...p, [c.key]: e.target.value }))}
+                data-testid={`table-filter-${c.key}`}
+              >
+                <option value="">All</option>
+                {[...new Set(w.rows.map((r) => cellText(r[i])).filter(Boolean))].sort().map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
       {shown === 0 ? (
         <p className="text-sm text-muted-foreground">No rows.</p>
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No rows match the filter.</p>
       ) : (
         <>
           <div className="hidden overflow-x-auto sm:block">
@@ -62,7 +93,7 @@ export function TableWidget({ w, ext, now }: { w: Table; ext: string; now: numbe
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {w.rows.map((row, ri) => (
+                {rows.map((row, ri) => (
                   <tr key={ri}>
                     {cols.map((c, ci) => (
                       <td key={c.key} className={cn("px-2 py-1.5", rightAligned(c) ? "text-right tabular-nums" : "text-left")}>
@@ -75,7 +106,7 @@ export function TableWidget({ w, ext, now }: { w: Table; ext: string; now: numbe
             </table>
           </div>
           <ul className="divide-y sm:hidden" data-testid="table-rows">
-            {w.rows.map((row, ri) => {
+            {rows.map((row, ri) => {
               const first = row[0] ?? null;
               const t = timeAt >= 0 ? row[timeAt] : null;
               return (

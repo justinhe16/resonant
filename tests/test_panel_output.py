@@ -360,3 +360,30 @@ def test_the_panel_schema_file_is_current_and_documents_the_caps() -> None:
     assert stat["label"]["x-cut-at"] == 40 and stat["hint"]["anyOf"][0]["x-cut-at"] == 80
     assert schema["$defs"]["Series"]["properties"]["series"]["maxItems"] == 4
     assert schema["properties"]["actions"]["maxItems"] == 0
+
+
+def test_fold_and_a_filter_column_pass_through_and_are_left_out_when_unset() -> None:
+    cols = [p.column("a", "A", filter=True), p.column("n", "N", "number")]
+    raw = one(
+        p.table(cols, [{"a": "x", "n": 1}], fold="closed"),
+        p.status([], fold="open"),
+        p.kv({"k": 1}),
+        p.text("hi", fold="closed"),
+    )
+    got = run(raw)
+    assert isinstance(got, Normalized), got
+    t, st, kv, tx = got.data["views"][0]["widgets"]
+    assert (
+        t["fold"] == "closed"
+        and st["fold"] == "open"
+        and tx["fold"] == "closed"
+        and "fold" not in kv
+    )
+    assert t["columns"][0]["filter"] is True and "filter" not in t["columns"][1]
+    view = PanelView.model_validate(got.data["views"][0]).model_dump(mode="json")
+    assert (
+        view["widgets"][0]["fold"] == "closed"
+        and view["widgets"][0]["columns"][0]["filter"] is True
+    )
+    assert "filter" not in view["widgets"][0]["columns"][1] and "fold" not in view["widgets"][2]
+    assert "fold" in refused(one(p.table(cols, [], fold="sideways")))

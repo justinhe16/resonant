@@ -1414,6 +1414,22 @@
     "KvWidget": {
       "additionalProperties": false,
       "properties": {
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
+        },
         "id": {
           "anyOf": [
             {
@@ -3756,6 +3772,22 @@
     "StatusWidget": {
       "additionalProperties": false,
       "properties": {
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
+        },
         "id": {
           "anyOf": [
             {
@@ -3839,6 +3871,18 @@
           "default": null,
           "title": "Currency"
         },
+        "filter": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter"
+        },
         "key": {
           "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
           "title": "Key",
@@ -3879,6 +3923,22 @@
           },
           "title": "Columns",
           "type": "array"
+        },
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
         },
         "id": {
           "anyOf": [
@@ -4188,6 +4248,22 @@
     "TextWidget": {
       "additionalProperties": false,
       "properties": {
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
+        },
         "id": {
           "anyOf": [
             {

@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { Widget } from "@/components/panel/Widget";
+import { Widget, Widgets } from "@/components/panel/Widget";
 import { local } from "@/test/fixtures";
 import type { PanelWidget, SeriesWidget, StatWidget, TableWidget } from "@/types";
 
@@ -179,5 +179,46 @@ describe("details", () => {
   it("starts open when not collapsed", () => {
     draw({ ...(find("details", "raw") as PanelWidget & { type: "details" }), collapsed: false });
     expect(screen.getByText('"docs"')).toBeInTheDocument();
+  });
+});
+
+describe("table filter and fold", () => {
+  const table = () => find<TableWidget>("table", "list");
+  const withFilter = (): TableWidget => ({ ...table(), columns: table().columns.map((c) => (c.key === "state" ? { ...c, filter: true } : c)) });
+
+  it("a filter column gets a dropdown of its values that keeps only the matching rows", async () => {
+    draw(withFilter());
+    const pick = screen.getByTestId("table-filter-state");
+    expect([...pick.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["All", "CI failing", "CI green", "draft"]);
+    await userEvent.selectOptions(pick, "CI green");
+    expect(within(screen.getByTestId("table-wide")).getAllByRole("row")).toHaveLength(2); // header + 1
+    expect(screen.getAllByTestId("table-row")).toHaveLength(1);
+    await userEvent.selectOptions(pick, "");
+    expect(screen.getAllByTestId("table-row")).toHaveLength(3);
+  });
+
+  it("no filter columns, no dropdown", () => {
+    draw(table());
+    expect(screen.queryByTestId("table-filter-state")).toBeNull();
+  });
+
+  it("a closed fold shows only its title until clicked; an open one starts shown", async () => {
+    render(<Widgets widgets={[{ ...table(), fold: "closed" }]} ext="github" now={NOW} />);
+    const toggle = screen.getByTestId("fold-toggle");
+    expect(toggle).toHaveTextContent("Needs a look");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("table")).toBeNull();
+    await userEvent.click(toggle);
+    expect(screen.getByTestId("table")).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("fold open starts shown; no fold keeps the plain heading", () => {
+    const { unmount } = render(<Widgets widgets={[{ ...table(), fold: "open" }]} ext="github" now={NOW} />);
+    expect(screen.getByTestId("table")).toBeInTheDocument();
+    unmount();
+    render(<Widgets widgets={[table()]} ext="github" now={NOW} />);
+    expect(screen.queryByTestId("fold-toggle")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Needs a look" })).toBeInTheDocument();
   });
 });
