@@ -12,6 +12,8 @@ Like the real session (docs/repos-plan.md D10) it pushes its branch to ``origin`
 ``gh pr create`` and waits with ``gh pr checks --watch`` (both are the test's fake gh); ``--no-push``
 and ``--no-pr`` skip those (``--step JSON``, repeatable: a Bash call and its result shown in the
 work turn, PER-323), and ``--ci-fixes N`` makes it push N more commits as if CI had failed.
+``--push-to B`` (PER-364, with ``--pr-number N``) pushes onto an existing PR's branch B
+(``HEAD:B``), watches that PR's checks and comments on it, opening no PR.
 ``--pr-branch B`` first checks out the remote's branch B the way a session looking at a PR does
 (fetch it, reset its own branch to it; PER-355); ``--push-shown`` runs its push as a Bash call
 whose result is git's real output.
@@ -189,6 +191,8 @@ ap.add_argument("--no-push", action="store_true")
 ap.add_argument("--no-pr", action="store_true")
 ap.add_argument("--pr-branch")  # PER-355: reset onto origin's branch before the work
 ap.add_argument("--push-shown", action="store_true")  # PER-355: the push as a Bash call
+ap.add_argument("--push-to")  # PER-364: an existing PR's branch: push onto it, no new PR
+ap.add_argument("--pr-number")  # PER-364: that PR's number (gh pr checks/comment)
 ap.add_argument("--ci-fixes", type=int, default=0)
 ap.add_argument("--echo-token", action="store_true")
 ap.add_argument("--ask")
@@ -322,6 +326,12 @@ def deliver() -> None:
     """Push the branch, open the PR and watch CI, as the prompt tells the session to."""
     branch = out("git", "rev-parse", "--abbrev-ref", "HEAD")
     if args.no_push:
+        return
+    if args.push_to:  # PER-364: a run on an existing PR pushes onto its branch and comments
+        force, target = args.push_to.startswith("+"), args.push_to.lstrip("+")
+        out("git", "push", "-q", "origin", f"{'+' if force else ''}HEAD:{target}")
+        out("gh", "pr", "checks", args.pr_number or "", "--watch")
+        out("gh", "pr", "comment", args.pr_number or "", "--body", "Addressed the findings.")
         return
     if args.push_shown:  # PER-355: the push and git's own output, as the stream shows them
         done = subprocess.run(["git", "push", "-u", "origin", branch], capture_output=True,

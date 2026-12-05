@@ -46,7 +46,7 @@ _COLUMNS = frozenset(
         "wait_seconds", "waiting_since", "cost_usd", "tokens_in", "tokens_out", "exit_code",
         "pr_number", "pr_url", "files_changed", "flagged_paths", "summary", "failure",
         "started_at", "ended_at", "workspace", "checkout", "wait_reason", "last_note",
-        "resume_prompt", "remote_url", "max_seconds", "follow_up_depth",
+        "resume_prompt", "remote_url", "max_seconds", "follow_up_depth", "pr_head", "pushed",
     }
 )  # fmt: skip
 
@@ -104,6 +104,16 @@ class Run:
     # thread, as its current requester) and how deep in a follow-up chain it was started.
     follow_up: str | None = None
     follow_up_depth: int = 0
+    # PER-364 (migration 040): a run on an existing PR pushes to that PR's head branch
+    # (``pr_head``; None: the run opens its own PR). ``pushed``: the commits it put on top of
+    # the PR's head as it started (``base_sha``), once known.
+    pr_head: str | None = None
+    pushed: int | None = None
+
+    @property
+    def on_pr(self) -> bool:
+        """A run on an existing pull request (``start_run``'s ``pr``), not one opening its own."""
+        return self.pr_head is not None
 
     @property
     def requester(self) -> str:
@@ -182,6 +192,8 @@ def _row(r: sqlite3.Row) -> Run:
         requested_by=r["requested_by"] if "requested_by" in r.keys() else None,  # noqa: SIM118
         follow_up=r["follow_up"] if "follow_up" in r.keys() else None,  # noqa: SIM118
         follow_up_depth=r["follow_up_depth"] if "follow_up_depth" in r.keys() else 0,  # noqa: SIM118
+        pr_head=r["pr_head"] if "pr_head" in r.keys() else None,  # noqa: SIM118
+        pushed=r["pushed"] if "pushed" in r.keys() else None,  # noqa: SIM118
     )
 
 
@@ -193,6 +205,16 @@ def _ref(raw: str | None) -> dict[str, Any] | None:
     except ValueError:
         return None
     return cast(dict[str, Any], value) if isinstance(value, dict) else None
+
+
+@dataclass(frozen=True)
+class PrFields:
+    """PER-364: the existing PR a run works on, set when it is created."""
+
+    head: str
+    number: int
+    url: str
+    base: str
 
 
 def create(
@@ -208,6 +230,7 @@ def create(
     requested_by: str | None = None,
     follow_up: str | None = None,
     follow_up_depth: int = 0,
+    pr: PrFields | None = None,
 ) -> Run:
     """Insert a queued run and give it the next code. Never reuses a code. ``channel_ref``
     and ``requested_by`` (PER-294): the thread it was asked in and who asked. ``follow_up``
@@ -231,6 +254,8 @@ def create(
             cols["follow_up"] = follow_up
         if follow_up_depth:
             cols["follow_up_depth"] = follow_up_depth
+        if pr is not None:  # migration 040's (PER-364), with the PR's base as the run's
+            cols.update(pr_head=pr.head, pr_number=pr.number, pr_url=pr.url, base_branch=pr.base)
         names, marks = ", ".join(cols), ", ".join("?" * len(cols))
         conn.execute(
             f"INSERT INTO runs ({names}) VALUES ({marks})",  # noqa: S608 - fixed column names
