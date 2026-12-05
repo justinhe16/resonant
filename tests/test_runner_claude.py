@@ -61,6 +61,7 @@ from resonant.loop import Loop, SlotPool, Wait
 from resonant.loop import loop as loop_mod
 from resonant.redact import Redactor
 from resonant.router.fast_path import render_status
+from resonant.runner import github_app
 from resonant.runner.cleanup import dir_size
 from resonant.runner.github_app import GitHubApp
 from resonant.runner.resolve import FakeGitHub, RepoInfo
@@ -673,6 +674,80 @@ async def test_a_run_with_no_repo_works_in_a_scratch_dir(
     assert job is not None
     out = await job.run({}, cast(Any, None))
     assert out["worktrees"] == 1 and not scratch.exists()
+
+
+def review_harness(tmp_path: Path, db: sqlite3.Connection, **kw: Any) -> Harness:
+    """PER-363: ``runner.scratch_github: review``, an App that sees own/proj (registered) and
+    own/web (linked by an enabled extension), and own/other (neither)."""
+    h = build(tmp_path, db, scenario="scratch", **kw)
+    h.runner.cfg = h.cfg.model_copy(update={"scratch_github": "review"})
+    for slug in ("own/proj", "own/web", "own/other"):
+        h.api.add_repo(slug)
+    db.execute(
+        "INSERT INTO extensions (name, source, tree_digest, manifest_sha, manifest_json,"
+        " installed_at, installed_by) VALUES ('github', 'path:/x', 'd', 's', '{}',"
+        " '2026-01-01T00:00:00Z', 'alice')"
+    )
+    repo_store.set_links(db, "github", ["own/web", "else/where"])
+    return h
+
+
+async def test_a_scratch_run_gets_a_review_token_when_configured(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """PER-363: one installation token for the instance's repos the App sees, with exactly
+    the review permissions, found by gh and git like a repo run's, named in the prompt,
+    redacted and revoked at the end."""
+    h = review_harness(tmp_path, db)
+    await h.start(None, "review own/proj#3 and own/web#9")  # type: ignore[arg-type]
+    await h.drain()
+    assert h.run().status == "done"
+    review = h.api.mints[-1]
+    assert sorted(review["repositories"]) == ["proj", "web"]
+    assert review["permissions"] == github_app.REVIEW
+    assert "contents" in review["permissions"] and review["permissions"]["contents"] == "read"
+    assert "workflows" not in review["permissions"]
+    token = review["token"]
+    creds = json.loads((h.tmp("R1") / "creds.json").read_text())
+    assert creds["token"] == creds["hosts_token"] == token
+    assert creds["gh_config_dir"] == str(h.code_dir("R1") / "creds" / "gh")
+    [call] = h.argv_log("R1")
+    assert "credential-helper" in json.dumps(call["env"])
+    assert token not in json.dumps(call["env"]) and token not in json.dumps(call["argv"])
+    prompt = call["argv"][call["argv"].index("--append-system-prompt") + 1]
+    assert "own/proj, own/web" in prompt and "gh pr review" in prompt
+    assert "no GitHub credentials" not in prompt
+    assert token in h.api.revoked and h.api.live == set()  # revoked at the run's end
+    assert not (h.code_dir("R1") / "creds").exists()
+
+
+async def test_a_scratch_run_goes_on_without_a_review_token_when_the_mint_fails(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """PER-363: a failed mint never stops the run; its end text says why, in one line."""
+    h = review_harness(tmp_path, db)
+    h.api.installation_permissions["pull_requests"] = "read"
+    await h.start(None, "review own/proj#3")  # type: ignore[arg-type]
+    await h.drain()
+    run = h.run()
+    assert run.status == "done"
+    [call] = h.argv_log("R1")
+    assert call["env"]["GH_CONFIG_DIR"].endswith("/gh-none")
+    prompt = call["argv"][call["argv"].index("--append-system-prompt") + 1]
+    assert "no GitHub credentials" in prompt
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "No GitHub review token for this run: the GitHub App lacks pull_requests: write." in text
+    assert h.api.live == set()
+
+
+async def test_no_review_token_unless_configured(tmp_path: Path, db: sqlite3.Connection) -> None:
+    """PER-363: ``scratch_github: none`` (the default) mints nothing for a scratch run."""
+    h = build(tmp_path, db, scenario="scratch")
+    assert h.cfg.scratch_github == "none"
+    h.api.add_repo("own/proj")
+    await h.start(None, "review own/proj#3")  # type: ignore[arg-type]
+    await h.drain()
+    assert h.api.mints == [] and h.api.requests == []
 
 
 async def test_the_checkouts_local_config_reaches_the_session(

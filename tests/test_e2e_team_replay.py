@@ -25,6 +25,9 @@ acting out a plan through the real MCP relay. ``runner.update_voice`` stays ``te
 6. A member can't start a run (PER-293).
 7. PER-352, the 2026-11-26/27 threads: two runs started in one turn are one post; a slow
    turn's ``On it.`` comes once, a fast one has none; approved commands aren't repeated.
+8. PER-363, the 2026-12-04 thread: "review these PRs" from an approver is one ``start_run``
+   at once (no partial review, no question, no shell, no approval); the scratch run gets the
+   App's review token, and the follow-up posts the verdict in the thread.
 """
 
 from __future__ import annotations
@@ -58,7 +61,7 @@ from resonant.runners import ask as ask_mod
 from resonant.runners.ask import AskRunner, AskScope
 from resonant.secrets import SecretStore
 from resonant.store import runs as runs_store
-from resonant.store.db import open_db
+from resonant.store.db import kv_get, open_db
 from resonant.wiring import tool_access
 
 __all__ = ["chat"]  # the fixture
@@ -247,6 +250,7 @@ async def team(
     scenario: str = "happy",
     reply_guard: str = "strict",
     ack_after_s: float = 8.0,
+    scratch_github: str = "none",
 ) -> AsyncGenerator[Team]:
     """The team-shaped daemon (see the module docstring), stopped on exit. ``ack_after_s``:
     ``brain.claude_session.ack_after_s`` (when a slow turn's ``On it.`` is due)."""
@@ -256,6 +260,7 @@ async def team(
     w.settings = s.model_copy(update={
         "channels": ChannelsConfig(),  # Slack only
         "gate": s.gate.model_copy(update={"tainted_writes": "allow"}),
+        "runner": s.runner.model_copy(update={"scratch_github": scratch_github}),  # PER-363
         "extensions": s.extensions.model_copy(
             update={"secret_sources": {"github/token": "github_app"}}),
     })  # fmt: skip
@@ -574,3 +579,62 @@ async def test_the_ack_is_sent_only_when_the_reply_is_slow(
         said = await c.ask(ALICE, "how are the reviews going?", thread(41 + slow), has(reply),
                            "the reply")  # fmt: skip
         assert said == ([ask_mod.SHARED_ACK, reply] if slow else [reply])
+
+
+# --- 8. PER-363: "review these PRs" just works ----------------------------------------------
+
+
+async def test_review_these_prs_starts_one_review_run_at_once(
+    tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-04: the brain reviewed from clipped diffs, posted a partial review, asked
+    "want me to start a worker?", the worker had no token to post with, and the brain posted
+    through its shell (one more approval). Now: the session prompt's rule makes it one
+    ``start_run`` (two repos: no repo, a scratch run) with report=now and a follow_up; the
+    reply is one line; nothing asks anyone; the run's review token is minted for the
+    instance's repos with the review permissions and revoked at its end; the follow-up's
+    verdict lands in the thread."""
+    ask = (
+        "Check out own/demo#159 and own/api#7, read every changed file in full, run the "
+        "tests, and post a GitHub review on each PR (request changes, comment or approve as "
+        "warranted)."
+    )
+    follow = "Post a 2-3 line verdict per PR in this thread."
+    reply = (
+        "Reviewing own/demo#159 and own/api#7 now (R1); I'll post the reviews on GitHub and a "
+        "summary here."
+    )
+    verdict = "R1 posted both reviews: demo#159 approve, api#7 request changes (a missing test)."
+    call = {"name": "start_run", "args": {"ask": ask, "report": "now", "follow_up": follow}}
+    async with team(tmp_path, resonant_home, chat, monkeypatch, scenario="scratch",
+                    scratch_github="review") as c:  # fmt: skip
+        c.w.api.add_repo(f"own/{REPO}")
+        c.claude(
+            calls=[call],
+            answer=reply,
+            turns=[{"when": "You asked yourself to do this when it ended", "answer": verdict}],
+        )
+        where = thread(50)
+        said = await c.ask(BOB, "review own/demo#159 and own/api#7", where,
+                           lambda s: any(t.startswith(reply) for t in s), "the reply")  # fmt: skip
+        assert said[0].startswith(reply) and "\n\n" not in said[0]
+        no_noise(said)
+        system = c.seen()["argv"][c.seen()["argv"].index("--append-system-prompt") + 1]
+        # an approver's message is a one-shot tools ask: its prompt carries the rule too
+        assert "A request to review one or more PRs: call start_run at once" in system
+        (run,) = c.runs()
+        assert run.scratch and run.repo == "" and run.requested_by == "bob"
+        assert run.follow_up == follow and run.ask == ask
+        assert kv_get(c.conn, f"run.report:{run.code}") == "now"
+        # nobody was asked anything: no approval, no shell command, no question
+        assert c.conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0
+        await until(lambda: verdict in c.said(where), 60, "the follow-up verdict")
+        assert runs_store.get(c.conn, "R1").status == "done"  # type: ignore[union-attr]
+        review = c.w.api.mints[-1]
+        assert review["repositories"] == [REPO]
+        assert review["permissions"] == {
+            "contents": "read", "metadata": "read", "pull_requests": "write",
+            "issues": "write", "checks": "read", "actions": "read", "statuses": "read",
+        }  # fmt: skip
+        assert review["token"] in c.w.api.revoked
+        assert c.conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0

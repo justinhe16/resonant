@@ -190,7 +190,13 @@ START_RUN = ToolSpec(
         "owner's words. Set `merge` only when the owner also asks to merge it: it then merges "
         "once CI is green, unless a trust rule says to ask. `follow_up`: what you will do "
         "when the run ends (e.g. 'if the review says LGTM, merge the PR', 'after the merge, "
-        "reinstall the LaunchAgent'): you get one turn in this thread then, with how it ended."
+        "reinstall the LaunchAgent'): you get one turn in this thread then, with how it ended. "
+        "A request to review one or more pull requests: call this at once (don't review from "
+        "the diff tools first, don't ask whether to start a worker), with `repo` the PRs' repo "
+        "when they are all in one (else leave it out), `ask` to check out each PR, read every "
+        "changed file in full, run the tests and post a GitHub review on each (request "
+        "changes, comment or approve as warranted), report=now, and a `follow_up` to post a "
+        "2-3 line verdict per PR in the thread."
     ),
     args_schema={
         "type": "object",

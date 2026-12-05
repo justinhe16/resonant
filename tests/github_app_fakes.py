@@ -70,6 +70,12 @@ class FakeGitHubApi:
         self.repos: dict[str, dict[str, Any]] | None = None
         self.workflows: dict[str, dict[str, str]] = {}
         self.protected: dict[str, bool] = {}  # owner/name -> its base's protection
+        # PER-363: what the installation was granted (GET /app/installations/{id})
+        self.installation_permissions: dict[str, str] = {
+            "contents": "write", "pull_requests": "write", "issues": "write",
+            "workflows": "write", "actions": "write", "checks": "read", "statuses": "read",
+            "metadata": "read",
+        }  # fmt: skip
 
     def add_repo(
         self,
@@ -128,6 +134,13 @@ class FakeGitHubApi:
             if claims is None or claims.get("iss") != str(self.app_id):
                 return httpx.Response(401, json={"message": "bad jwt"})
             return httpx.Response(200, json={"slug": self.slug, "id": self.app_id})
+        if request.method == "GET" and path == f"/app/installations/{self.installation_id}":
+            claims = self._claims(bearer)
+            if claims is None or claims.get("iss") != str(self.app_id):
+                return httpx.Response(401, json={"message": "bad jwt"})
+            return httpx.Response(
+                200, json={"id": self.installation_id, "permissions": self.installation_permissions}
+            )
         if request.method == "POST" and path == (
             f"/app/installations/{self.installation_id}/access_tokens"
         ):

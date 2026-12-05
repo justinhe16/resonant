@@ -268,6 +268,16 @@ def set_setup_note(conn: sqlite3.Connection, code: str, line: str) -> None:
         kv_set(conn, _SETUP_KEY + code, [*kept, line][-ALERTS_KEEP:])
 
 
+def drop_setup_notes(conn: sqlite3.Connection, code: str, prefix: str) -> None:
+    """PER-363: forget the run's setup lines starting with ``prefix`` (a later session fixed
+    what they said), keeping the others."""
+    with atomic(conn):
+        notes = setup_notes(conn, code)
+        kept = [n for n in notes if not n.startswith(prefix)]
+        if kept != notes:
+            kv_set(conn, _SETUP_KEY + code, kept)
+
+
 def clear_setup_notes(conn: sqlite3.Connection, code: str) -> None:
     with atomic(conn):
         if kv_get(conn, _SETUP_KEY + code) is not None:

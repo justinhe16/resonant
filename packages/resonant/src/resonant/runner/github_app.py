@@ -23,6 +23,11 @@ protection changes), and valid for an hour. Workflows is left out when the repo'
 - PER-336: ``mint_wide`` is a token for every repo the installation sees, with exactly the
   permissions asked for: an App-backed extension secret for a call that names no repo (a
   job, a health check). Extension calls that name a repo use ``mint_scoped``.
+- PER-363: ``mint_review`` is a run with no repo's token (``runner.scratch_github: review``):
+  the instance's repos the installation can see, with ``REVIEW`` (read the code and CI, write
+  PR reviews and comments; no contents write, no workflows, no admin). A permission the
+  installation wasn't granted (GET ``/app/installations/{id}``) is left out of the request
+  and named in the result, so a mint never fails over an optional one (``checks``).
 
 Errors name the HTTP status and GitHub's own message, never a token, a key or a response
 body.
@@ -36,7 +41,7 @@ import binascii
 import contextlib
 import json
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, cast
@@ -67,7 +72,20 @@ READ = ("checks", "statuses", "metadata")
 # PER-327: the daemon's own lookups and clones read, nothing more.
 READ_ONLY = {"contents": "read", "metadata": "read"}
 LIST_ONLY = {"metadata": "read"}
+# PER-363: a scratch run's review token. Clone and read the code, read CI (checks, statuses,
+# Actions runs), post PR reviews and comments. Never contents write, workflows or admin.
+REVIEW = {
+    "contents": "read",
+    "metadata": "read",
+    "pull_requests": "write",
+    "issues": "write",
+    "checks": "read",
+    "actions": "read",
+    "statuses": "read",
+}
+REVIEW_ESSENTIAL = ("contents", "pull_requests")  # without these a review run can't review
 MAX_PAGES = 10  # installation repos listed, 100 a page
+MAX_TOKEN_REPOS = 500  # GitHub's cap on the repositories one token may name
 
 
 class GitHubAppError(Exception):
@@ -140,6 +158,16 @@ class InstallationToken:
             return None
 
 
+@dataclass(frozen=True)
+class ReviewToken:
+    """PER-363: a scratch run's review token, the repos it covers (``owner/name``) and the
+    ``REVIEW`` permissions left out because the installation doesn't grant them."""
+
+    token: InstallationToken
+    repos: tuple[str, ...]
+    dropped: tuple[str, ...] = ()
+
+
 _LEVEL = {"none": 0, "read": 1, "write": 2, "admin": 3}
 _ESSENTIAL = ("contents", "pull_requests")  # a session without these can't do its job
 
@@ -180,6 +208,22 @@ def _granted(data: dict[str, Any]) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     return {str(k): str(v) for k, v in cast(dict[object, object], raw).items()}
+
+
+def _check_repos(data: dict[str, Any], slugs: tuple[str, ...]) -> str | None:
+    """Why a mint reply doesn't cover exactly ``slugs`` (``owner/name``), or None."""
+    if data.get("repository_selection") != "selected":
+        return "it covers more than the repositories asked for"
+    raw = data.get("repositories")
+    items = cast(list[object], raw) if isinstance(raw, list) else []
+    got = sorted(
+        str(cast(dict[str, object], r).get("full_name")).lower()
+        for r in items
+        if isinstance(r, dict)
+    )
+    if got != sorted(s.lower() for s in slugs):
+        return "it covers a different set of repositories than asked"
+    return None
 
 
 def _beyond(data: dict[str, Any], requested: Mapping[str, str]) -> str | None:
@@ -299,6 +343,55 @@ class GitHubApp:
                 await self.revoke(token)
             raise GitHubAppError(f"GitHub's token was refused: {problem}")
         return InstallationToken(token, expires if isinstance(expires, str) else "")
+
+    async def installation_permissions(self) -> dict[str, str]:
+        """PER-363: what the installation was granted (``GET /app/installations/{id}`` as the
+        App), ``{permission: level}``. ``metadata: read`` comes with every installation."""
+        url = f"{self._base}/app/installations/{self.cfg.installation_id}"
+        resp = await self._send("GET", url, await self._jwt())
+        if resp.status_code != 200:
+            raise GitHubAppError(_why("reading the GitHub App's installation", resp, ""))
+        return {"metadata": "read", **_granted(_json(resp))}
+
+    async def mint_review(self, slugs: Iterable[str]) -> ReviewToken:
+        """PER-363: one token for every repo in ``slugs`` (``owner/name``) the installation
+        can see, with ``REVIEW`` less what the installation wasn't granted. Raises
+        ``GitHubAppError`` when the installation lacks an essential permission
+        (``REVIEW_ESSENTIAL``), sees none of ``slugs``, or GitHub's reply isn't exactly that
+        (revoked and refused, as in ``check_grant``)."""
+        granted = await self.installation_permissions()
+        wanted = {
+            perm: level
+            for perm, level in REVIEW.items()
+            if _LEVEL.get(granted.get(perm, "none"), 0) >= _LEVEL[level]
+        }
+        for perm in REVIEW_ESSENTIAL:
+            if perm not in wanted:
+                raise GitHubAppError(f"the GitHub App lacks {perm}: {REVIEW[perm]}")
+        dropped = tuple(sorted(set(REVIEW) - set(wanted)))
+        visible = {slug.lower(): slug for slug in await self.installation_repos()}
+        repos = tuple(sorted({visible[s.lower()] for s in slugs if s.lower() in visible}))
+        if not repos:
+            raise GitHubAppError("the GitHub App can't see any of this instance's repos")
+        repos = repos[:MAX_TOKEN_REPOS]
+        names = [slug.partition("/")[2] for slug in repos]
+        jwt = await self._jwt()
+        url = f"{self._base}/app/installations/{self.cfg.installation_id}/access_tokens"
+        resp = await self._send(
+            "POST", url, jwt, body={"repositories": names, "permissions": wanted}
+        )
+        if resp.status_code != 201:
+            raise GitHubAppError(_why("minting the run's GitHub review token", resp, ""))
+        data = _json(resp)
+        token, expires = data.get("token"), data.get("expires_at")
+        if not isinstance(token, str) or not token:
+            raise GitHubAppError("GitHub's token reply had no token")
+        if (problem := _check_repos(data, repos) or _beyond(data, wanted)) is not None:
+            with contextlib.suppress(GitHubAppError):
+                await self.revoke(token)
+            raise GitHubAppError(f"GitHub's review token was refused: {problem}")
+        minted = InstallationToken(token, expires if isinstance(expires, str) else "")
+        return ReviewToken(minted, repos, dropped)
 
     async def ready(self) -> bool:
         """Whether the App's key is in the store (by name; no value is read). A store that

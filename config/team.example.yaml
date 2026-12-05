@@ -119,6 +119,14 @@ runner:
   # merged, deployed, the result) from code-built facts, with no "Along the way: ..." line;
   # any trouble with the voice sends the code-built line. Personal Resonant keeps template.
   update_voice: brain                   # template (default) | brain
+  # PER-363: "review these PRs" just works. A run with no repo (PRs in several repos) gets
+  # one GitHub App token for the instance's registered and extension-linked repos the App
+  # can see: read the code and CI, post PR reviews and comments (contents/metadata/checks/
+  # actions/statuses read, pull_requests/issues write; no push, workflows or admin). A
+  # permission the App's installation lacks (often checks) is left out, not failed on. It is
+  # redacted, refreshed and revoked at the run's end like a repo run's token. Personal
+  # Resonant keeps none (no GitHub credentials in a scratch run).
+  scratch_github: review                # none (default) | review
   # PER-291 (the instance's scope; docs/employee-plan.md CS-1). Workers stay unguarded: these
   # are instructions and credentials, not a wall.
   # Appended to every worker's system prompt (at most 8 KB, read at run start). Start from
