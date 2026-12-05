@@ -282,6 +282,8 @@ export type PanelFormat = "number" | "integer" | "money" | "percent" | "duration
 interface WidgetBase {
   id?: string | null;
   title?: string | null;
+  /** table, status, kv and text: a section the reader can fold, starting open or closed */
+  fold?: "open" | "closed" | null;
 }
 
 export interface StatWidget extends WidgetBase {
@@ -321,6 +323,8 @@ export interface TableColumn {
   type: "text" | "number" | "money" | "time" | "pill" | "link";
   align?: "left" | "right" | null;
   currency?: string | null;
+  /** a dropdown over the table that keeps only the rows with one value of this column */
+  filter?: boolean;
 }
 
 export interface PillCell {

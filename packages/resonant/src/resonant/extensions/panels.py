@@ -121,7 +121,10 @@ class _Ctx:
 
 
 def _common(w: Any) -> dict[str, Any]:
-    return {"id": w.id, "title": _to(w.title, 64)}
+    out = {"id": w.id, "title": _to(w.title, 64)}
+    if (fold := getattr(w, "fold", None)) is not None:
+        out["fold"] = fold
+    return out
 
 
 def _stat(w: ps.Stat) -> dict[str, Any]:
@@ -264,6 +267,7 @@ def _table(w: ps.Table, ctx: _Ctx) -> dict[str, Any]:
                 "type": c.type,
                 "align": c.align,
                 "currency": c.currency,
+                "filter": True if c.filter else None,
             }
             for c in w.columns
         ],

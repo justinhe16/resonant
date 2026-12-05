@@ -615,6 +615,7 @@ class TableColumn(_Sparse):
     type: Literal["text", "number", "money", "time", "pill", "link"]
     align: Literal["left", "right"] | None = None
     currency: Currency | None = None
+    filter: bool | None = None  # a dropdown that keeps the rows with one value of this column
 
 
 class PillCell(_Model):
@@ -634,6 +635,7 @@ class TableWidget(_Sparse):
     type: Literal["table"]
     id: PanelSlug | None = None
     title: Txt64 | None = None
+    fold: Literal["open", "closed"] | None = None  # a section the reader folds
     columns: list[TableColumn]
     rows: list[list[Cell]]  # aligned to ``columns``
     truncated: bool = False
@@ -651,6 +653,7 @@ class StatusWidget(_Sparse):
     type: Literal["status"]
     id: PanelSlug | None = None
     title: Txt64 | None = None
+    fold: Literal["open", "closed"] | None = None  # a section the reader folds
     items: list[StatusItem]
     truncated: bool = False
 
@@ -666,6 +669,7 @@ class KvWidget(_Sparse):
     type: Literal["kv"]
     id: PanelSlug | None = None
     title: Txt64 | None = None
+    fold: Literal["open", "closed"] | None = None  # a section the reader folds
     items: list[KvItem]
     truncated: bool = False
 
@@ -674,6 +678,7 @@ class TextWidget(_Sparse):
     type: Literal["text"]
     id: PanelSlug | None = None
     title: Txt64 | None = None
+    fold: Literal["open", "closed"] | None = None  # a section the reader folds
     text: Txt800
 
 

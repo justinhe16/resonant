@@ -74,6 +74,7 @@ Num = StrictInt | Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Format = Literal["number", "integer", "money", "percent", "duration", "bytes"]
 Tone = Literal["ok", "warn", "bad"]
 PillTone = Literal["ok", "warn", "bad", "neutral"]
+Fold = Literal["open", "closed"]
 # ISO-8601 with an offset (a string) or unix seconds (a number).
 Time = Num | Annotated[str, Field(json_schema_extra={"format": "date-time"})]
 
@@ -128,6 +129,8 @@ class Column(_In):
     type: Literal["text", "number", "money", "time", "pill", "link"] = "text"
     align: Literal["left", "right"] | None = None
     currency: Currency | None = None
+    # A dropdown over the table that shows only the rows with one value of this column.
+    filter: bool = False
 
 
 class Pill(_In):
@@ -156,6 +159,8 @@ class Table(_In):
     title: Cut64 | None = None
     columns: Annotated[list[Column], _max_items(COLUMNS_MAX)]
     rows: list[dict[str, Cell]]
+    # "open" or "closed": the widget is a section the reader can fold, starting open or closed.
+    fold: Fold | None = None
 
 
 class StatusItem(_In):
@@ -172,6 +177,8 @@ class Status(_In):
     id: Slug | None = None
     title: Cut64 | None = None
     items: list[StatusItem]
+    # "open" or "closed": the widget is a section the reader can fold, starting open or closed.
+    fold: Fold | None = None
 
 
 class KvItem(_In):
@@ -188,6 +195,8 @@ class Kv(_In):
     id: Slug | None = None
     title: Cut64 | None = None
     items: list[KvItem]
+    # "open" or "closed": the widget is a section the reader can fold, starting open or closed.
+    fold: Fold | None = None
 
 
 class Text(_In):
@@ -197,6 +206,8 @@ class Text(_In):
     id: Slug | None = None
     title: Cut64 | None = None
     text: Cut800
+    # "open" or "closed": the widget is a section the reader can fold, starting open or closed.
+    fold: Fold | None = None
 
 
 class Details(_In):

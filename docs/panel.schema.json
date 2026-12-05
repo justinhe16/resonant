@@ -115,6 +115,11 @@
           "default": null,
           "title": "Currency"
         },
+        "filter": {
+          "default": false,
+          "title": "Filter",
+          "type": "boolean"
+        },
         "key": {
           "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
           "title": "Key",
@@ -201,6 +206,22 @@
       "additionalProperties": false,
       "description": "The first 30 items are kept.",
       "properties": {
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
+        },
         "id": {
           "anyOf": [
             {
@@ -989,6 +1010,22 @@
       "additionalProperties": false,
       "description": "The first 50 items are kept.",
       "properties": {
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
+        },
         "id": {
           "anyOf": [
             {
@@ -1105,6 +1142,22 @@
           "title": "Columns",
           "type": "array"
         },
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
+        },
         "id": {
           "anyOf": [
             {
@@ -1178,6 +1231,22 @@
       "additionalProperties": false,
       "description": "Plain text only: never rendered as markup.",
       "properties": {
+        "fold": {
+          "anyOf": [
+            {
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fold"
+        },
         "id": {
           "anyOf": [
             {
