@@ -85,6 +85,7 @@ REVIEW = {
 }
 REVIEW_ESSENTIAL = ("contents", "pull_requests")  # without these a review run can't review
 MAX_PAGES = 10  # installation repos listed, 100 a page
+MAX_TOKEN_REPOS = 500  # GitHub's cap on the repositories one token may name
 
 
 class GitHubAppError(Exception):
@@ -372,6 +373,7 @@ class GitHubApp:
         repos = tuple(sorted({visible[s.lower()] for s in slugs if s.lower() in visible}))
         if not repos:
             raise GitHubAppError("the GitHub App can't see any of this instance's repos")
+        repos = repos[:MAX_TOKEN_REPOS]
         names = [slug.partition("/")[2] for slug in repos]
         jwt = await self._jwt()
         url = f"{self._base}/app/installations/{self.cfg.installation_id}/access_tokens"

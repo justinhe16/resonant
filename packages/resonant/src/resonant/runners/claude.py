@@ -204,6 +204,7 @@ from resonant.runners.reports import (
     clear_setup_notes,
     deps_line,
     detected_list,
+    drop_setup_notes,
     end_event,
     end_title,
     merged_by_of,
@@ -431,6 +432,7 @@ SCRATCH_REVIEW_PROMPT = (
     "full): it is what the owner reads."
 )
 REVIEW_REPOS_SHOWN = 30  # the review prompt names at most this many repos
+REVIEW_TOKEN_NOTE = "No GitHub review token for this run: "  # noqa: S105  # end-text line
 WORKER_PROMPT = (
     "\n\nYou can reach the owner with the `resonant` command on your PATH (plain-text replies). "
     '`resonant ask "<question>" [--options a,b,c] [--urgent]`: only when you are blocked on a '
@@ -4225,15 +4227,18 @@ class ClaudeRunner:
         await self._deprovision(run.code, remove_dir=False)
         try:
             token = await self._mint(run, w.secrets)
-        except RunnerError as e:
-            reason = _clip(w.redactor.text(str(e)), 200)
+            w.redactor = self._redactor(w, run.code)
+            await _finish_thread(write_session_credentials, p.run_dir, token)
+        except (RunnerError, OSError) as e:
+            await self._deprovision(run.code, remove_dir=False)  # never half set up
+            w.redactor = self._redactor(w, run.code)
+            reason = _clip(w.redactor.text(str(e)), 200).rstrip(". ")
             log.warning("review token not minted", extra={"run": run.code, "reason": reason})
             with contextlib.suppress(Exception), atomic(self.conn):
                 audit(self.conn, "run.review_token_failed", run=run.code, reason=reason)
-            set_setup_note(self.conn, run.code, f"No GitHub review token for this run: {reason}.")
+            set_setup_note(self.conn, run.code, f"{REVIEW_TOKEN_NOTE}{reason}.")
             return
-        w.redactor = self._redactor(w, run.code)
-        await _finish_thread(write_session_credentials, p.run_dir, token)
+        drop_setup_notes(self.conn, run.code, REVIEW_TOKEN_NOTE)  # an earlier session's miss
 
     async def _provision(self, w: _Work, run: Run, p: Prepared) -> None:
         """Mint the session's token and put it in the run's ``creds`` dir (git's helper and

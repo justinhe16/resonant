@@ -561,6 +561,7 @@ def work(resumed: bool) -> bool:
             time.sleep(args.sleep)
         with open("notes.md", "w") as f:
             f.write("the disk is 80% full\n")
+        probe_creds("creds-end.json")  # PER-363: a review token refreshed in place
         result("Checked the disk: 80% full, the biggest dir is ~/Downloads.")
         return True
 

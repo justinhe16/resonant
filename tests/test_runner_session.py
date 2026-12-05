@@ -21,6 +21,7 @@ from test_runner_claude import (
     Harness,
     build,
     git,
+    review_harness,
     until,
     with_scenario,
 )
@@ -253,6 +254,36 @@ async def test_a_failed_refresh_is_retried_and_does_not_kill_the_session(
     assert "run token refresh failed" in caplog.text
     assert len(h.api.tokens) >= 2  # a later refresh got through
     assert h.api.live == set()
+
+
+async def test_a_long_scratch_review_run_gets_a_fresh_review_token(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """PER-363: a scratch run's review token is refreshed like a repo run's: re-minted with
+    the review permissions, rewritten in place, the old one revoked, all redacted."""
+    h = review_harness(tmp_path, db, extra=["--sleep", "1.5"], refresh_s=0.4)
+    await h.start(None, "review own/proj#3")  # type: ignore[arg-type]
+    await h.drain()
+    assert h.run().status == "done"
+    reviews = [m for m in h.api.mints if m["permissions"] == github_app.REVIEW]
+    assert len(reviews) >= 2, "no refresh happened"
+    assert creds_seen(h)["token"] == reviews[0]["token"]
+    assert creds_seen(h, "creds-end.json")["token"] in [m["token"] for m in reviews[1:]]
+    assert h.api.live == set()
+    transcript = (h.runner.transcript_dir / "R1.jsonl").read_text()
+    assert not any(m["token"] in transcript for m in reviews)
+
+
+async def test_a_scratch_run_without_a_token_never_tries_a_refresh(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """PER-363: the refresh only runs for a run holding a token (it used to try a repo mint
+    for a scratch run and log a failure every minute)."""
+    h = build(tmp_path, db, scenario="scratch", extra=["--sleep", "1.2"], refresh_s=0.3)
+    await h.start(None, "how full is the disk?")  # type: ignore[arg-type]
+    await h.drain()
+    assert h.run().status == "done"
+    assert h.api.requests == []
 
 
 # --- revoke ----------------------------------------------------------------------------------

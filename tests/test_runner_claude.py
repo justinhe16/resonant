@@ -676,10 +676,10 @@ async def test_a_run_with_no_repo_works_in_a_scratch_dir(
     assert out["worktrees"] == 1 and not scratch.exists()
 
 
-def review_harness(tmp_path: Path, db: sqlite3.Connection) -> Harness:
+def review_harness(tmp_path: Path, db: sqlite3.Connection, **kw: Any) -> Harness:
     """PER-363: ``runner.scratch_github: review``, an App that sees own/proj (registered) and
     own/web (linked by an enabled extension), and own/other (neither)."""
-    h = build(tmp_path, db, scenario="scratch")
+    h = build(tmp_path, db, scenario="scratch", **kw)
     h.runner.cfg = h.cfg.model_copy(update={"scratch_github": "review"})
     for slug in ("own/proj", "own/web", "own/other"):
         h.api.add_repo(slug)
