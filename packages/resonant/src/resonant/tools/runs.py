@@ -55,6 +55,13 @@ at call time: the runner is built after the tools are registered) and return cod
   CI: <repo> has no CI checks"). Red CI still refuses.
 - ``start_run{..., merge?}``: ``merge`` when the owner asked to merge it too; the run then
   merges itself once CI is green (same checks, same trust rules).
+- ``start_run{..., pr?}`` (PER-364): an existing pull request (its number, or its URL, which
+  names the repo too): the run works on that PR's head branch and pushes there, comments
+  what it changed, and never opens a PR of its own; with ``merge`` it merges that PR once its
+  required checks are green (a failing check that isn't required doesn't block it). Fork PRs,
+  closed or merged ones are refused in one line. Without ``pr`` a run opens a new branch and
+  PR, as before. The brain picks: ``pr`` whenever the request names, links or refers to a PR
+  already in play (``runners.ask.FIX_RULE``).
 - ``start_run{..., follow_up?}`` (PER-354): a plain instruction for when the run ends ("if the
   review says LGTM, merge the PR"). When it ends (ready, no changes, done, failed; not
   cancelled; an auto-merge once it is merged or stops) the runner queues one brain ask in the
@@ -105,6 +112,7 @@ Report = Literal["now", "digest"]
 REPORTS: tuple[Report, ...] = ("now", "digest")
 ASK_MAX = 4000  # ClaudeRunner's MAX_ASK (a test checks they agree)
 REPO_MAX = 200
+PR_MAX = 300  # a PR's number or URL
 RUNS_MAX = 8  # runs listed
 RECENT_REPOS = 20  # registered repos named in the start_run description
 TEXT_MAX = 120  # Claude's summary or a failure, as the model and the reply see it
@@ -140,6 +148,7 @@ class RunnerApi(Protocol):
         announce: bool = False,
         follow_up: str | None = None,
         follow_up_depth: int = 0,
+        pr: int | str | None = None,
     ) -> Started | Refused: ...
 
     def list_runs(self, limit: int = 20) -> list[Run]: ...
@@ -196,7 +205,12 @@ START_RUN = ToolSpec(
         "when they are all in one (else leave it out), `ask` to check out each PR, read every "
         "changed file in full, run the tests and post a GitHub review on each (request "
         "changes, comment or approve as warranted), report=now, and a `follow_up` to post a "
-        "2-3 line verdict per PR in the thread."
+        "2-3 line verdict per PR in the thread. `pr` (a number or link): work on that existing "
+        "pull request instead of a new one: the run pushes to the PR's own branch, comments "
+        "what it changed, and with `merge` merges that PR once its required checks are green. "
+        "Use `pr` whenever the request is about a PR already in play (named, linked, or "
+        "discussed in the thread: 'these', 'the findings', 'that PR'), one run per PR; leave "
+        "it out only for new work, and never stack a new PR on an existing PR's branch."
     ),
     args_schema={
         "type": "object",
@@ -204,6 +218,16 @@ START_RUN = ToolSpec(
             "repo": {"type": "string", "maxLength": REPO_MAX},
             "ask": {"type": "string", "minLength": 1, "maxLength": ASK_MAX},
             "merge": {"type": "boolean"},
+            "pr": {
+                "type": ["integer", "string"],
+                "minimum": 1,
+                "minLength": 1,
+                "maxLength": PR_MAX,
+                "description": (
+                    "an existing pull request to work on (its number, or its GitHub link): the "
+                    "run pushes to that PR's branch instead of opening a new one"
+                ),
+            },
             "follow_up": {
                 "type": "string",
                 "minLength": 1,
@@ -228,7 +252,9 @@ START_RUN = ToolSpec(
     level=Level.L3,
     timeout_s=60.0,
     # report (now or digest) only says when the owner hears of it: left out on purpose
-    approval_summary='start a run[ on {repo}]: "{ask}"[{merge} (merges if clean)]{~report}',
+    approval_summary=(
+        'start a run[ on {repo}][ on PR {pr}]: "{ask}"[{merge} (merges if clean)]{~report}'
+    ),
 )
 LIST_RUNS = ToolSpec(
     name="list_runs",
@@ -495,6 +521,7 @@ def run_json(run: Run, question: str | None = None) -> dict[str, Any]:
         "elapsed_s": round(run.session_seconds),
         "pr_number": run.pr_number,
         "pr_url": run.pr_url,
+        "on_pr": run.on_pr,
         "files_changed": run.files_changed,
         "flagged_paths": list(run.flagged_paths),
         "summary": _clip(run.summary, TEXT_MAX),
@@ -540,9 +567,16 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
         )
 
     async def _start_run(args: dict[str, Any], call: CallContext | None = None) -> dict[str, Any]:
-        unknown = set(args) - {"repo", "ask", "merge", "report", "follow_up"}
+        unknown = set(args) - {"repo", "ask", "merge", "report", "follow_up", "pr"}
         if unknown:
             raise ToolFailed(f"start_run: unknown arguments: {sorted(unknown)}")
+        pr = args.get("pr")
+        if pr is not None and (
+            isinstance(pr, bool)
+            or not isinstance(pr, int | str)
+            or (isinstance(pr, str) and not 0 < len(pr.strip()) <= PR_MAX)
+        ):
+            raise ToolFailed("start_run: pr is a PR number or link")
         repo, ask, merge = args.get("repo"), args.get("ask"), args.get("merge", False)
         if not isinstance(merge, bool):
             raise ToolFailed("start_run: merge is a boolean")
@@ -592,6 +626,8 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
             chain["follow_up"] = follow_up
         if depth:
             chain["follow_up_depth"] = depth
+        if pr is not None:
+            chain["pr"] = pr.strip() if isinstance(pr, str) else pr
         result = await claude.start_run(repo, ask, owner, merge=merge, report=report,
                                         announce=announce, **thread, **chain)  # fmt: skip
         if (reason := _refusal(result)) is not None:

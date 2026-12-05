@@ -634,6 +634,12 @@ def _taint(found: Thread, window: int) -> tuple[str | None, int]:
     return untrusted, hops
 
 
+def thread_taint(found: Thread, window: int = DEFAULT_TAINT_HOPS) -> tuple[str | None, int]:
+    """PER-364: ``_taint`` for a caller rendering a ``thread`` itself (a one-shot ask's
+    thread history): why the next turn replays outside text, and how far it is."""
+    return _taint(found, window)
+
+
 def system_gaps(
     conn: sqlite3.Connection,
     principal: str,

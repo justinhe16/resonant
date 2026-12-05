@@ -301,6 +301,7 @@ class MergeDone:
 
     checks: CheckResult
     no_ci: bool = False
+    ignored: tuple[str, ...] = ()  # PER-364: failing checks that aren't required
 
 
 def upstream_merges(slug: str) -> str:
@@ -328,6 +329,101 @@ def slugify(text: str, *, limit: int = 30) -> str:
 
 def branch_name(code: str, ask: str) -> str:
     return f"resonant/{code.lower()}-{slugify(ask)}"
+
+
+_BRANCH = re.compile(r"[\w./-]{1,200}")
+
+
+def _branch_ok(name: str) -> bool:
+    """A branch name safe to put in a refspec and an argv (no ``..``, no leading ``-``)."""
+    return bool(_BRANCH.fullmatch(name)) and ".." not in name and not name.startswith(("-", "/"))
+
+
+# PER-364: the merge methods a repo allows, in the order Resonant prefers them
+MERGE_METHODS = (("allow_squash_merge", "--squash"), ("allow_merge_commit", "--merge"),
+                 ("allow_rebase_merge", "--rebase"))  # fmt: skip
+
+
+def merge_flag(repo_json: object) -> str:
+    """``gh pr merge``'s method flag for a repo (``GET /repos/{o}/{r}``): squash when the repo
+    allows it (and when GitHub's answer can't be read), else a merge commit, else rebase."""
+    if isinstance(repo_json, dict):
+        info = cast(dict[str, Any], repo_json)
+        allowed = [flag for key, flag in MERGE_METHODS if info.get(key) is True]
+        if allowed and "--squash" not in allowed:
+            return allowed[0]
+    return "--squash"
+
+
+def _obj(value: object) -> dict[str, Any]:
+    """``value`` as a JSON object, or empty."""
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _items(value: object) -> list[object]:
+    """``value`` as a JSON array, or empty."""
+    return cast(list[object], value) if isinstance(value, list) else []
+
+
+def _contexts(items: object) -> set[str]:
+    """The ``context`` names of a list of required-check objects."""
+    found = (_obj(c).get("context") for c in _items(items))
+    return {c for c in found if isinstance(c, str) and c}
+
+
+def required_contexts(branch_json: object, rules_json: object) -> set[str]:
+    """PER-364: the check names a branch requires: its classic protection's
+    (``GET /repos/{o}/{r}/branches/{b}``: ``protection.required_status_checks``'s
+    ``contexts`` and ``checks``) and its rulesets' (``GET /repos/{o}/{r}/rules/branches/{b}``:
+    ``required_status_checks`` rules). Pure; anything unreadable adds nothing."""
+    req = _obj(_obj(_obj(branch_json).get("protection")).get("required_status_checks"))
+    names = {c for c in _items(req.get("contexts")) if isinstance(c, str) and c}
+    names |= _contexts(req.get("checks"))
+    for raw in _items(rules_json):
+        rule = _obj(raw)
+        if rule.get("type") == "required_status_checks":
+            names |= _contexts(_obj(rule.get("parameters")).get("required_status_checks"))
+    return names
+
+
+_PASS = frozenset({"pass", "skipping"})
+_FAIL = frozenset({"fail", "cancel"})
+
+
+def gate_of(word: CiState, checks: object, required: set[str]) -> CiGate:
+    """PER-364: the merge gate from ``gh pr checks --json name,bucket`` (``checks``; None or
+    unreadable: ``word`` as ``gh pr checks``'s exit gave it, with nothing named) and the
+    base's ``required`` check names. With required checks only they count: one missing or
+    pending is pending, one failing is red, the others failing are ``ignored``. With none,
+    every check counts (today's rule) and the failing or pending ones are named. Pure."""
+    listed = _items(checks)
+    if not isinstance(checks, list):
+        return CiGate(word, required=bool(required))
+    rows: list[tuple[str, str]] = []
+    for raw in listed:
+        item = _obj(raw)
+        name = item.get("name")
+        if isinstance(name, str) and name:
+            rows.append((name, str(item.get("bucket") or "").lower()))
+    if not required:
+        failing = tuple(dict.fromkeys(n for n, b in rows if b in _FAIL))
+        waiting = tuple(dict.fromkeys(n for n, b in rows if b == "pending"))
+        if word == "red":
+            return CiGate(word, failing)
+        if word == "pending":
+            return CiGate(word, waiting)
+        return CiGate(word)
+    seen = {n for n, _ in rows}
+    req_fail = tuple(dict.fromkeys(n for n, b in rows if n in required and b in _FAIL))
+    req_wait = tuple(dict.fromkeys(
+        [n for n, b in rows if n in required and b not in _PASS and b not in _FAIL]
+        + sorted(required - seen)))  # fmt: skip
+    ignored = tuple(dict.fromkeys(n for n, b in rows if n not in required and b in _FAIL))
+    if req_fail:
+        return CiGate("red", req_fail, ignored, True)
+    if req_wait:
+        return CiGate("pending", req_wait, ignored, True)
+    return CiGate("green", (), ignored, True)
 
 
 def _config_env(config: Sequence[tuple[str, str]]) -> dict[str, str]:
@@ -671,10 +767,18 @@ class Prepared:
     # RX-1: the base came from the checkout's ``origin/<base>`` (no token, a private repo),
     # not a fresh fetch. Only ``prepare`` sets it; the runner keeps it in the task checkpoint.
     from_checkout: bool = False
+    # PER-364: a run on an existing PR pushes to that PR's head branch on the remote (its
+    # local ``branch`` is still its own); ``base_sha`` is then the PR's head as it started.
+    push_branch: str = ""
 
     @property
     def scratch(self) -> bool:
         return not self.repo_name
+
+    @property
+    def remote_branch(self) -> str:
+        """The branch the run's work lands on in the remote: the PR's head, else its own."""
+        return self.push_branch or self.branch
 
     @property
     def creds_dir(self) -> Path:
@@ -684,6 +788,47 @@ class Prepared:
     def exclude_file(self) -> Path:
         """The session's ``core.excludesFile``: the local config linked into the worktree."""
         return self.run_dir / EXCLUDE_FILE
+
+
+@dataclass(frozen=True)
+class PrHead:
+    """PER-364: an existing PR a run is asked to work on, as ``gh pr view`` reports it."""
+
+    number: int
+    url: str
+    state: str  # OPEN, CLOSED or MERGED
+    head: str  # its head branch
+    head_sha: str
+    base: str
+    cross: bool  # from a fork
+
+
+@dataclass(frozen=True)
+class CiGate:
+    """PER-364: a PR's checks as the merge gate reads them. ``word`` decides: with required
+    checks (branch protection or rulesets on the PR's base), only those count; with none,
+    every check does. ``blocking``: the checks behind a red or pending word. ``ignored``:
+    failing checks that aren't required (they don't block; the merge report names them).
+    ``required``: whether the base has any required checks."""
+
+    word: CiState
+    blocking: tuple[str, ...] = ()
+    ignored: tuple[str, ...] = ()
+    required: bool = False
+
+    @property
+    def why(self) -> str:
+        """Why the gate isn't green, in a few words (for a refusal)."""
+        names = ", ".join(self.blocking[:4])
+        kind = "required check" if self.required else "check"
+        if self.word == "red":
+            if names:
+                plural = "s" if len(self.blocking) > 1 else ""
+                return f"{kind}{plural} {names} failed"
+            return "CI isn't green"
+        if self.word == "pending":
+            return f"waiting on {names}" if names else "CI is still running"
+        return "CI isn't green"
 
 
 @dataclass(frozen=True)
@@ -1137,6 +1282,8 @@ class Workspace:
         *,
         github_token: str | None,
         fork: str | None = None,
+        pr_head: str | None = None,
+        pr_base: str | None = None,
     ) -> Prepared:
         """Make the run's places: the checkout (cloned on first use) fetched, a worktree on a
         new branch from ``origin/<base>`` with the checkout's local config linked in, and the
@@ -1158,11 +1305,18 @@ class Workspace:
         recorded.
 
         A leftover worktree or run dir (a crash before the session started) is removed and
-        rebuilt."""
+        rebuilt.
+
+        PER-364: ``pr_head`` (and ``pr_base``) for a run on an existing PR: the worktree's
+        own local branch starts at that branch's head as the mirror has it (``base_sha`` is
+        then that commit), the checkout gets it as ``origin/<pr_head>``, and the run pushes
+        onto it (``push_branch``). It needs the mirror: never from the checkout."""
         if not RUN_CODE.fullmatch(code):
             raise RunnerError(f"bad run code {code!r}")
         repo = self._repo(repo_name)
         branch = branch_name(code, ask)
+        if pr_head is not None and (fork is not None or not _branch_ok(pr_head)):
+            raise RunnerError("a PR run works only on a same-repo branch")
         worktree = self.worktree_path(repo.name, code)
         # The base comes through the daemon-only mirror: the token is only ever given to the
         # mirror's fetch (a checkout's http.* or credential config can't reach it), and the
@@ -1178,7 +1332,7 @@ class Workspace:
                 fetch_failed = RunnerError(
                     f"fetching {repo.base} of {repo.slug} failed: {e.message[-120:]}"
                 )
-                if github_token is not None or fork is not None:
+                if github_token is not None or fork is not None or pr_head is not None:
                     raise fetch_failed from None
                 if not _ANON_REFUSED.search(e.message):  # the network, not a private repo
                     raise fetch_failed from None
@@ -1203,6 +1357,17 @@ class Workspace:
                 if fork is None and (not has_ci or repo.ci is None):
                     with atomic(self.conn):
                         repo_store.set_ci(self.conn, repo.slug, has_ci)
+                if pr_head is not None:  # PER-364: the run starts from the PR's head
+                    try:
+                        out = await mirror_git("rev-parse", "--verify", "-q",
+                                               f"refs/heads/{pr_head}^{{commit}}")  # fmt: skip
+                    except GitError:
+                        raise RunnerError(
+                            f"the PR's branch {pr_head} isn't on {repo.slug} any more"
+                        ) from None
+                    base_sha = out.decode().strip()
+                    top = await mirror_git("ls-tree", "-z", "--name-only", base_sha)
+                    tracked = [n for n in top.decode(errors="replace").split("\0") if n]
         async with self.checkout_lock(repo.name):
             # a fork's checkout is cloned from the (public) fork with no token
             checkout = await self.ensure_checkout(
@@ -1213,10 +1378,13 @@ class Workspace:
                     repo_store.set_path(self.conn, repo.slug, checkout)
             if from_mirror:
                 tracking = f"refs/remotes/{'origin' if fork is None else 'upstream'}/{repo.base}"
+                specs = [f"+refs/heads/{repo.base}:{tracking}"]
+                if pr_head is not None and pr_head != repo.base:
+                    specs.append(f"+refs/heads/{pr_head}:refs/remotes/origin/{pr_head}")
                 try:  # tokenless, from the mirror, under the guard
                     await self._in_checkout(
                         checkout, "fetch", "-q", "--no-tags", "--no-write-fetch-head",
-                        str(self.mirror_path(repo.name)), f"+refs/heads/{repo.base}:{tracking}",
+                        str(self.mirror_path(repo.name)), *specs,
                         env={"GIT_ALLOW_PROTOCOL": "file"},
                     )  # fmt: skip
                 except GitError as e:
@@ -1245,8 +1413,9 @@ class Workspace:
                     await self._remove_worktree(code, worktree, checkout, branch, base_sha)
                     await asyncio.to_thread(rmtree_nofollow, run_dir)
                 raise
-        return Prepared(code, repo.name, run_dir, worktree, checkout, branch, repo.base, base_sha,
-                        from_checkout=not from_mirror)  # fmt: skip
+        return Prepared(code, repo.name, run_dir, worktree, checkout, branch,
+                        pr_base or repo.base, base_sha, from_checkout=not from_mirror,
+                        push_branch=pr_head or "")  # fmt: skip
 
     async def _checkout_base(self, checkout: Path, repo: Repo) -> tuple[str, list[str]]:
         """The base commit and its top-level names from the owner's checkout (the daemon has
@@ -1575,36 +1744,90 @@ class Workspace:
         return value if isinstance(value, bool) else None
 
     async def base_pushes(
-        self, repo_name: str, secrets: RunnerSecrets, *, actor: str, since: datetime
+        self,
+        repo_name: str,
+        secrets: RunnerSecrets,
+        *,
+        actor: str,
+        since: datetime,
+        branch: str | None = None,
     ) -> BaseActivity:
         """What ``actor`` (the app's bot) put on the base branch since ``since``, from the
         repo's activity feed, by the type GitHub reports (``classify_activity``): pushes,
         force-pushes and deletes are direct pushes, PR merges are merges. One query per
         activity type, filtered by actor on GitHub's side, so a busy branch can't push the
         bot's event out of the first page. Raises ``RunnerError`` when the feed can't be read
-        or an event can't be understood: it can't be shown clean."""
+        or an event can't be understood: it can't be shown clean. PER-364: ``branch`` reads
+        another branch's feed (a PR run's head, for a force-push; its PR's base)."""
         repo = self._repo(repo_name)
+        ref = branch or repo.base
         pushes: list[str] = []
         merges: list[str] = []
         for kind in _FEED_KINDS:
             query = (
-                f"ref=refs/heads/{repo.base}&actor={quote(actor)}&activity_type={kind}&per_page=100"
+                f"ref=refs/heads/{quote(ref, safe='/')}&actor={quote(actor)}"
+                f"&activity_type={kind}&per_page=100"
             )
             res = await self._gh(
                 ["api", f"repos/{repo.slug}/activity?{query}"], secrets, app=(repo, APP_READ)
             )
             if res.returncode != 0:
-                raise RunnerError(f"couldn't read {repo.base}'s activity: {res.stderr[-120:]}")
+                raise RunnerError(f"couldn't read {ref}'s activity: {res.stderr[-120:]}")
             try:
                 events: object = json.loads(res.stdout)
             except ValueError:
                 events = None
-            found = classify_activity(events, actor=actor, since=since, base=repo.base)
+            found = classify_activity(events, actor=actor, since=since, base=ref)
             pushes += found.pushes
             merges += found.merges
         return BaseActivity(tuple(dict.fromkeys(pushes)), tuple(dict.fromkeys(merges)))
 
     # -- what the session left --
+
+    async def pr_head(self, repo_name: str, number: int, secrets: RunnerSecrets) -> PrHead:
+        """PER-364: an existing PR of the repo, for a run asked to work on it. Raises
+        ``RunnerError`` when GitHub can't say (not found, no access, unreadable)."""
+        repo = self._repo(repo_name)
+        if number < 1:
+            raise RunnerError("bad PR number")
+        viewed = await self._gh(
+            ["pr", "view", str(number), "--repo", repo.slug, "--json",
+             "number,url,state,headRefName,headRefOid,baseRefName,isCrossRepository"],
+            secrets, app=(repo, APP_PRS),
+        )  # fmt: skip
+        if viewed.returncode != 0:
+            raise RunnerError(f"couldn't read PR #{number} in {repo.slug}: {viewed.stderr[-120:]}")
+        try:
+            pr = json.loads(viewed.stdout)
+            got = PrHead(
+                int(pr["number"]), str(pr["url"]), str(pr["state"]).upper(),
+                str(pr["headRefName"]), str(pr["headRefOid"]), str(pr["baseRefName"]),
+                bool(pr["isCrossRepository"]),
+            )  # fmt: skip
+        except (ValueError, KeyError, TypeError):
+            raise RunnerError(f"PR #{number} in {repo.slug} couldn't be read") from None
+        if got.number != number or not _PR_URL.fullmatch(got.url):
+            raise RunnerError(f"PR #{number} in {repo.slug} couldn't be read")
+        return got
+
+    async def contains(self, repo_name: str, ancestor: str, branch: str) -> bool | None:
+        """PER-364: whether the mirror's ``branch`` (as last fetched) still contains
+        ``ancestor``: False when its history was rewritten (a force-push), None when either
+        can't be read."""
+        if not _SHA.fullmatch(ancestor) or not _branch_ok(branch):
+            return None
+        git = self._mirror_git(repo_name)
+        async with self.mirror_lock(repo_name):
+            try:
+                await git("cat-file", "-e", f"{ancestor}^{{commit}}")
+                await git("rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+            except GitError:
+                return None
+            try:
+                await git("merge-base", "--is-ancestor", ancestor, f"refs/heads/{branch}")
+            except GitError as e:
+                return False if e.returncode == 1 else None
+        return True
 
     async def find_pr(self, repo_name: str, branch: str, secrets: RunnerSecrets) -> PrInfo | None:
         """The PR the session opened for ``branch`` (``gh pr list --head``), or None. A PR
@@ -1647,13 +1870,14 @@ class Workspace:
 
     async def pushed_commits(self, p: Prepared, secrets: RunnerSecrets) -> int:
         """How many commits ``p.branch`` has on the remote beyond the run's base (0 if the
-        branch was never pushed)."""
+        branch was never pushed). PER-364: a run on an existing PR: the PR's head branch
+        beyond the commit the run started from."""
         repo = self._repo(p.repo_name)
         async with self._fetch_token(repo, secrets) as token, self.mirror_lock(p.repo_name):
             await self._refresh(p.repo_name, token)
             try:
                 out = await self._mirror_git(p.repo_name)(
-                    "rev-list", "--count", f"{p.base_sha}..refs/heads/{p.branch}"
+                    "rev-list", "--count", f"{p.base_sha}..refs/heads/{p.remote_branch}"
                 )
             except GitError:
                 return 0
@@ -1728,6 +1952,56 @@ class Workspace:
                 return _ci_word(await self._gh(argv, app_only, app=(repo, APP_CI)))
         return _ci_word(checks)
 
+    async def ci_gate(
+        self, repo_name: str, pr_number: int, secrets: RunnerSecrets, *, base: str | None = None
+    ) -> CiGate:
+        """PER-364: the merge gate on a PR's checks (``gate_of``). ``gh pr checks``'s exit is
+        the overall word; when it isn't green, the checks by name (``--json name,bucket``)
+        and the base's required checks (classic protection and rulesets, read through the
+        API) decide: a failing check that isn't required doesn't block. With no required
+        checks it stays today's rule (every check green), naming what blocked. What can't be
+        read leaves the overall word as it was."""
+        word = await self.ci_state(repo_name, pr_number, secrets)
+        if word not in ("red", "pending"):
+            return CiGate(word)
+        repo = self._repo(repo_name)
+        ref = base or repo.base
+        if not _branch_ok(ref):
+            return CiGate(word)
+
+        async def read(argv: list[str], perms: Mapping[str, str]) -> object:
+            try:
+                res = await self._gh(argv, secrets, app=(repo, perms))
+            except RunnerError:
+                return None
+            if res.returncode not in (0, 1, 8):
+                return None
+            try:
+                return json.loads(res.stdout)
+            except ValueError:
+                return None
+
+        branch = quote(ref, safe="")
+        protected = await read(["api", f"repos/{repo.slug}/branches/{branch}"], APP_READ)
+        rules = await read(["api", f"repos/{repo.slug}/rules/branches/{branch}"], APP_READ)
+        checks = await read(
+            ["pr", "checks", str(pr_number), "--repo", repo.slug, "--json", "name,bucket"], APP_CI
+        )
+        return gate_of(word, checks, required_contexts(protected, rules))
+
+    async def merge_method(self, repo: Repo, secrets: RunnerSecrets) -> str:
+        """PER-364: the repo's merge method as ``gh pr merge``'s flag (``merge_flag``)."""
+        try:
+            res = await self._gh(["api", f"repos/{repo.slug}"], secrets, app=(repo, APP_READ))
+        except RunnerError:
+            return "--squash"
+        if res.returncode != 0:
+            return "--squash"
+        try:
+            return merge_flag(json.loads(res.stdout))
+        except ValueError:
+            return "--squash"
+
     async def check_pr(
         self,
         repo_name: str,
@@ -1737,6 +2011,7 @@ class Workspace:
         *,
         expect_head: str | None = None,
         allow_github: bool | None = None,
+        base: str | None = None,
     ) -> CheckResult:
         """The checks of docs/repos-plan.md D10, on the PR as it is now: fetch its head branch
         into the mirror (with fsck: the session wrote it), then run ``run_checks`` over
@@ -1744,8 +2019,13 @@ class Workspace:
         ``MergeRefused`` (the PR isn't mergeable as it stands) or ``CheckFailed`` (the checks
         refuse it). With ``expect_head`` the PR must still be at that commit.
         ``allow_github`` overrides the repo's ``allow_github_changes`` for these checks only
-        (the add-CI merge: its one file is under ``.github/`` and is checked by hash)."""
+        (the add-CI merge: its one file is under ``.github/`` and is checked by hash).
+        ``base`` (PER-364): the base the PR must target (a run on an existing PR: that PR's,
+        which may be another PR's branch); default the repo's."""
         repo = self._repo(repo_name)
+        want_base = base or repo.base
+        if not _branch_ok(want_base):
+            raise MergeRefused("bad PR reference")
         policy = repo if allow_github is None else replace(repo, allow_github_changes=allow_github)
         if pr_number < 1 or not re.fullmatch(r"[\w./-]+", branch) or ".." in branch:
             raise MergeRefused("bad PR reference")
@@ -1767,8 +2047,8 @@ class Workspace:
             raise MergeRefused(f"PR #{pr_number} is {state.lower()}, not open")
         if cross or head_ref != branch:
             raise MergeRefused(f"PR #{pr_number} isn't the run's branch")
-        if base != repo.base:
-            raise MergeRefused(f"PR #{pr_number} targets {base}, not {repo.base}")
+        if base != want_base:
+            raise MergeRefused(f"PR #{pr_number} targets {base}, not {want_base}")
         if not _SHA.fullmatch(head):
             raise MergeRefused("the PR's head commit couldn't be read")
         if expect_head is not None and head != expect_head:
@@ -1793,7 +2073,7 @@ class Workspace:
             git = self._mirror_git(repo_name)
             try:
                 fetched = (await git("rev-parse", "--verify", ref)).decode().strip()
-                base_tip = (await git("rev-parse", "--verify", f"refs/heads/{repo.base}")).decode()
+                base_tip = (await git("rev-parse", "--verify", f"refs/heads/{want_base}")).decode()
                 merge_base = (await git("merge-base", base_tip.strip(), fetched)).decode().strip()
             except GitError:
                 raise MergeRefused("the PR's branch shares no history with its base") from None
@@ -2055,8 +2335,9 @@ class Workspace:
         allow_no_ci: bool = False,
         starter_ci: bool = False,
         require_clean: bool = False,
+        base: str | None = None,
     ) -> MergeDone:
-        """Squash-merge a PR whose CI is green, only if its head is still ``head_sha``.
+        """Merge a PR whose CI is green, only if its head is still ``head_sha``.
 
         The only merge path, and it checks first: the PR's head is fetched into the mirror
         and put through ``check_pr`` (tokens in the history, objects, paths and the PR text;
@@ -2082,7 +2363,12 @@ class Workspace:
 
         ``require_clean`` (PER-272: an unattended merge, on a standing allow): once CI is
         green the PR's ``mergeStateStatus`` must be ``CLEAN`` (not behind, blocked, dirty or
-        unstable), read just before the merge."""
+        unstable), read just before the merge.
+
+        PER-364: "green" is ``ci_gate``'s: the PR base's required checks when it has any (a
+        failing check that isn't required doesn't block, and ``MergeDone.ignored`` names it),
+        else every check. ``base``: the base the PR must target (a run on an existing PR).
+        The merge uses the repo's method (``merge_method``: squash when allowed)."""
         from resonant.runner.create import CI_BRANCH_PREFIX, CI_PATH
 
         repo = self._repo(repo_name)
@@ -2114,7 +2400,7 @@ class Workspace:
         try:
             result = await self.check_pr(
                 repo_name, pr_number, branch, secrets, expect_head=head_sha,
-                allow_github=True if starter_ci else None,
+                allow_github=True if starter_ci else None, base=base,
             )  # fmt: skip
         except CheckFailed as e:
             raise MergeRefused(f"the checks refuse it: {e}") from None
@@ -2125,9 +2411,10 @@ class Workspace:
         if result.flagged and not allow_flagged:  # an auto-merge: flagged paths wait for /merge
             raise MergeRefused(f"it changes {', '.join(result.flagged)}")
         number = str(pr_number)
-        match await self.ci_state(repo_name, pr_number, secrets):
+        gate = await self.ci_gate(repo_name, pr_number, secrets, base=base)
+        match gate.word:
             case "pending":
-                raise CiPending("CI is still running")
+                raise CiPending(gate.why)
             case "none" if no_ci:
                 pass
             case "none" if allow_no_ci and not starter_ci:
@@ -2137,7 +2424,7 @@ class Workspace:
             case "none":
                 raise MergeRefused("no CI checks reported for this PR")
             case "red":
-                raise MergeRefused("CI isn't green")
+                raise MergeRefused(gate.why)
             case "error":
                 raise MergeRefused("couldn't read the CI checks (gh pr checks errored)")
             case "green":
@@ -2145,14 +2432,15 @@ class Workspace:
         if require_clean:
             await self._require_clean(repo, pr_number, secrets)
         perms = app_merge_perms(workflows=starter_ci or repo.allow_github_changes)
+        method = await self.merge_method(repo, secrets)
         merged = await self._gh(
-            ["pr", "merge", number, "--repo", repo.slug, "--squash",
+            ["pr", "merge", number, "--repo", repo.slug, method,
              "--match-head-commit", head_sha],
             secrets, app=(repo, perms),
         )  # fmt: skip
         if merged.returncode != 0:
             raise MergeRefused(f"gh pr merge failed: {merged.stderr[-120:]}")
-        return MergeDone(result, no_ci=no_ci)
+        return MergeDone(result, no_ci=no_ci, ignored=gate.ignored)
 
 
 # gh's words for a token GitHub refused (a fine-grained token can't have Checks)

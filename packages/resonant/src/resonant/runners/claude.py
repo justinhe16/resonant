@@ -169,10 +169,12 @@ from resonant.runner.workspace import (
     CREDS_DIR,
     FORK_NEEDS_PUBLIC_REPO,
     GITHUB_TOKEN_HOW,
+    CiGate,
     CiPending,
     MergeRefused,
     NoChanges,
     Prepared,
+    PrHead,
     RunnerError,
     SetupFailed,
     SetupGap,
@@ -380,6 +382,35 @@ RUNNER_PROMPT = (
     "out of attempts. End with a 1-3 line summary: what changed, the PR number, whether CI is "
     "green, and anything left undone."
 )
+# PER-364: a run on an existing PR (``start_run``'s ``pr``). It pushes onto the PR's own head
+# branch, never a branch of its own and never a new or stacked PR, and comments what it changed.
+PR_PROMPT = (
+    "You are working in a git worktree of {repo} (your current directory), on local branch "
+    "{branch}, which is already checked out at the head of pull request #{pr} ({url}): its "
+    "branch {head}, targeting {base}. The checkout's local config (.env files and the like) "
+    "is linked in and kept out of git: use it, never commit it. git and gh are set up with "
+    "credentials for this repo only. First read what the PR needs: its description, review "
+    "findings and comments (`gh pr view {pr} --comments`, `gh api "
+    "repos/{repo}/pulls/{pr}/comments`, `gh api repos/{repo}/pulls/{pr}/reviews`) and its "
+    "checks (`gh pr checks {pr}`). Do what the ask says on this PR, commit with clear "
+    "messages, then push onto the PR's branch with `git push origin HEAD:{head}`. The PR "
+    "already exists: don't open another pull request, don't push a branch of your own and "
+    "never open a PR against {head}. Never push to {base} or to any branch but {head}, "
+    "{force}don't change remotes, git config or the credential files. Then wait for CI with "
+    "`gh pr checks {pr} --watch`. If CI fails, read the failing logs (`gh run view "
+    "--log-failed`), fix the problem, commit and push again; do this at most {attempts} "
+    "times. A failing check unrelated to your change (a preview deploy, an external app) "
+    "isn't yours to fix: say so. When you're done, comment on the PR with what you changed "
+    "(`gh pr comment {pr} --body-file <file>`: the findings you addressed, the commits, "
+    "anything left undone and why). Don't merge it: Resonant merges per the owner's rules. "
+    "The credentials are refreshed in place about every 50 minutes: if gh or git fails with "
+    "an authentication error, run it again. End with a 1-3 line summary: what changed, "
+    "whether CI is green, and anything left undone."
+)
+PR_NO_FORCE = "don't force-push, "
+PR_FORCE_OK = "force-push only if the ask says to (then with --force-with-lease), "
+# the ask allows rewriting the PR's history only in so many words
+_FORCE_ASK = re.compile(r"\bforce[- ]?push", re.IGNORECASE)
 # SF-1: a push run with the guard off loads the owner's ~/.claude, surf skills included. The
 # runner can't tell a code change from ops or research, so the prompt states when to use them.
 SURF_PROMPT = (
@@ -649,10 +680,13 @@ class Merged:
     flagged: tuple[str, ...] = ()
     deps: tuple[str, ...] = ()  # dependency files the PR changed (listed, not flagged)
     no_ci: str | None = None  # the repo, when an owner's merge went in without CI
+    ignored: tuple[str, ...] = ()  # PER-364: failing checks that aren't required
 
     @property
     def text(self) -> str:
         lines = [f"{self.code} merged: PR #{self.pr_number}."]
+        if self.ignored:
+            lines.append(ignored_line(self.ignored))
         if self.no_ci:
             lines.append(f"⚠ merged without CI: {self.no_ci} has no CI checks")
         if self.flagged:
@@ -677,6 +711,34 @@ class MergeQueued:
 # --- code-built replies --------------------------------------------------------------------
 
 
+def ignored_line(names: Sequence[str]) -> str:
+    """PER-364: the failing checks a merge went past because they aren't required."""
+    shown = ", ".join(clean_external(n)[:60] for n in names[:4])
+    more = f" and {len(names) - 4} more" if len(names) > 4 else ""
+    return f"Not required, so not blocking: {shown}{more} failed."
+
+
+def pr_number_of(value: object) -> tuple[str | None, int] | None:
+    """PER-364: ``start_run``'s ``pr``: a number (``12``, ``"12"``, ``"#12"``) or a GitHub PR
+    URL (its ``owner/name`` too). None when it is neither."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return (None, value) if value > 0 else None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if m := re.fullmatch(r"#?(\d{1,9})", text):
+        return None, int(m.group(1))
+    m = re.fullmatch(
+        r"(?:https?://)?(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,9})(?:[/?#].*)?",
+        text,
+    )
+    if m is None:
+        return None
+    return m.group(1).removesuffix(".git"), int(m.group(2))
+
+
 def fmt_duration(seconds: float) -> str:
     minutes = int(seconds // 60)
     if minutes < 1:
@@ -689,6 +751,8 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
+# PER-364: a run on an existing PR that wasn't asked to merge it ends with this line
+READY_TO_MERGE = "Ready to merge once its checks are green: say 'merge' and I will."
 NAME_MAX = 36  # a run's human name in a text, after its code: ``R4 (fix the login bug)``
 END_EXTRA_LINES = 2  # an end text is a headline and at most this many short lines (PER-268)
 
@@ -745,6 +809,24 @@ def end_parts(
     said = [f"{run.code}: {run.summary}"] if run.summary else []
     files = "" if run.files_changed is None else f", {_plural(run.files_changed, 'file')}"
     match run.status:
+        case "ready" if run.on_pr:  # PER-364: it worked on an existing PR
+            label = "no CI" if ci == "none" else f"CI {ci or 'unknown'}"
+            did = (
+                f"pushed {_plural(run.pushed, 'commit')} to"
+                if run.pushed
+                else "found nothing to push to"
+            )
+            head = f"{who} {did} PR #{run.pr_number} ({label}{files}, {took}): {run.pr_url}"
+            lines = [run.flag_line] if run.flag_line else []
+            if run.failure:
+                lines.append(f"⚠ It can't be merged as it is: {run.failure}")
+            if no_ci:
+                lines.append(f"No CI: /merge {run.code} merges it without CI.")
+            elif watching:
+                lines.append("I'll merge it when its required checks are green.")
+            else:
+                lines.append(READY_TO_MERGE)
+            return head, lines, said
         case "ready":
             label = "no CI" if ci == "none" else f"CI {ci or 'unknown'}"
             head = f"{who} opened PR #{run.pr_number} ({label}{files}, {took}): {run.pr_url}"
@@ -1625,6 +1707,7 @@ class ClaudeRunner:
         announce: bool = False,
         follow_up: str | None = None,
         follow_up_depth: int = 0,
+        pr: int | str | None = None,
     ) -> Started | Refused:
         """:meth:`_start_run`; PER-327: a refusal that is setup only the owner can finish
         (``Refused.gap``) is said in plain words when the reply is shared (a thread, or a
@@ -1632,7 +1715,7 @@ class ClaudeRunner:
         res = await self._start_run(repo, ask, principal, merge=merge, report=report,
                                     channel_ref=channel_ref, requested_by=requested_by, job=job,
                                     announce=announce, follow_up=follow_up,
-                                    follow_up_depth=follow_up_depth)  # fmt: skip
+                                    follow_up_depth=follow_up_depth, pr=pr)  # fmt: skip
         if isinstance(res, Refused) and res.gap is not None:
             text = await self.setup_text(
                 res.gap, channel_ref=channel_ref, requester=requested_by or principal
@@ -1728,6 +1811,7 @@ class ClaudeRunner:
         announce: bool = False,
         follow_up: str | None = None,
         follow_up_depth: int = 0,
+        pr: int | str | None = None,
     ) -> Started | Refused:
         """Create a run and its task. ``repo`` is free text (a name, ``owner/name``, a URL):
         the resolver turns it into a registered repo, registering one it hasn't seen. No repo
@@ -1768,7 +1852,27 @@ class ClaudeRunner:
         ``follow_up`` (PER-354): what to do when the run ends; kept on the run
         (``runs.follow_up``, through a continue too) and handed to one brain ask then
         (:meth:`_follow_up`). ``follow_up_depth``: the starting ask's depth in a chain of
-        follow-ups (0: a person started it)."""
+        follow-ups (0: a person started it).
+
+        ``pr`` (PER-364): an existing pull request of the repo to work on (a number, or a URL,
+        which also names the repo): the run works on that PR's head branch and pushes there,
+        instead of opening a PR of its own (:meth:`_pr_refusal` says which PRs it won't take:
+        a fork's, a closed or merged one, one whose head is the base). Its ``pr_number`` and
+        ``pr_url`` are the PR's from the start; ``merge`` merges that PR once its required
+        checks are green, by the same trust rules."""
+        target: tuple[str | None, int] | None = None
+        if pr is not None:
+            target = pr_number_of(pr)
+            if target is None:
+                return Refused("Which pull request? Give its number or its GitHub link.")
+            if target[0] is not None:
+                if repo is not None and repo.strip() and not _same_repo(repo, target[0]):
+                    return Refused(
+                        f"That PR link is in {target[0]}, not {repo.strip()[:60]}. Which repo?"
+                    )
+                repo = target[0]
+            elif repo is None or not repo.strip():
+                return Refused(f"Which repo is PR #{target[1]} in?")
         if (text := await self.setup_missing()) is not None:
             return Refused(text, SetupGap(text, RUNNER_SETUP_PLAIN, "runner-setup"))
         ask = ask.strip()
@@ -1790,6 +1894,13 @@ class ClaudeRunner:
         if fork and (refusal := await self._fork_refusal(caps)) is not None:
             return refusal
         local = None if found is None else caps.no_push
+        on_pr: PrHead | None = None
+        if target is not None:
+            assert found is not None
+            got = await self._pr_refusal(found, target[1], fork=fork, local=local)
+            if isinstance(got, Refused):
+                return got
+            on_pr = got
         if (
             found is not None
             and not caps.github_token
@@ -1814,6 +1925,9 @@ class ClaudeRunner:
             follow_up_depth=follow_up_depth,
         )
         self.reports.set_report(run.code, report)
+        if on_pr is not None:  # PER-364: the PR's from the start; its base is the run's base
+            runs.update(self.conn, run.code, pr_head=on_pr.head, pr_number=on_pr.number,
+                        pr_url=on_pr.url, base_branch=on_pr.base)  # fmt: skip
         if job is not None:
             jobs_store.link_run(self.conn, run.code, job)
         spec = NewTask(
@@ -1853,6 +1967,13 @@ class ClaudeRunner:
             note = (
                 f"{found.slug} is upstream: the work goes to your fork, and I'll ask before the PR."
             )
+        elif on_pr is not None:
+            then = (
+                "and merge it when its required checks are green, unless a rule says to ask"
+                if auto_merge
+                else "and comment what changed"
+            )
+            note = f"Working on PR #{on_pr.number} ({on_pr.head}): I'll push there {then}."
         elif auto_merge:
             note = "I'll merge it when CI is green, unless a rule says to ask."
         assert resolution is not None
@@ -1874,6 +1995,37 @@ class ClaudeRunner:
             limits,
             done,
         )
+
+    async def _pr_refusal(
+        self, repo: repo_store.Repo, number: int, *, fork: bool, local: str | None
+    ) -> PrHead | Refused:
+        """PER-364: the PR a run on an existing PR works on, or why not, in one line: it must
+        be open, from a branch of the repo itself (never a fork's), and its head can't be the
+        repo's base; the run must be able to push to the repo (a push-mode repo, the GitHub
+        App set up)."""
+        where = f"PR #{number} in {repo.slug}"
+        if fork:
+            return Refused(f"{repo.slug} is upstream: I can't push to its PRs.")
+        if local is not None:
+            return Refused(f"I can't push to {where} yet: {NO_PUSH_LONG[local]}.")
+        try:
+            secrets = await load_runner_secrets(self.secrets, claude=False)
+            got = await self.workspace.pr_head(repo.name, number, secrets)
+        except SecretError:
+            return Refused("The runner's secrets can't be read.")
+        except RunnerError as e:
+            return Refused(f"{_clip(clean_external(str(e)), 200)}.".replace("..", "."))
+        if got.state == "MERGED":
+            return Refused(f"{where} is already merged; start a new run for more work.")
+        if got.state != "OPEN":
+            return Refused(f"{where} is closed, so there's nothing to push to. Reopen it first.")
+        if got.cross:
+            return Refused(
+                f"{where} comes from a fork; I only work on PRs whose branch is in {repo.slug}."
+            )
+        if got.head in (repo.base, got.base) or not re.fullmatch(r"[\w./-]{1,200}", got.head):
+            return Refused(f"{where}'s branch is {got.head[:60]}, which I won't push to.")
+        return got
 
     async def _fork_refusal(self, caps: Capabilities) -> Refused | None:
         """Why a fork-mode run can't start here, or None. The ``public_repo`` token is
@@ -2317,9 +2469,10 @@ class ClaudeRunner:
             assert run.pr_number is not None and run.head_sha is not None and run.branch
             try:
                 done = await self.workspace.merge(
-                    run.repo, run.pr_number, run.head_sha, secrets, branch=run.branch,
-                    allow_flagged=allow_flagged, allow_no_ci=allow_no_ci,
-                    require_clean=require_clean,
+                    run.repo, run.pr_number, run.head_sha, secrets,
+                    branch=run.pr_head or run.branch, allow_flagged=allow_flagged,
+                    allow_no_ci=allow_no_ci, require_clean=require_clean,
+                    base=run.base_branch if run.on_pr else None,
                 )  # fmt: skip
             except CiPending as e:
                 if wait_ci:
@@ -2338,13 +2491,14 @@ class ClaudeRunner:
                     approvals_store.obsolete_for_target(self.conn, merged, self.clock())
         told = by == "owner" if replied is None else replied
         await self._report_merged(self._must_get(run.code), by_owner=told, deps=checked.deps,
-                                  always_text=always_text, title=checked.title)  # fmt: skip
+                                  always_text=always_text, title=checked.title,
+                                  ignored=done.ignored)  # fmt: skip
         with contextlib.suppress(Exception):
             await asyncio.to_thread(delete_run_dir, self.cfg.work_dir, run.code)
         await self._remove_workspace(run)
         return Merged(
             run.code, run.pr_number, checked.flagged, checked.deps,
-            no_ci=run.repo if done.no_ci else None,
+            no_ci=run.repo if done.no_ci else None, ignored=done.ignored,
         )  # fmt: skip
 
     # -- the worker CLI's owner side (EM-5's API) --
@@ -2468,7 +2622,7 @@ class ClaudeRunner:
         return RunContext(
             repo=repo,
             base=p.base_branch or run.base_branch or None,
-            branch=p.branch or run.branch or None,
+            branch=p.remote_branch or run.pr_head or run.branch or None,
         )
 
     def _detect(self, run: Run, msg: dict[str, Any], ctx: RunContext) -> None:
@@ -2834,6 +2988,8 @@ class ClaudeRunner:
                 if outcome is not None:
                     return outcome
                 run = self._must_get(run.code)
+            elif run.step in ("harvest", "publish") and run.on_pr:
+                run = await self._collect_pr(w, run, p)  # PER-364
             elif run.step in ("harvest", "publish") and not run.scratch:
                 run = await self._collect(w, run, p)  # "publish" only in an older build's run
         except _Cancelled:
@@ -2884,8 +3040,9 @@ class ClaudeRunner:
             # PER-327: no daemon token, the GitHub App's read token for the clone and mirror
             async with self.clone_token(self._repo_of(run), w.secrets) as token:
                 p = await self.workspace.prepare(
-                    run.code, run.repo, run.ask, github_token=token, fork=fork
-                )
+                    run.code, run.repo, run.ask, github_token=token, fork=fork,
+                    pr_head=run.pr_head, pr_base=run.base_branch if run.on_pr else None,
+                )  # fmt: skip
         runs.update(
             self.conn,
             run.code,
@@ -2948,7 +3105,8 @@ class ClaudeRunner:
             raise RunnerError("it was started by an older version of Resonant; start it again")
         checkout = None if run.checkout is None else Path(run.checkout)
         return Prepared(run.code, run.repo, run_dir, Path(run.workspace), checkout, run.branch,
-                        run.base_branch, run.base_sha)  # fmt: skip
+                        run.base_branch, run.base_sha,
+                        push_branch=run.pr_head or "")  # fmt: skip
 
     def _params(self, p: Prepared) -> SandboxParams:
         # the session works in its worktree, and git writes the checkout's object store and
@@ -3113,6 +3271,21 @@ class ClaudeRunner:
             return (
                 LOCAL_PROMPT.format(
                     repo=repo.slug, branch=p.branch, base=p.base_branch, why=NO_PUSH_LONG[local]
+                )
+                + own
+            )
+        if run.on_pr:  # PER-364: no surf skills: they would open a PR of their own
+            force = PR_FORCE_OK if _FORCE_ASK.search(run.ask) else PR_NO_FORCE
+            return (
+                PR_PROMPT.format(
+                    repo=repo.slug,
+                    branch=p.branch,
+                    pr=run.pr_number,
+                    url=run.pr_url,
+                    head=p.remote_branch,
+                    base=p.base_branch,
+                    force=force,
+                    attempts=MAX_FIX_ATTEMPTS,
                 )
                 + own
             )
@@ -3862,6 +4035,95 @@ class ClaudeRunner:
             audit(self.conn, "run.ready", run=run.code, pr=pr.number)
         return self._must_get(run.code)
 
+    async def _collect_pr(self, w: _Work, run: Run, p: Prepared) -> Run:
+        """PER-364: after the session of a run on an existing PR. Nothing went to the base
+        (``_check_base_untouched``, the PR's base too); the PR is read again (still open, the
+        same branch and base); its branch must still contain the commit the run started from
+        (a force-push the ask didn't ask for fails the run with a ⚠ line, never merged). The
+        run's changes are the commits on top of that start: some, and the run is ``ready``
+        with the PR checked the way a merge will check it (``pushed`` says how many); none,
+        and it is ``no_changes``, unless the ask included merging the PR, which then goes on
+        to the merge (``ready``, nothing pushed). Commits it made but couldn't push fail it,
+        as for a run's own PR."""
+        self._check_stop(run.code)
+        merges = await self._check_base_untouched(w, run, p)
+        assert run.pr_number is not None
+        number, head = run.pr_number, p.remote_branch
+        pr = await self.workspace.pr_head(run.repo, number, w.secrets)
+        target = self._pr_target(run, number)
+        if target is not None and pr.state in ("MERGED", "CLOSED"):
+            approvals_store.obsolete_for_target(self.conn, target, self.clock())  # PER-269
+        if pr.state == "MERGED":
+            record = (
+                action_ids.merge_record(self.conn, *_split_target(target), run_code=run.code)
+                if target is not None
+                else None
+            )
+            if record is not None:  # merged through Resonant meanwhile: the work is in
+                set_merged(self.conn, run.code, [f"PR #{number}"])
+                set_merged_by(self.conn, run.code, MergedBy(record.by, record.code))
+                if not runs.finish(self.conn, run.code, "done", step="reply"):
+                    raise _Cancelled
+                return self._must_get(run.code)
+            if merges:  # the app's bot merged onto the base: the session merged it itself
+                set_alert(
+                    self.conn,
+                    run.code,
+                    f"⚠ {run.code} merged PR #{number} itself, so none of Resonant's checks "
+                    f"ran on it. Look at {self._slug(run.repo)}.",
+                )
+            raise RunnerError(f"PR #{number} was merged while the run worked on it")
+        if pr.state != "OPEN":
+            raise RunnerError(f"PR #{number} is {pr.state.lower()}, not open")
+        if pr.cross or pr.head != head:
+            raise RunnerError(f"PR #{number}'s branch is no longer {head}")
+        if pr.base != p.base_branch:
+            raise RunnerError(f"PR #{number} targets {pr.base} now, not {p.base_branch}")
+        pushed = await self.workspace.pushed_commits(p, w.secrets)  # the mirror, fetched now
+        kept = await self.workspace.contains(run.repo, p.base_sha, head)
+        if kept is False and not _FORCE_ASK.search(run.ask):
+            short = p.base_sha[:7]
+            with atomic(self.conn):
+                audit(self.conn, "run.pr_force_push", run=run.code, pr=number, start=short)
+            set_alert(
+                self.conn,
+                run.code,
+                f"⚠ {run.code} rewrote PR #{number}'s branch {head} (a force-push: {short} is "
+                f"gone from it). Look at {run.pr_url or self._slug(run.repo)}.",
+            )
+            raise RunnerError(f"it force-pushed PR #{number}'s branch, so it won't be merged")
+        if pushed == 0 and kept is not False:
+            if unpushed := await self.workspace.local_commits(p):
+                saved = f"{_plural(unpushed, 'commit')} saved on {p.branch} (/runs {run.code})"
+                watch = self._pushes.get(run.code)
+                if watch is not None and watch.refused:
+                    why = _clip(clean_external(w.redactor.text(watch.refused)), PUSH_WHY_MAX)
+                    saved = f"{why}; {saved}"
+                raise RunnerError(f"{COULDNT_PUSH}{saved}")
+            runs.update(self.conn, run.code, pushed=0)
+            if not w.task.checkpoint.get("merge"):
+                raise NoChanges(f"nothing pushed to PR #{number}")
+        self._check_stop(run.code)
+        fields: dict[str, Any] = {"pr_number": number, "pr_url": pr.url, "head_sha": pr.head_sha,
+                                  "pushed": pushed}  # fmt: skip
+        refusal: str | None = None
+        try:
+            checked = await self.workspace.check_pr(
+                run.repo, number, head, w.secrets, expect_head=pr.head_sha, base=p.base_branch
+            )
+        except (CheckFailed, MergeRefused) as e:
+            refusal = _clip(clean_external(w.redactor.text(str(e))), REASON_MAX)
+        except GitError as e:
+            why = f"checking the PR failed: {e.message[-120:]}"
+            refusal = _clip(clean_external(w.redactor.text(why)), REASON_MAX)
+        else:
+            fields.update(files_changed=checked.files, flagged_paths=checked.flagged)
+        if not runs.finish(self.conn, run.code, "ready", step="reply", failure=refusal, **fields):
+            raise _Cancelled
+        with atomic(self.conn):
+            audit(self.conn, "run.ready", run=run.code, pr=number, pushed=pushed, on_pr=True)
+        return self._must_get(run.code)
+
     async def _collect_local(self, w: _Work, run: Run, p: Prepared) -> Run:
         """After the session of a run that can't push (RX-1): its work is the commits on its
         local branch, in the owner's checkout. None is ``no_changes``; otherwise the run ends
@@ -3899,6 +4161,13 @@ class ClaudeRunner:
             raise RunnerError(f"couldn't check {p.base_branch} for direct pushes: {e}") from None
         since = (run.started_at or run.created_at) - timedelta(minutes=1)
         found = await self.workspace.base_pushes(run.repo, w.secrets, actor=bot, since=since)
+        repo_base = self._repo_of(run).base
+        if run.on_pr and p.base_branch and p.base_branch != repo_base:
+            # PER-364: a PR on another PR's branch: that branch is its base, never pushed to
+            also = await self.workspace.base_pushes(
+                run.repo, w.secrets, actor=bot, since=since, branch=p.base_branch
+            )
+            found = replace(found, pushes=found.pushes + also.pushes)
         if found.merges:
             short = ", ".join(sha[:7] for sha in found.merges[:5])
             with atomic(self.conn):
@@ -4073,11 +4342,16 @@ class ClaudeRunner:
         unattended = owner and task.checkpoint.get("unattended") is True  # PER-272
         why = self._owner_merge_blocker(run) if owner else self._auto_merge_blocker(run)
         state: str | None = None
+        gate: CiGate | None = None
         secrets: RunnerSecrets | None = None
         if why is None:
             try:
                 secrets = await load_runner_secrets(self.secrets, claude=False)
-                state = await self.workspace.ci_state(run.repo, _pr_number(run), secrets)
+                gate = await self.workspace.ci_gate(  # PER-364: required checks decide
+                    run.repo, _pr_number(run), secrets,
+                    base=run.base_branch if run.on_pr else None,
+                )  # fmt: skip
+                state = gate.word
             except (SecretError, RunnerError) as e:
                 why = f"CI couldn't be read ({e})"
         if why is None and state in ("pending", "error", "none"):  # none: checks not registered yet
@@ -4096,7 +4370,7 @@ class ClaudeRunner:
                 else f"CI didn't finish within {fmt_duration(self.merge_wait_s)}"
             )
         elif why is None and state == "red":
-            why = "CI is red"
+            why = "CI is red" if gate is None or not gate.blocking else gate.why
         if why is None and secrets is not None:
             merged = await self._merge(
                 run.code, secrets, by="owner" if owner else "auto",
@@ -4419,7 +4693,14 @@ class ClaudeRunner:
             return None
         try:
             secrets = await load_runner_secrets(self.secrets, claude=False)
-            state = await self.workspace.ci_state(run.repo, run.pr_number, secrets)
+            state = (
+                await self.workspace.ci_gate(  # PER-364: what a merge would go by
+                    run.repo,
+                    run.pr_number,
+                    secrets,
+                    base=run.base_branch if run.on_pr else None,
+                )
+            ).word
         except Exception:  # a reply must go out whatever gh or the Keychain say
             log.warning("CI state unavailable for the reply", extra={"run": run.code})
             return None
@@ -4606,13 +4887,15 @@ class ClaudeRunner:
         deps: Sequence[str] = (),
         always_text: bool = False,
         title: str | None = None,
+        ignored: Sequence[str] = (),
     ) -> None:
         """A merged run's digest line (it lists the dependency files the PR changed, ``deps``).
         ``by_owner``: the merge answered the owner's own ``/merge`` (or a yes), which already
         got the reply, so the line is marked told. Otherwise (EM-7's merge per trust rules,
         or an owner's merge that waited for CI) it goes by the ``merged`` level; an unattended
         merge (``always_text``, PER-272) is texted whatever the level. ``title``: the PR's
-        first commit subject, for the voiced text (PER-273)."""
+        first commit subject, for the voiced text (PER-273). ``ignored`` (PER-364): failing
+        checks the merge went past (not required): a line under the text."""
         item = self.reports.ended(run, end_title(run, deps=deps), urgent=False)
         if by_owner:
             self.reports.told(item)
@@ -4632,6 +4915,8 @@ class ClaudeRunner:
             voiced = await self.voice.write(facts, text, ref=f"run:{run.code}:merged")
             if voiced.used:
                 text = voiced.text
+        if ignored:
+            text = f"{text}\n{ignored_line(ignored)}"
         try:
             await self._send_run(run, text, dedupe_key=f"run:{run.code}:merged")  # fmt: skip
         except ChannelError as e:
@@ -4912,6 +5197,13 @@ def _mergeable(run: Run) -> bool:
         and run.head_sha is not None
         and run.branch is not None
     )
+
+
+def _same_repo(text: str, slug: str) -> bool:
+    """PER-364: whether ``text`` (a name, ``owner/name`` or a URL) can name ``slug``."""
+    want = slug.lower().removesuffix(".git").strip("/").split("/")
+    got = text.strip().lower().removesuffix(".git").strip("/").split("/")
+    return got[-len(want) :] == want if len(got) >= len(want) else got[-1] == want[-1]
 
 
 def _split_target(target: str) -> tuple[str, int]:

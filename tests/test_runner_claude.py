@@ -196,10 +196,13 @@ elif args[:2] == ["pr", "checks"]:
     if "--watch" in args:  # the session pushed more commits: GitHub moves the PR's head
         run = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
         branch, sha = run("rev-parse", "--abbrev-ref", "HEAD"), run("rev-parse", "HEAD")
+        number = args[2] if len(args) > 2 and args[2].isdigit() else None  # PER-364: by number
         for pr in prs:
-            if pr["headRefName"] == branch:
+            if pr["headRefName"] == branch or str(pr["number"]) == number:
                 pr["headRefOid"] = sha
         json.dump(prs, open(path, "w"))
+    if "--json" in args and os.path.exists(os.path.join(d, "checks.json")):  # PER-364
+        print(open(os.path.join(d, "checks.json")).read())
     err = os.path.join(d, "checks_err")
     if os.path.exists(err):
         print(open(err).read(), file=sys.stderr)
@@ -220,8 +223,14 @@ elif args[:1] == ["api"]:
     elif target.count("/") == 2 and known:
         print("HTTP 404: Not Found", file=sys.stderr)
         sys.exit(1)
+    elif "/rules/branches/" in args[1]:  # PER-364: rulesets (required checks)
+        print(text("rules.json", "[]"))
     elif "/branches/" in args[1]:  # protected unless a test says otherwise
-        print(json.dumps({"protected": text("protected", "true") == "true"}))
+        found = {"protected": text("protected", "true") == "true"}
+        if os.path.exists(os.path.join(d, "required.json")):  # PER-364: required checks
+            found["protection"] = {"required_status_checks": {
+                "contexts": json.loads(text("required.json", "[]"))}}
+        print(json.dumps(found))
     elif "/activity" in args[1]:
         if rc("activity_rc"):
             sys.exit(rc("activity_rc"))
