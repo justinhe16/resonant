@@ -301,3 +301,87 @@ async def test_bot_login_is_the_apps_slug_and_asked_once() -> None:
     bad = quick(FakeGitHubApi(app_id=1))
     with pytest.raises(GitHubAppError, match="HTTP 401"):
         await bad.bot_login()
+
+
+# --- PER-363: a scratch run's review token ----------------------------------------------------
+
+
+def review_api() -> FakeGitHubApi:
+    api = FakeGitHubApi()
+    for slug in ("own/web", "own/api", "own/docs"):
+        api.add_repo(slug)
+    return api
+
+
+async def test_review_token_covers_the_visible_repos_with_exactly_the_review_permissions() -> None:
+    api = review_api()
+    app = quick(api)
+    got = await app.mint_review(["own/web", "OWN/API", "other/web", "own/missing"])
+    assert got.repos == ("own/api", "own/web")  # what the installation sees, nothing else
+    assert got.dropped == ()
+    review = api.mints[-1]
+    assert sorted(review["repositories"]) == ["api", "web"]
+    assert review["permissions"] == {
+        "contents": "read", "metadata": "read", "pull_requests": "write", "issues": "write",
+        "checks": "read", "actions": "read", "statuses": "read",
+    }  # fmt: skip
+    assert got.token.token == review["token"] and got.token.token in api.live
+    # the listing token was revoked once used; only the review token is live
+    assert api.live == {got.token.token}
+    assert ("GET", f"/app/installations/{INSTALLATION_ID}") in api.requests
+
+
+async def test_review_token_leaves_out_what_the_installation_lacks() -> None:
+    """The team App may not grant checks: it is left out of the request (a mint asking for it
+    would fail) and named; the review still works from statuses and Actions."""
+    api = review_api()
+    api.installation_permissions.pop("checks")
+    api.installation_permissions["statuses"] = "none"
+    app = quick(api)
+    got = await app.mint_review(["own/web"])
+    assert got.dropped == ("checks", "statuses")
+    perms = api.mints[-1]["permissions"]
+    assert "checks" not in perms and "statuses" not in perms
+    assert perms["pull_requests"] == "write" and perms["contents"] == "read"
+
+
+@pytest.mark.parametrize("perm", ["contents", "pull_requests"])
+async def test_review_token_refused_without_an_essential_permission(perm: str) -> None:
+    api = review_api()
+    api.installation_permissions[perm] = "read" if perm == "pull_requests" else "none"
+    app = quick(api)
+    with pytest.raises(GitHubAppError, match=f"lacks {perm}"):
+        await app.mint_review(["own/web"])
+    assert api.mints == [] and api.live == set()
+
+
+async def test_review_token_refused_when_no_repo_is_visible() -> None:
+    api = review_api()
+    app = quick(api)
+    with pytest.raises(GitHubAppError, match="can't see any"):
+        await app.mint_review(["other/web"])
+    assert api.live == set()  # the listing token was revoked
+
+
+@pytest.mark.parametrize(
+    ("grant", "why"),
+    [
+        ({"permissions": {"contents": "write", "pull_requests": "write"}}, "contents: write"),
+        ({"repository_selection": "all"}, "more than"),
+        ({"repositories": [{"name": "web", "full_name": "own/web"}]}, "different set"),
+    ],
+)
+async def test_a_review_reply_that_isnt_the_request_is_revoked_and_refused(
+    grant: dict[str, object], why: str
+) -> None:
+    api = review_api()
+    app = quick(api)
+
+    async def visible() -> list[str]:  # the listing token is checked on its own (above)
+        return ["own/web", "own/api"]
+
+    app.installation_repos = visible  # type: ignore[method-assign]
+    api.grant = grant
+    with pytest.raises(GitHubAppError, match=why):
+        await app.mint_review(["own/web", "own/api"])
+    assert api.live == set()

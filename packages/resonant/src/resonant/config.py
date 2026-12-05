@@ -983,6 +983,13 @@ class RunnerConfig(_Section):
     update_voice: Literal["template", "brain"] = "template"
     # The per-run token source. Without it workers can't push.
     github_app: GitHubAppConfig | None = None
+    # PER-363: a run with no repo (a scratch dir). ``none`` (the default): no GitHub
+    # credentials, as before. ``review``: with ``github_app`` set, one installation token for
+    # the instance's registered and extension-linked repos the App can see, to read code and
+    # CI and post PR reviews and comments (``github_app.REVIEW``: no contents write, no
+    # workflows, no admin), kept, redacted, refreshed and revoked like a repo run's token. A
+    # mint that fails leaves the run going without it and says why in its end text.
+    scratch_github: Literal["none", "review"] = "none"
 
     # name -> repo. Only a seed: at startup these are imported into the repo registry (the
     # `repos` table) as source=owner, and the registry is what the runner reads. Repos not
@@ -1041,6 +1048,11 @@ class RunnerConfig(_Section):
     # owner's stored ``claude`` login is never used: the instance's runner/claude_token is
     # (or runner/anthropic_key). Guard ``thin`` keeps its own run-local dir.
     claude_config_dir: Path | None = None
+
+    @field_validator("scratch_github", mode="before")
+    @classmethod
+    def _none(cls, v: object) -> object:
+        return "none" if v is None or v is False else v  # `scratch_github: ~` (or a bare no)
 
     @field_validator("guard", "remote_control", mode="before")
     @classmethod

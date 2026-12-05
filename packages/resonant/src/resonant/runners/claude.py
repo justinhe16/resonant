@@ -141,7 +141,7 @@ from resonant.runner.cleanup import (
     watch_disk,
     wipe_secret_dirs,
 )
-from resonant.runner.github_app import GitHubApp, GitHubAppError
+from resonant.runner.github_app import GitHubApp, GitHubAppError, InstallationToken
 from resonant.runner.resolve import (
     Ambiguous,
     AppGitHub,
@@ -415,6 +415,22 @@ SCRATCH_PROMPT = (
     "line summary of what you did, what you found and anything left undone: it is what the "
     "owner reads."
 )
+# PER-363: a scratch run with a review token (``runner.scratch_github: review``).
+SCRATCH_REVIEW_PROMPT = (
+    "You are working in an empty scratch directory (your current directory); this task is not "
+    "tied to one repo. git and gh are already signed in with a GitHub token for these repos: "
+    "{repos}. It can clone and read them, read their CI and post pull request reviews and "
+    "comments; it can't push. Clone a repo with `gh repo clone <owner/name>` and check out a "
+    "pull request in the clone with `gh pr checkout <number>`. Post a review with `gh pr "
+    "review <number> -R <owner/name> --approve|--request-changes|--comment --body-file "
+    "<file>`, or a comment with `gh pr comment`. If `gh pr checks` shows nothing, read CI "
+    "with `gh run list` or the commit's status. If gh or git fails with an authentication "
+    "error, run it again. Don't change git config or the credential files. Do what is asked, "
+    "and end with a 1-5 line summary of what you did, what you found and anything left "
+    "undone (for a review: each pull request's verdict, and any review you couldn't post, in "
+    "full): it is what the owner reads."
+)
+REVIEW_REPOS_SHOWN = 30  # the review prompt names at most this many repos
 WORKER_PROMPT = (
     "\n\nYou can reach the owner with the `resonant` command on your PATH (plain-text replies). "
     '`resonant ask "<question>" [--options a,b,c] [--urgent]`: only when you are blocked on a '
@@ -1218,6 +1234,8 @@ class ClaudeRunner:
         self._tokens: dict[str, list[str]] = {}  # run code -> tokens minted and not yet revoked
         self._spent: dict[str, list[str]] = {}  # ... and revoked ones (still redacted)
         self._expiry: dict[str, datetime] = {}  # token -> when GitHub expires it
+        # PER-363: a scratch run's review token covers these repos (owner/name), for its prompt
+        self._review_repos: dict[str, tuple[str, ...]] = {}
         self._unrevoked: dict[str, datetime] = {}  # run code -> latest expiry of a token left live
         self._create_task = create_task or self._insert_task
         self._cancel_task = cancel_task
@@ -2975,8 +2993,9 @@ class ClaudeRunner:
         dirs on ``PATH``. The run's GitHub token is not in it: ``gh`` finds it by
         ``GH_CONFIG_DIR`` (a path) and git through the credential helper named in
         ``GIT_CONFIG_*`` (a path; nothing is written to the checkout's config). A run with no
-        repo has neither, and neither has a ``local`` one (RX-1: it can't push yet), which
-        still gets the exclude file."""
+        repo has neither (unless ``runner.scratch_github: review`` gave it a review token,
+        PER-363), and neither has a ``local`` one (RX-1: it can't push yet), which still gets
+        the exclude file."""
         token = None if secrets is None else secrets.claude_token
         key = None if secrets is None or token else secrets.anthropic_key
         if self.guard == "thin":
@@ -2994,7 +3013,12 @@ class ClaudeRunner:
             env["CLAUDE_CONFIG_DIR"] = str(self.cfg.claude_config_dir)
         if scoped is not None:
             env.update(scoped.values)  # runner.session_env; names can't shadow ours (config)
-        if p.scratch or local:
+        if p.scratch and self._tokens.get(p.code):
+            # PER-363: a scratch run's review token, found the same way as a repo run's
+            creds = params.run_dir / CREDS_DIR
+            env["GH_CONFIG_DIR"] = str(creds / "gh")
+            env.update(session_git_env(creds / "credential-helper", None))
+        elif p.scratch or local:
             # No GitHub credentials: with the real HOME, gh would otherwise find the owner's
             # own login (~/.config/gh). An empty config dir keeps RX-1's "can't push yet".
             env["GH_CONFIG_DIR"] = str(params.run_dir / NO_GH_DIR)
@@ -3070,6 +3094,9 @@ class ClaudeRunner:
         fork's (it pushes to the fork and stops; Resonant opens the upstream PR) or a run's
         that can't push yet (``local``, RX-1: it commits and stops)."""
         if p.scratch:
+            repos = self._review_repos.get(run.code) if self._tokens.get(run.code) else None
+            if repos:
+                return SCRATCH_REVIEW_PROMPT.format(repos=_repo_list(repos))
             return SCRATCH_PROMPT
         repo = self._repo_of(run)
         own = ""
@@ -3129,6 +3156,8 @@ class ClaudeRunner:
         self._check_stop(run.code)
         if not p.scratch and w.local is None:  # no repo, or can't push yet: no GitHub token
             await self._provision(w, run, p)
+        elif p.scratch and self.cfg.scratch_github == "review":
+            await self._provision_review(w, run, p)  # PER-363: never fails the run
         try:
             return await self._run_session(w, run, p, params)
         finally:
@@ -3462,7 +3491,11 @@ class ClaudeRunner:
                     if failed:
                         # try again soon: the old token has ten minutes left
                         refresh_due = time.monotonic() + min(self.refresh_s, 60.0)
-                if refreshing is None and time.monotonic() >= refresh_due:
+                if (
+                    refreshing is None
+                    and time.monotonic() >= refresh_due
+                    and self._tokens.get(run.code)  # a run with no token has none to refresh
+                ):
                     refresh_due = time.monotonic() + self.refresh_s
                     refreshing = asyncio.create_task(self._refresh_token(w, run, p, writer))
                 used = run.session_seconds + (time.monotonic() - began)
@@ -4133,7 +4166,10 @@ class ClaudeRunner:
         """A new token for the run's repo, remembered so it is revoked at the end. A fork
         run's token is for the owner's fork (the app is installed on all of the owner's
         repos, which covers forks), never for the original: so the session can push its
-        branch to the fork but can't open, or touch, anything upstream."""
+        branch to the fork but can't open, or touch, anything upstream. A scratch run's is
+        its review token (PER-363)."""
+        if run.scratch:
+            return await self._mint_review(run)
         repo = repo_store.find(self.conn, run.repo)
         if repo is None:
             raise RunnerError(f"{run.repo} isn't a registered repo")
@@ -4146,9 +4182,58 @@ class ClaudeRunner:
             minted = await self.app.mint(name, workflows=repo.allow_github_changes, owner=owner)
         except GitHubAppError as e:
             raise RunnerError(str(e)) from None
-        self._tokens.setdefault(run.code, []).append(minted.token)
+        return self._remember(run.code, minted)
+
+    def _remember(self, code: str, minted: InstallationToken) -> str:
+        """Keep a minted token for the run's redaction and its revoke at the end."""
+        self._tokens.setdefault(code, []).append(minted.token)
         self._expiry[minted.token] = minted.expires() or self.clock() + timedelta(hours=1)
         return minted.token
+
+    def _review_scope(self) -> list[str]:
+        """PER-363: the repos a scratch run's review token may cover (``owner/name``): every
+        registered repo and every repo an enabled extension links."""
+        slugs = {r.slug.lower(): r.slug for r in repo_store.list_all(self.conn)}
+        for ext in repo_store.linking_extensions(self.conn):
+            for slug in repo_store.enabled_links(self.conn, ext):
+                slugs.setdefault(slug.lower(), slug)
+        return sorted(slugs.values())
+
+    async def _mint_review(self, run: Run) -> str:
+        """PER-363: a scratch run's review token (``GitHubApp.mint_review``), remembered like
+        a repo run's so it is redacted, refreshed and revoked at the end."""
+        if self.app is None:
+            raise RunnerError("runner.github_app isn't in the config")
+        slugs = self._review_scope()
+        if not slugs:
+            raise RunnerError("no registered or linked repos to scope it to")
+        try:
+            got = await self.app.mint_review(slugs)
+        except GitHubAppError as e:
+            raise RunnerError(str(e)) from None
+        if got.dropped:  # the installation doesn't grant them: the token works without
+            log.info("review token without some permissions",
+                     extra={"run": run.code, "dropped": ",".join(got.dropped)})  # fmt: skip
+        self._review_repos[run.code] = got.repos
+        return self._remember(run.code, got.token)
+
+    async def _provision_review(self, w: _Work, run: Run, p: Prepared) -> None:
+        """PER-363: ``runner.scratch_github: review``. Mint the scratch run's review token and
+        put it in the run's ``creds`` dir, as ``_provision`` does for a repo run. A mint that
+        fails doesn't stop the run: it goes on without GitHub credentials and its end text
+        says why, in one line."""
+        await self._deprovision(run.code, remove_dir=False)
+        try:
+            token = await self._mint(run, w.secrets)
+        except RunnerError as e:
+            reason = _clip(w.redactor.text(str(e)), 200)
+            log.warning("review token not minted", extra={"run": run.code, "reason": reason})
+            with contextlib.suppress(Exception), atomic(self.conn):
+                audit(self.conn, "run.review_token_failed", run=run.code, reason=reason)
+            set_setup_note(self.conn, run.code, f"No GitHub review token for this run: {reason}.")
+            return
+        w.redactor = self._redactor(w, run.code)
+        await _finish_thread(write_session_credentials, p.run_dir, token)
 
     async def _provision(self, w: _Work, run: Run, p: Prepared) -> None:
         """Mint the session's token and put it in the run's ``creds`` dir (git's helper and
@@ -4195,6 +4280,7 @@ class ClaudeRunner:
             await self._revoke(code, token)
         if remove_dir:
             self._spent.pop(code, None)
+            self._review_repos.pop(code, None)
             with contextlib.suppress(Exception):
                 await _finish_thread(rmtree_nofollow, run_dir / CREDS_DIR)
 
@@ -4968,3 +5054,10 @@ def _since(checkpoint: dict[str, Any]) -> datetime | None:
     except ValueError:
         return None
     return at if at.tzinfo is not None else None
+
+
+def _repo_list(repos: Sequence[str]) -> str:
+    """PER-363: the review token's repos for the prompt, at most ``REVIEW_REPOS_SHOWN``."""
+    shown = ", ".join(repos[:REVIEW_REPOS_SHOWN])
+    more = len(repos) - REVIEW_REPOS_SHOWN
+    return f"{shown} and {more} more" if more > 0 else shown
