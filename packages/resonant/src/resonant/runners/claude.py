@@ -179,6 +179,7 @@ from resonant.runner.workspace import (
     SetupFailed,
     SetupGap,
     Workspace,
+    branch_ok,
     github_token_gap,
     needs_github_token,
     read_session_token,
@@ -1923,11 +1924,11 @@ class ClaudeRunner:
             requested_by=None if requested_by == principal else requested_by,
             follow_up=follow_up,
             follow_up_depth=follow_up_depth,
-        )
+            # PER-364: the PR's from the start, in the same insert; its base is the run's base
+            pr=None if on_pr is None else runs.PrFields(on_pr.head, on_pr.number, on_pr.url,
+                                                        on_pr.base),
+        )  # fmt: skip
         self.reports.set_report(run.code, report)
-        if on_pr is not None:  # PER-364: the PR's from the start; its base is the run's base
-            runs.update(self.conn, run.code, pr_head=on_pr.head, pr_number=on_pr.number,
-                        pr_url=on_pr.url, base_branch=on_pr.base)  # fmt: skip
         if job is not None:
             jobs_store.link_run(self.conn, run.code, job)
         spec = NewTask(
@@ -2023,8 +2024,12 @@ class ClaudeRunner:
             return Refused(
                 f"{where} comes from a fork; I only work on PRs whose branch is in {repo.slug}."
             )
-        if got.head in (repo.base, got.base) or not re.fullmatch(r"[\w./-]{1,200}", got.head):
-            return Refused(f"{where}'s branch is {got.head[:60]}, which I won't push to.")
+        if got.head in (repo.base, got.base) or not branch_ok(got.head):
+            return Refused(f"{where}'s branch is {clean_external(got.head)[:60]}, which I won't "
+                           "push to.")  # fmt: skip
+        for other in runs.active(self.conn, repo.name):  # two workers on one branch race
+            if other.on_pr and other.pr_number == number:
+                return Refused(f"{other.code} is already working on {where}.")
         return got
 
     async def _fork_refusal(self, caps: Capabilities) -> Refused | None:
@@ -5147,7 +5152,7 @@ class ClaudeRunner:
         try:
             await self.workspace.remove_workspace(
                 run.code, workspace=workspace, checkout=checkout, branch=run.branch,
-                expect=run.head_sha or run.base_sha,
+                expect=_local_tip(run),
             )  # fmt: skip
         except Exception as e:
             log.warning("run workspace not removed", extra={"run": run.code, "reason": str(e)})
@@ -5197,6 +5202,15 @@ def _mergeable(run: Run) -> bool:
         and run.head_sha is not None
         and run.branch is not None
     )
+
+
+def _local_tip(run: Run) -> str | None:
+    """Where the run left its local branch: the head it pushed (its PR's), else its start.
+    PER-364: a run on an existing PR that pushed nothing left it at its start, whatever the
+    PR's head is now."""
+    if run.on_pr and not run.pushed:
+        return run.base_sha
+    return run.head_sha or run.base_sha
 
 
 def _same_repo(text: str, slug: str) -> bool:

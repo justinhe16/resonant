@@ -207,6 +207,16 @@ def _ref(raw: str | None) -> dict[str, Any] | None:
     return cast(dict[str, Any], value) if isinstance(value, dict) else None
 
 
+@dataclass(frozen=True)
+class PrFields:
+    """PER-364: the existing PR a run works on, set when it is created."""
+
+    head: str
+    number: int
+    url: str
+    base: str
+
+
 def create(
     conn: sqlite3.Connection,
     *,
@@ -220,6 +230,7 @@ def create(
     requested_by: str | None = None,
     follow_up: str | None = None,
     follow_up_depth: int = 0,
+    pr: PrFields | None = None,
 ) -> Run:
     """Insert a queued run and give it the next code. Never reuses a code. ``channel_ref``
     and ``requested_by`` (PER-294): the thread it was asked in and who asked. ``follow_up``
@@ -243,6 +254,8 @@ def create(
             cols["follow_up"] = follow_up
         if follow_up_depth:
             cols["follow_up_depth"] = follow_up_depth
+        if pr is not None:  # migration 040's (PER-364), with the PR's base as the run's
+            cols.update(pr_head=pr.head, pr_number=pr.number, pr_url=pr.url, base_branch=pr.base)
         names, marks = ", ".join(cols), ", ".join("?" * len(cols))
         conn.execute(
             f"INSERT INTO runs ({names}) VALUES ({marks})",  # noqa: S608 - fixed column names

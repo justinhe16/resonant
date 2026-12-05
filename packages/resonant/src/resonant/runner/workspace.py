@@ -334,7 +334,7 @@ def branch_name(code: str, ask: str) -> str:
 _BRANCH = re.compile(r"[\w./-]{1,200}")
 
 
-def _branch_ok(name: str) -> bool:
+def branch_ok(name: str) -> bool:
     """A branch name safe to put in a refspec and an argv (no ``..``, no leading ``-``)."""
     return bool(_BRANCH.fullmatch(name)) and ".." not in name and not name.startswith(("-", "/"))
 
@@ -803,6 +803,14 @@ class PrHead:
     cross: bool  # from a fork
 
 
+_NOT_PLAIN = re.compile(r"[^\w .:/()+-]")
+
+
+def _check_name(name: str) -> str:
+    """A check's name, safe for a message: plain characters only, at most 60."""
+    return _NOT_PLAIN.sub("", name).strip()[:60] or "a check"
+
+
 @dataclass(frozen=True)
 class CiGate:
     """PER-364: a PR's checks as the merge gate reads them. ``word`` decides: with required
@@ -818,8 +826,9 @@ class CiGate:
 
     @property
     def why(self) -> str:
-        """Why the gate isn't green, in a few words (for a refusal)."""
-        names = ", ".join(self.blocking[:4])
+        """Why the gate isn't green, in a few words (for a refusal). Check names come from
+        workflows and outside apps: only plain characters of each, clipped."""
+        names = ", ".join(_check_name(n) for n in self.blocking[:4])
         kind = "required check" if self.required else "check"
         if self.word == "red":
             if names:
@@ -1315,7 +1324,7 @@ class Workspace:
             raise RunnerError(f"bad run code {code!r}")
         repo = self._repo(repo_name)
         branch = branch_name(code, ask)
-        if pr_head is not None and (fork is not None or not _branch_ok(pr_head)):
+        if pr_head is not None and (fork is not None or not branch_ok(pr_head)):
             raise RunnerError("a PR run works only on a same-repo branch")
         worktree = self.worktree_path(repo.name, code)
         # The base comes through the daemon-only mirror: the token is only ever given to the
@@ -1814,7 +1823,7 @@ class Workspace:
         """PER-364: whether the mirror's ``branch`` (as last fetched) still contains
         ``ancestor``: False when its history was rewritten (a force-push), None when either
         can't be read."""
-        if not _SHA.fullmatch(ancestor) or not _branch_ok(branch):
+        if not _SHA.fullmatch(ancestor) or not branch_ok(branch):
             return None
         git = self._mirror_git(repo_name)
         async with self.mirror_lock(repo_name):
@@ -1966,7 +1975,7 @@ class Workspace:
             return CiGate(word)
         repo = self._repo(repo_name)
         ref = base or repo.base
-        if not _branch_ok(ref):
+        if not branch_ok(ref):
             return CiGate(word)
 
         async def read(argv: list[str], perms: Mapping[str, str]) -> object:
@@ -2024,7 +2033,7 @@ class Workspace:
         which may be another PR's branch); default the repo's."""
         repo = self._repo(repo_name)
         want_base = base or repo.base
-        if not _branch_ok(want_base):
+        if not branch_ok(want_base):
             raise MergeRefused("bad PR reference")
         policy = repo if allow_github is None else replace(repo, allow_github_changes=allow_github)
         if pr_number < 1 or not re.fullmatch(r"[\w./-]+", branch) or ".." in branch:

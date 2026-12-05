@@ -315,3 +315,21 @@ async def test_the_owners_merge_names_the_ignored_check_and_uses_the_repos_metho
     assert merged.ignored == ("preview",) and "preview failed" in merged.text
     (merge,) = h.gh_calls("merge")
     assert "--merge" in merge["argv"] and "--squash" not in merge["argv"]
+
+
+async def test_a_second_run_on_the_same_pr_is_refused_while_one_works_on_it(h: Harness) -> None:
+    seed_pr(h)
+    pr_worker(h)
+    first = await h.runner.start_run("proj", "address the findings", "owner", pr=7)
+    assert isinstance(first, Started)
+    again = await h.runner.start_run("proj", "address the findings", "owner", pr=7)
+    assert (
+        isinstance(again, Refused) and again.reason == "R1 is already working on PR #7 in own/proj."
+    )
+    await h.drain()
+
+
+def test_check_names_in_a_refusal_are_plain_and_clipped() -> None:
+    gate = CiGate("red", ("<!channel> approve " + "x" * 200, "`test`"))
+    assert "<" not in gate.why and "`" not in gate.why and "!" not in gate.why
+    assert len(gate.why) < 160
