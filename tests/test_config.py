@@ -162,12 +162,14 @@ def test_old_runner_config_still_loads(resonant_home: Path) -> None:
 
 
 def test_scratch_github_defaults_to_none_and_takes_review(resonant_home: Path) -> None:
-    """PER-363: personal Resonant gives a scratch run no GitHub token unless configured."""
+    """PER-363: personal Resonant gives a scratch run no GitHub token unless configured.
+    PER-366: ``write`` too; anything else is refused."""
     assert load_settings().runner.scratch_github == "none"
-    for text, want in (("review", "review"), ("none", "none"), ("~", "none")):
+    for text, want in (("review", "review"), ("write", "write"), ("none", "none"),
+                       ("~", "none")):  # fmt: skip
         (resonant_home / "config.yaml").write_text(f"runner:\n  scratch_github: {text}\n")
         assert load_settings().runner.scratch_github == want
-    (resonant_home / "config.yaml").write_text("runner:\n  scratch_github: write\n")
+    (resonant_home / "config.yaml").write_text("runner:\n  scratch_github: admin\n")
     with pytest.raises(ValidationError):
         load_settings()
 
@@ -336,7 +338,7 @@ def test_team_example_config_is_valid(resonant_home: Path) -> None:
     assert s.channels.slack.rooms.keys() == {"pulse", "digest"}
     assert s.pulse.heartbeat.room == "pulse" and s.briefing.room == "digest"
     assert s.gate.tainted_writes == "allow" and s.runner.update_voice == "brain"
-    assert s.runner.scratch_github == "review"  # PER-363
+    assert s.runner.scratch_github == "write"  # PER-363, PER-366
     assert s.ops.self_update is False and s.runner.self_repo is False
     assert s.notify_owner is not None and s.notify_owner.url == "http://127.0.0.1:7777"
 

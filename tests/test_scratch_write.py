@@ -239,44 +239,45 @@ async def test_a_scratch_run_without_a_token_is_told_it_cant_push(
 
 
 @pytest.mark.parametrize(
-    ("slug", "events", "why", "warn"),
+    ("slug", "specs", "why", "warn"),
     [
         (
             "own/proj",
-            [event(OWN), event("main")],
+            [(OWN, "push"), ("main", "push")],
             "it pushed outside its own branches (own/proj:main)",
             "⚠ R1 pushed outside its own branches (resonant/r1-…): own/proj:main. Look at them "
             "now.",
         ),
         (
             "own/web",
-            [event("feature/someone", "branch_creation")],
+            [("feature/someone", "branch_creation")],
             "it pushed outside its own branches (own/web:feature/someone)",
             "⚠ R1 pushed outside its own branches (resonant/r1-…): own/web:feature/someone.",
         ),
         (
             "own/proj",
-            [event("main", "branch_deletion")],
+            [("main", "branch_deletion")],
             "it pushed outside its own branches (own/proj:main)",
             "own/proj:main",
         ),
         (
             "own/proj",
-            [event(OWN, "force_push")],
+            [(OWN, "force_push")],
             f"it force-pushed own/proj:{OWN}",
             f"⚠ R1 force-pushed own/proj:{OWN}.",
         ),
         (
             "own/web",
-            [event("main", "force_push")],
+            [("main", "force_push")],
             "it force-pushed own/web:main",
             "⚠ R1 force-pushed own/web:main.",
         ),
     ],
 )
 async def test_a_push_anywhere_but_its_own_new_branches_fails_the_run(
-    h: Harness, slug: str, events: list[dict[str, Any]], why: str, warn: str
+    h: Harness, slug: str, specs: list[tuple[str, str]], why: str, warn: str
 ) -> None:
+    events = [event(branch, kind) for branch, kind in specs]  # now: in the run's window
     feed(h, slug, *events)
     opened_pr(h, slug, 12)
     await h.start(None, ASK)  # type: ignore[arg-type]
