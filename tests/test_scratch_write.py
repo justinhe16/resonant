@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_runner_claude import Harness, build
+from test_runner_claude import Harness, build, with_scenario
 from test_runner_claude import review_harness as review_world
 
 from resonant.runner import github_app
@@ -285,6 +285,10 @@ async def test_a_push_anywhere_but_its_own_new_branches_fails_the_run(
     assert run.failure == f"{why}, so nothing it did will be merged"
     [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
     assert warn in text
+    pushed_own = any(e["ref"] == f"refs/heads/{OWN}" and e["activity_type"] == "push"
+                     for e in events)  # fmt: skip
+    # its PRs are its own pushed branches': listed when there is one, never merged
+    assert (f"Its PRs, not merged: https://github.com/{slug}/pull/12" in text) == pushed_own
     assert h.gh_calls("merge") == []
     audited = db_rows(h, "run.scratch_push_refused")
     assert len(audited) == 1
@@ -315,6 +319,7 @@ async def test_other_runs_branches_and_pr_merges_are_not_this_runs(
     )  # fmt: skip
     for code in (other.code, pr_run.code):  # ended just now: still in the run's window
         runs_store.update(db, code, status="done", ended_at=datetime.now(UTC))
+    runs_store.update(db, other.code, branch=f"{own_prefix(other.code)}other-work")
     feed(
         h,
         "own/proj",
@@ -323,7 +328,7 @@ async def test_other_runs_branches_and_pr_merges_are_not_this_runs(
         event("main", "pr_merge"),
         event("main", actor="alice"),
         event("main", minutes_ago=600),
-        event(OWN, "branch_deletion"),  # its own branch: fine
+        event(f"{own_prefix('R3')}scratch", "branch_deletion"),  # its own branch: fine
     )
     # the PR run's PR branch is only its own in own/proj: the same name in own/web isn't
     await h.start(None, ASK)  # type: ignore[arg-type]
@@ -376,3 +381,68 @@ def db_rows(h: Harness, kind: str) -> list[sqlite3.Row]:
 
 def new_run(db: sqlite3.Connection, **kw: Any) -> runs_store.Run:
     return runs_store.create(db, principal="owner", session_id="s", max_seconds=3600, **kw)
+
+
+async def test_a_repo_runs_prefix_isnt_a_free_pass(h: Harness, db: sqlite3.Connection) -> None:
+    """Only a repo run's own branch is its own: a scratch run pushing a new branch under that
+    run's prefix (which the repo run might publish) is caught."""
+    other = new_run(db, repo="proj", ask="other work")
+    runs_store.update(db, other.code, status="done", ended_at=datetime.now(UTC),
+                      branch=f"{own_prefix(other.code)}other-work")  # fmt: skip
+    feed(h, "own/proj", event(f"{own_prefix(other.code)}sneaky"))
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    run = runs_store.get(db, "R2")
+    assert run is not None and run.status == "failed"
+    assert "own/proj:resonant/r1-sneaky" in (run.failure or "")
+
+
+async def test_an_auto_merge_it_turned_on_fails_the_run_and_is_turned_off(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN))
+    opened_pr(h, "own/proj", 12, autoMergeRequest={"mergeMethod": "SQUASH"})
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    run = h.run()
+    assert run.status == "failed"
+    assert "it set own/proj#12 to merge automatically" in (run.failure or "")
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "⚠ R1 set own/proj#12 to merge automatically; I turned it off." in text
+    [off] = h.gh_calls("merge")
+    assert off["argv"] == ["pr", "merge", "12", "--repo", "own/proj", "--disable-auto"]
+
+
+async def test_a_failed_run_is_still_checked_and_its_pushes_said(h: Harness) -> None:
+    """A run that could push and then failed (here the session errored) never reaches the
+    collect step: its pushes are checked all the same, and a push outside its branches is
+    a ⚠ line in its end text."""
+    with_scenario(h, "error")
+    feed(h, "own/proj", event("main"), event(OWN))
+    opened_pr(h, "own/proj", 12)
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    run = h.run()
+    assert run.status == "failed" and "Claude failed" in (run.failure or "")
+    assert [o.ref for o in run.opened_prs] == ["own/proj#12"]
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "⚠ R1 pushed outside its own branches (resonant/r1-…): own/proj:main." in text
+    assert len(db_rows(h, "run.scratch_push_refused")) == 1
+
+
+async def test_a_failed_run_whose_feed_cant_be_read_says_so(h: Harness) -> None:
+    with_scenario(h, "error")
+    (h.gh_dir / "activity_rc").write_text("1")
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "⚠ R1 could push, and what it pushed couldn't be checked" in text
+
+
+async def test_a_failed_run_without_a_write_token_isnt_checked(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    h = review_world(tmp_path, db)  # review: it couldn't push
+    with_scenario(h, "error")
+    feed(h, "own/proj", event("main"))
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    assert not [c for c in h.gh_calls("api") if "/activity" in c["argv"][1]]

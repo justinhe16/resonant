@@ -86,7 +86,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 import psutil
@@ -740,6 +740,19 @@ class MergeQueued:
         return f"{self.code}: CI is still running; I'll merge PR #{self.pr_number} when it's green."
 
 
+@dataclass
+class _ScratchScan:
+    """PER-366: what the push guard read (``ClaudeRunner._scan_scratch``)."""
+
+    repos: int = 0
+    branches: int = 0
+    outside: list[str] = field(default_factory=list[str])
+    forced: list[str] = field(default_factory=list[str])
+    merged: list[str] = field(default_factory=list[str])
+    auto: list[tuple[str, int]] = field(default_factory=list[tuple[str, int]])
+    opened: list[runs.OpenedPr] = field(default_factory=list[runs.OpenedPr])
+
+
 # --- code-built replies --------------------------------------------------------------------
 
 
@@ -941,6 +954,10 @@ def end_parts(
             )
         case "failed" if run.failure and run.failure.startswith(COULDNT_PUSH):
             return f"{who} {run.failure}", [], said  # PER-271: the work is on its branch
+        case "failed" if run.opened_prs:  # PER-366: its PRs stay open, never merged by it
+            urls = ", ".join(o.url for o in run.opened_prs[:OPENED_SHOWN])
+            return (f"{who} failed: {run.failure or 'unknown error'}",
+                    [f"Its PRs, not merged: {urls}"], [])  # fmt: skip
         case "failed":
             return f"{who} failed: {run.failure or 'unknown error'}", [], []
         case "cancelled":
@@ -1373,6 +1390,7 @@ class ClaudeRunner:
         # PER-363: a scratch run's review token covers these repos (owner/name), for its prompt
         self._review_repos: dict[str, tuple[str, ...]] = {}
         self._write_runs: set[str] = set()  # PER-366: ... and it can push (``write``)
+        self._scratch_checked: set[str] = set()  # PER-366: its pushes were checked
         self._unrevoked: dict[str, datetime] = {}  # run code -> latest expiry of a token left live
         self._create_task = create_task or self._insert_task
         self._cancel_task = cancel_task
@@ -4195,17 +4213,68 @@ class ClaudeRunner:
         """PER-366: after the session of a run with no repo that held a write token
         (``runner.scratch_github: write``). An App token can't be scoped to a branch, so each
         covered repo's activity feed is read for what the App's bot did there since the run
-        started (the push guard). Allowed: pushing (or creating, or deleting) this run's own
-        new branches, ``resonant/<code>-…``. Ignored: another live run's own branches and a PR
-        run's PR branch (those runs share the bot), and PR merges (only audited, as for a repo
-        run: Resonant merges other runs' PRs as the same bot). Anything else (a push to a
-        default branch, a PR's branch or anyone's branch) or a force-push, even of its own
-        branch, fails the run with a ⚠ line; so does a PR of its own found merged. The PRs its
-        branches opened are recorded on the run (``opened_prs``) either way; the run never
-        merges them."""
+        started (the push guard, :meth:`_scan_scratch`). Anything but this run's own new
+        branches, a force-push, or a PR of its own merged or set to auto-merge fails the run
+        with a ⚠ line (:meth:`_scratch_warn`). The PRs its branches opened are recorded on the
+        run (``opened_prs``) either way; the run never merges them. A run that ends any other
+        way (failed, timed out, stopped) is checked too, alert only
+        (:meth:`_check_scratch_late`)."""
         self._check_stop(run.code)
-        had = w.task.checkpoint.get(SCRATCH_PUSH_KEY)
-        repos = [str(s) for s in cast(list[object], had)] if isinstance(had, list) else []
+        self._scratch_checked.add(run.code)
+        scan = await self._scan_scratch(run, self._scratch_repos(w.task.checkpoint), w.secrets)
+        runs.update(self.conn, run.code, opened_prs=scan.opened)
+        with atomic(self.conn):
+            audit(self.conn, "run.scratch_pushes", run=run.code, repos=scan.repos,
+                  branches=scan.branches, prs=len(scan.opened), outside=len(scan.outside),
+                  forced=len(scan.forced))  # fmt: skip
+        if (why := await self._scratch_warn(run, scan, w.secrets)) is not None:
+            raise RunnerError(f"{why}, so nothing it did will be merged")
+        if not runs.finish(self.conn, run.code, "done", step="reply"):
+            raise _Cancelled
+        with atomic(self.conn):
+            audit(self.conn, "run.done", run=run.code, prs=len(scan.opened))
+        return self._must_get(run.code)
+
+    @staticmethod
+    def _scratch_repos(checkpoint: Mapping[str, Any]) -> list[str]:
+        """PER-366: the repos a scratch run's write token covered (``_mark_push``)."""
+        had = checkpoint.get(SCRATCH_PUSH_KEY)
+        return [str(s) for s in cast(list[object], had)] if isinstance(had, list) else []
+
+    async def _check_scratch_late(self, run: Run) -> None:
+        """PER-366: a scratch run that could push and ended without :meth:`_collect_scratch`
+        (it failed, timed out, hit a limit or was stopped): its pushes are checked all the
+        same, best effort. What the guard would refuse becomes ⚠ lines in its end text (it is
+        already ended, never merged), its PRs are recorded, and a feed that can't be read is
+        said too: it can't be shown clean."""
+        if not run.scratch or run.code in self._scratch_checked:
+            return
+        task = task_store.get_task(self.conn, run.task_id) if run.task_id else None
+        repos = self._scratch_repos(task.checkpoint) if task is not None else []
+        if not repos:
+            return
+        self._scratch_checked.add(run.code)
+        try:
+            secrets = await load_runner_secrets(self.secrets, claude=False)
+            scan = await self._scan_scratch(run, repos, secrets)
+            runs.update(self.conn, run.code, opened_prs=scan.opened)
+            await self._scratch_warn(run, scan, secrets)
+        except (SecretError, RunnerError, GitError) as e:
+            why = _clip(clean_external(str(e)), 160).rstrip(". ")
+            set_alert(self.conn, run.code,
+                      f"⚠ {run.code} could push, and what it pushed couldn't be checked ({why}). "
+                      f"Look at {', '.join(repos[:4])}.")  # fmt: skip
+
+    async def _scan_scratch(
+        self, run: Run, repos: Sequence[str], secrets: RunnerSecrets
+    ) -> _ScratchScan:
+        """PER-366: the push guard's reading. Each repo's activity feed for the App's bot since
+        the run started: this run's own ``resonant/<code>-…`` branches may be pushed, created
+        and deleted; another live run's branches (a scratch run's prefix, a repo run's own
+        branch, a PR run's PR branch, in its repo) are that run's; PR merges are only audited
+        (Resonant merges other runs' PRs as the same bot). Anything else is ``outside``, any
+        force-push is ``forced``. Then the PRs of its own branches, each merged or set to
+        auto-merge (``merged``) or not. Raises ``RunnerError`` when it can't be read."""
         if self.app is None:
             raise RunnerError("couldn't check what it pushed: runner.github_app isn't set up")
         try:
@@ -4215,20 +4284,18 @@ class ClaudeRunner:
         since = (run.started_at or run.created_at) - timedelta(minutes=1)
         prefix = own_prefix(run.code)
         others, exact = self._others_branches(run.code, since)
-        outside: list[str] = []
-        forced: list[str] = []
+        scan = _ScratchScan(repos=len(repos))
         own: dict[str, list[str]] = {}
         for slug in repos:
-            self._check_stop(run.code)
-            for e in await self.workspace.ref_activity(slug, w.secrets, actor=bot, since=since):
+            for e in await self.workspace.ref_activity(slug, secrets, actor=bot, since=since):
                 where = f"{slug}:{e.branch}"
                 if e.branch.startswith(prefix):
                     if e.kind == "force_push":
-                        forced.append(where)
+                        scan.forced.append(where)
                     elif e.kind in ("push", "branch_creation"):
-                        own.setdefault(slug, [])
-                        if e.branch not in own[slug]:
-                            own[slug].append(e.branch)
+                        branches = own.setdefault(slug, [])
+                        if e.branch not in branches:
+                            branches.append(e.branch)
                     continue
                 if e.kind in MERGE_KINDS:
                     with atomic(self.conn):
@@ -4236,77 +4303,84 @@ class ClaudeRunner:
                     continue
                 if e.branch.startswith(others) or (slug.lower(), e.branch) in exact:
                     continue  # another run's branch, pushed by that run
-                if e.kind == "force_push":
-                    forced.append(where)
-                else:
-                    outside.append(where)
-        opened: list[runs.OpenedPr] = []
-        merged: list[str] = []
+                (scan.forced if e.kind == "force_push" else scan.outside).append(where)
+        scan.branches = sum(len(b) for b in own.values())
         for slug, branches in own.items():
             for branch in branches:
-                for pr in await self.workspace.branch_prs(slug, branch, w.secrets):
+                for pr in await self.workspace.branch_prs(slug, branch, secrets):
                     if pr.state.upper() == "MERGED":
-                        merged.append(f"{slug}#{pr.number}")
-                    opened.append(runs.OpenedPr(slug, pr.number, pr.url))
-        opened.sort(key=lambda o: (o.repo.lower(), o.number))
-        runs.update(self.conn, run.code, opened_prs=opened)
-        with atomic(self.conn):
-            audit(self.conn, "run.scratch_pushes", run=run.code, repos=len(repos),
-                  branches=sum(len(b) for b in own.values()), prs=len(opened),
-                  outside=len(outside), forced=len(forced))  # fmt: skip
-        if outside or forced or merged:
-            self._scratch_alert(run, outside=outside, forced=forced, merged=merged)
-        if not runs.finish(self.conn, run.code, "done", step="reply"):
-            raise _Cancelled
-        with atomic(self.conn):
-            audit(self.conn, "run.done", run=run.code, prs=len(opened))
-        return self._must_get(run.code)
+                        scan.merged.append(f"{slug}#{pr.number}")
+                    elif pr.auto_merge and pr.state.upper() == "OPEN":
+                        scan.auto.append((slug, pr.number))
+                    scan.opened.append(runs.OpenedPr(slug, pr.number, pr.url))
+        scan.opened.sort(key=lambda o: (o.repo.lower(), o.number))
+        return scan
 
-    def _scratch_alert(
-        self, run: Run, *, outside: Sequence[str], forced: Sequence[str], merged: Sequence[str]
-    ) -> NoReturn:
-        """PER-366: the push guard caught something: the ⚠ lines (said now, in the end text),
-        an audit row, and the run fails; nothing of it is merged."""
+    async def _scratch_warn(
+        self, run: Run, scan: _ScratchScan, secrets: RunnerSecrets
+    ) -> str | None:
+        """PER-366: what the push guard caught, as ⚠ lines (said in the end text) and an audit
+        row; an auto-merge the run turned on is turned off. Returns why the run fails, or None
+        when it is clean."""
+        if not (scan.outside or scan.forced or scan.merged or scan.auto):
+            return None
 
         def some(items: Sequence[str]) -> str:
             shown = ", ".join(clean_external(i)[:80] for i in items[:4])
             return f"{shown} and {len(items) - 4} more" if len(items) > 4 else shown
 
-        why: list[str] = []
+        autos = [f"{slug}#{n}" for slug, n in scan.auto]
         with atomic(self.conn):
             audit(self.conn, "run.scratch_push_refused", run=run.code,
-                  outside=some(outside), forced=some(forced), merged=some(merged))  # fmt: skip
-        if outside:
+                  outside=some(scan.outside), forced=some(scan.forced),
+                  merged=some(scan.merged), auto=some(autos))  # fmt: skip
+        why: list[str] = []
+        if scan.outside:
             set_alert(self.conn, run.code,
                       f"⚠ {run.code} pushed outside its own branches "
-                      f"({own_prefix(run.code)}…): {some(outside)}. Look at them now.")  # fmt: skip
-            why.append(f"it pushed outside its own branches ({some(outside)})")
-        if forced:
-            set_alert(self.conn, run.code, f"⚠ {run.code} force-pushed {some(forced)}.")
-            why.append(f"it force-pushed {some(forced)}")
-        if merged:
+                      f"({own_prefix(run.code)}…): {some(scan.outside)}. "
+                      "Look at them now.")  # fmt: skip
+            why.append(f"it pushed outside its own branches ({some(scan.outside)})")
+        if scan.forced:
+            set_alert(self.conn, run.code, f"⚠ {run.code} force-pushed {some(scan.forced)}.")
+            why.append(f"it force-pushed {some(scan.forced)}")
+        if scan.merged:
             set_alert(self.conn, run.code,
-                      f"⚠ {run.code} merged {some(merged)} itself, so none of Resonant's checks "
-                      "ran on it.")  # fmt: skip
-            why.append(f"it merged {some(merged)} itself")
-        raise RunnerError("; ".join(why) + ", so nothing it did will be merged")
+                      f"⚠ {run.code} merged {some(scan.merged)} itself, so none of Resonant's "
+                      "checks ran on it.")  # fmt: skip
+            why.append(f"it merged {some(scan.merged)} itself")
+        if scan.auto:
+            off = [
+                await self.workspace.disable_auto_merge(slug, n, secrets) for slug, n in scan.auto
+            ]
+            state = "I turned it off" if all(off) else "turn it off now"
+            line = f"⚠ {run.code} set {some(autos)} to merge automatically; {state}."
+            set_alert(self.conn, run.code, line)
+            why.append(f"it set {some(autos)} to merge automatically")
+        return "; ".join(why)
 
     def _others_branches(
         self, code: str, since: datetime
     ) -> tuple[tuple[str, ...], set[tuple[str, str]]]:
-        """PER-366: the branches other runs live since ``since`` push as the same App bot: each
-        run's own ``resonant/<code>-…`` prefix, and each PR run's PR branch (``owner/name``
-        lowercased, branch)."""
+        """PER-366: the branches other runs live since ``since`` push as the same App bot: a
+        scratch run's own ``resonant/<code>-…`` prefix (its branches aren't recorded), and,
+        exactly, a repo run's own branch and a PR run's PR branch in its repo (``owner/name``
+        lowercased, branch). A scratch run pushing into a repo run's branch under that run's
+        prefix is still caught."""
         prefixes: list[str] = []
         exact: set[tuple[str, str]] = set()
         for other in runs.live_since(self.conn, since):
             if other.code == code:
                 continue
-            prefixes.append(own_prefix(other.code))
-            if other.pr_head and other.repo:
-                repo = repo_store.find(self.conn, other.repo)
-                if repo is not None:
-                    exact.add((repo.slug.lower(), other.pr_head))
+            if other.scratch:
+                prefixes.append(own_prefix(other.code))
+                continue
+            repo = repo_store.find(self.conn, other.repo)
+            if repo is None:
+                continue
+            for branch in (other.branch, other.pr_head):
+                if branch:
+                    exact.add((repo.slug.lower(), branch))
         return tuple(prefixes), exact
 
     async def _collect_local(self, w: _Work, run: Run, p: Prepared) -> Run:
@@ -4818,6 +4892,10 @@ class ClaudeRunner:
         self._pushes.pop(run.code, None)
         await self._announced(run.code)  # PER-341: the start line comes first
         await self._end_milestones(run.code)
+        if run.status in ("failed", "cancelled"):
+            await self._check_scratch_late(run)  # PER-366: before the end text reads alerts
+            run = self._must_get(run.code)
+        self._scratch_checked.discard(run.code)
         if run.status == "cancelled":
             await self._finish_cancelled(run.code, send=False)
         else:

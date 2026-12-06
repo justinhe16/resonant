@@ -885,6 +885,7 @@ class PrInfo:
     base: str
     head_sha: str
     files: int | None
+    auto_merge: bool = False  # PER-366: GitHub will merge it once its checks pass
 
 
 CiState = Literal["green", "red", "pending", "none", "error"]
@@ -1861,7 +1862,8 @@ class Workspace:
             return ()
         listed = await self._gh(
             ["pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json",
-             "number,url,state,baseRefName,headRefOid,isCrossRepository,changedFiles"],
+             "number,url,state,baseRefName,headRefOid,isCrossRepository,changedFiles,"
+             "autoMergeRequest"],
             secrets, app=(slug, APP_PRS),
         )  # fmt: skip
         if listed.returncode != 0:
@@ -1879,10 +1881,25 @@ class Workspace:
                 files = item.get("changedFiles")
                 found.append(PrInfo(int(item["number"]), url, str(item["state"]),
                                     str(item["baseRefName"]), head,
-                                    files if isinstance(files, int) else None))  # fmt: skip
+                                    files if isinstance(files, int) else None,
+                                    auto_merge=bool(item.get("autoMergeRequest"))))  # fmt: skip
             except (KeyError, TypeError, ValueError):
                 continue
         return tuple(sorted(found, key=lambda pr: -pr.number))
+
+    async def disable_auto_merge(self, slug: str, number: int, secrets: RunnerSecrets) -> bool:
+        """PER-366: turn off a PR's auto-merge (``gh pr merge --disable-auto``); whether it
+        went. Best effort: never raises."""
+        if not _SLUG.fullmatch(slug) or number < 1:
+            return False
+        try:
+            res = await self._gh(
+                ["pr", "merge", str(number), "--repo", slug, "--disable-auto"], secrets,
+                app=(slug, {"contents": "write", "pull_requests": "write"}),
+            )  # fmt: skip
+        except RunnerError:
+            return False
+        return res.returncode == 0
 
     # -- what the session left --
 
