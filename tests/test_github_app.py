@@ -385,3 +385,86 @@ async def test_a_review_reply_that_isnt_the_request_is_revoked_and_refused(
     with pytest.raises(GitHubAppError, match=why):
         await app.mint_review(["own/web", "own/api"])
     assert api.live == set()
+
+
+# --- PER-366: a scratch run's write token -----------------------------------------------------
+
+WRITE_PERMS = {
+    "contents": "write", "metadata": "read", "pull_requests": "write", "issues": "write",
+    "checks": "read", "actions": "read", "statuses": "read",
+}  # fmt: skip
+
+
+async def test_write_token_is_the_review_token_plus_contents_write_and_never_admin() -> None:
+    """``scratch_github: write``: exactly REVIEW plus ``contents: write`` over the same
+    repos; workflows only when every covered repo allows GitHub changes (here none named)."""
+    api = review_api()
+    app = quick(api)
+    got = await app.mint_review(["own/web", "own/api", "other/x"], write=True)
+    assert got.write and got.fallback is None and got.repos == ("own/api", "own/web")
+    perms = api.mints[-1]["permissions"]
+    assert perms == WRITE_PERMS == github_app.SCRATCH_WRITE
+    assert "administration" not in perms and "workflows" not in perms
+    assert got.dropped == ()  # workflows wasn't asked for, so it isn't "dropped"
+    assert sorted(api.mints[-1]["repositories"]) == ["api", "web"]
+
+
+async def test_write_token_adds_workflows_only_when_every_covered_repo_allows_it() -> None:
+    api = review_api()
+    app = quick(api)
+    got = await app.mint_review(["own/web", "own/api"], write=True,
+                                workflows=["OWN/WEB", "own/api"])  # fmt: skip
+    assert api.mints[-1]["permissions"] == {**WRITE_PERMS, "workflows": "write"}
+    assert got.dropped == ()
+    # one covered repo with allow_github_changes: false (not in the list): no workflows
+    await app.mint_review(["own/web", "own/api"], write=True, workflows=["own/web"])
+    assert "workflows" not in api.mints[-1]["permissions"]
+    # a repo the App can't see doesn't count: it isn't covered
+    await app.mint_review(["own/web", "other/x"], write=True, workflows=["own/web"])
+    assert api.mints[-1]["permissions"]["workflows"] == "write"
+
+
+async def test_write_token_drops_workflows_the_installation_lacks() -> None:
+    api = review_api()
+    api.installation_permissions["workflows"] = "none"
+    api.installation_permissions.pop("checks")
+    app = quick(api)
+    got = await app.mint_review(["own/web"], write=True, workflows=["own/web"])
+    assert got.write and got.dropped == ("checks", "workflows")
+    perms = api.mints[-1]["permissions"]
+    assert "workflows" not in perms and "checks" not in perms and perms["contents"] == "write"
+
+
+async def test_write_falls_back_to_the_review_token_without_contents_write() -> None:
+    """contents: write and pull_requests: write are essential for write: without the first the
+    run gets the review token, and ``fallback`` says why (its end text's one line)."""
+    api = review_api()
+    api.installation_permissions["contents"] = "read"
+    app = quick(api)
+    got = await app.mint_review(["own/web"], write=True, workflows=["own/web"])
+    assert not got.write and got.fallback == "the GitHub App lacks contents: write"
+    assert api.mints[-1]["permissions"] == github_app.REVIEW  # no workflows either
+
+
+async def test_write_without_pull_requests_write_is_no_token_at_all() -> None:
+    """The review token needs pull_requests: write too: no fallback is possible."""
+    api = review_api()
+    api.installation_permissions["pull_requests"] = "read"
+    app = quick(api)
+    with pytest.raises(GitHubAppError, match="lacks pull_requests: write"):
+        await app.mint_review(["own/web"], write=True)
+    assert api.mints == []
+
+
+async def test_a_write_reply_with_more_than_asked_is_revoked_and_refused() -> None:
+    api = review_api()
+    app = quick(api)
+
+    async def visible() -> list[str]:  # the listing token is checked on its own (above)
+        return ["own/web"]
+
+    app.installation_repos = visible  # type: ignore[method-assign]
+    api.grant = {"permissions": {**WRITE_PERMS, "administration": "write"}}
+    with pytest.raises(GitHubAppError, match="administration"):
+        await app.mint_review(["own/web"], write=True)
+    assert api.live == set()

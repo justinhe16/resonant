@@ -47,8 +47,43 @@ _COLUMNS = frozenset(
         "pr_number", "pr_url", "files_changed", "flagged_paths", "summary", "failure",
         "started_at", "ended_at", "workspace", "checkout", "wait_reason", "last_note",
         "resume_prompt", "remote_url", "max_seconds", "follow_up_depth", "pr_head", "pushed",
+        "opened_prs",
     }
 )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class OpenedPr:
+    """PER-366: a pull request a run with no repo opened: its repo (``owner/name``), number and
+    URL (migration 041's ``runs.opened_prs``)."""
+
+    repo: str
+    number: int
+    url: str
+
+    @property
+    def ref(self) -> str:
+        """``owner/name#12``."""
+        return f"{self.repo}#{self.number}"
+
+
+def _opened(raw: object) -> tuple[OpenedPr, ...]:
+    """``runs.opened_prs`` (a JSON list) read back; anything unreadable is left out."""
+    if not isinstance(raw, str):
+        return ()
+    try:
+        items = json.loads(raw)
+    except ValueError:
+        return ()
+    found: list[OpenedPr] = []
+    for item in cast(list[object], items) if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        d = cast(dict[str, object], item)
+        repo, number, url = d.get("repo"), d.get("number"), d.get("url")
+        if isinstance(repo, str) and isinstance(number, int) and isinstance(url, str):
+            found.append(OpenedPr(repo, number, url))
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -109,6 +144,8 @@ class Run:
     # the PR's head as it started (``base_sha``), once known.
     pr_head: str | None = None
     pushed: int | None = None
+    # PER-366 (migration 041): the PRs a run with no repo opened (``scratch_github: write``)
+    opened_prs: tuple[OpenedPr, ...] = ()
 
     @property
     def on_pr(self) -> bool:
@@ -194,6 +231,7 @@ def _row(r: sqlite3.Row) -> Run:
         follow_up_depth=r["follow_up_depth"] if "follow_up_depth" in r.keys() else 0,  # noqa: SIM118
         pr_head=r["pr_head"] if "pr_head" in r.keys() else None,  # noqa: SIM118
         pushed=r["pushed"] if "pushed" in r.keys() else None,  # noqa: SIM118
+        opened_prs=_opened(r["opened_prs"]) if "opened_prs" in r.keys() else (),  # noqa: SIM118
     )
 
 
@@ -348,6 +386,15 @@ def ended_since(conn: sqlite3.Connection, status: Status, since: datetime) -> li
     return [_row(r) for r in rows]
 
 
+def live_since(conn: sqlite3.Connection, since: datetime) -> list[Run]:
+    """PER-366: runs not ended, or ended at or after ``since`` (the runs that could have pushed
+    in a window that starts then), oldest first."""
+    rows = conn.execute(
+        "SELECT * FROM runs WHERE ended_at IS NULL OR ended_at >= ? ORDER BY seq", (iso(since),)
+    ).fetchall()
+    return [_row(r) for r in rows]
+
+
 def with_process(conn: sqlite3.Connection) -> list[Run]:
     """Runs that have a recorded session process (the startup reaper's input)."""
     return [
@@ -368,6 +415,8 @@ def update(conn: sqlite3.Connection, code: str, **fields: Any) -> bool:
     for key, value in fields.items():
         if key == "flagged_paths":
             value = json.dumps(list(value))
+        elif key == "opened_prs":  # PER-366: OpenedPr items
+            value = json.dumps([{"repo": o.repo, "number": o.number, "url": o.url} for o in value])
         elif isinstance(value, datetime):
             value = iso(value)
         values.append(value)

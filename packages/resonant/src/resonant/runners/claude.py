@@ -86,7 +86,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 from zoneinfo import ZoneInfo
 
 import psutil
@@ -169,6 +169,7 @@ from resonant.runner.workspace import (
     CREDS_DIR,
     FORK_NEEDS_PUBLIC_REPO,
     GITHUB_TOKEN_HOW,
+    MERGE_KINDS,
     CiGate,
     CiPending,
     MergeRefused,
@@ -442,11 +443,17 @@ FORK_PROMPT = (
     "remotes, git config or the credential files. If git fails with an authentication error, "
     "run it again. End with a 1-3 line summary: what changed and anything left undone."
 )
+# PER-366: a scratch run that can't push says so up front, and where its changes are.
+SCRATCH_NO_PUSH = (
+    "You can't push to GitHub from here: if the task calls for code changes, make them as "
+    "commits or patch files in this directory and list each, with its path, in your summary. "
+    "Never ask the owner to grant write access or for a token."
+)
 SCRATCH_PROMPT = (
     "You are working in an empty scratch directory (your current directory); this task is not "
-    "tied to a repo and you have no GitHub credentials. Do what is asked, and end with a 1-5 "
-    "line summary of what you did, what you found and anything left undone: it is what the "
-    "owner reads."
+    "tied to a repo and you have no GitHub credentials. " + SCRATCH_NO_PUSH + " Do what is "
+    "asked, and end with a 1-5 line summary of what you did, what you found and anything left "
+    "undone: it is what the owner reads."
 )
 # PER-363: a scratch run with a review token (``runner.scratch_github: review``).
 SCRATCH_REVIEW_PROMPT = (
@@ -457,14 +464,38 @@ SCRATCH_REVIEW_PROMPT = (
     "pull request in the clone with `gh pr checkout <number>`. Post a review with `gh pr "
     "review <number> -R <owner/name> --approve|--request-changes|--comment --body-file "
     "<file>`, or a comment with `gh pr comment`. If `gh pr checks` shows nothing, read CI "
-    "with `gh run list` or the commit's status. If gh or git fails with an authentication "
-    "error, run it again. Don't change git config or the credential files. Do what is asked, "
-    "and end with a 1-5 line summary of what you did, what you found and anything left "
-    "undone (for a review: each pull request's verdict, and any review you couldn't post, in "
-    "full): it is what the owner reads."
+    "with `gh run list` or the commit's status. " + SCRATCH_NO_PUSH + " If gh or git fails "
+    "with an authentication error, run it again. Don't change git config or the credential "
+    "files. Do what is asked, and end with a 1-5 line summary of what you did, what you found "
+    "and anything left undone (for a review: each pull request's verdict, and any review you "
+    "couldn't post, in full): it is what the owner reads."
+)
+# PER-366: a scratch run with a write token (``runner.scratch_github: write``). The token can
+# push anywhere in its repos; Resonant's push guard (``_collect_scratch``) checks afterwards
+# that it only pushed new ``{prefix}…`` branches.
+SCRATCH_WRITE_PROMPT = (
+    "You are working in an empty scratch directory (your current directory); this task is not "
+    "tied to one repo. git and gh are already signed in with a GitHub token for these repos: "
+    "{repos}. It can clone and read them, read their CI, post pull request reviews and "
+    "comments, push new branches and open pull requests. Clone a repo with `gh repo clone "
+    "<owner/name>`. To change a repo: make a new branch named {prefix}<topic> (for example "
+    "{prefix}fix-login), commit, push it with `git push -u origin {prefix}<topic>`, and open "
+    "its pull request with `gh pr create -R <owner/name> --base <default> --head "
+    "{prefix}<topic>`, where <default> is the repo's default branch (`gh repo view "
+    "<owner/name> --json defaultBranchRef -q .defaultBranchRef.name`). One branch and one pull "
+    "request per repo. Push only to new branches whose names start with {prefix}: never to a "
+    "default branch, a pull request's branch or anyone else's branch, never force-push, and "
+    "never merge a pull request. Resonant checks every push after you finish: any other push "
+    "fails the run. If gh or git fails with an authentication error, run it again. Don't "
+    "change git config or the credential files. Do what is asked, and end with a 1-5 line "
+    "summary of what you did, the pull requests you opened (their links), what you found and "
+    "anything left undone: it is what the owner reads."
 )
 REVIEW_REPOS_SHOWN = 30  # the review prompt names at most this many repos
 REVIEW_TOKEN_NOTE = "No GitHub review token for this run: "  # noqa: S105  # end-text line
+SCRATCH_TOKEN_NOTE = "No GitHub token for this run: "  # noqa: S105  # PER-366, ``write``'s
+NO_PUSH_NOTE = "This run couldn't push: "  # PER-366: ``write`` fell back to the review token
+SCRATCH_PUSH_KEY = "scratch_push"  # PER-366: checkpoint: the repos a write token covered
 WORKER_PROMPT = (
     "\n\nYou can reach the owner with the `resonant` command on your PATH (plain-text replies). "
     '`resonant ask "<question>" [--options a,b,c] [--urgent]`: only when you are blocked on a '
@@ -712,6 +743,18 @@ class MergeQueued:
 # --- code-built replies --------------------------------------------------------------------
 
 
+def own_prefix(code: str) -> str:
+    """PER-366: the branch prefix a run's own branches start with (``resonant/r21-``), as
+    ``workspace.branch_name`` makes them."""
+    return f"resonant/{code.lower()}-"
+
+
+def merge_ask_line(prs: Sequence[runs.OpenedPr]) -> str:
+    """PER-366: a scratch run's PRs are never merged by it: the end text says how to ask."""
+    asks = [f"'merge #{o.number}' ({o.repo})" for o in prs[:OPENED_SHOWN]]
+    return f"Merging is yours to ask: say {' or '.join(asks)} and I will."
+
+
 def ignored_line(names: Sequence[str]) -> str:
     """PER-364: the failing checks a merge went past because they aren't required."""
     shown = ", ".join(clean_external(n)[:60] for n in names[:4])
@@ -755,6 +798,7 @@ def _plural(n: int, word: str) -> str:
 # PER-364: a run on an existing PR that wasn't asked to merge it ends with this line
 READY_TO_MERGE = "Ready to merge once its checks are green: say 'merge' and I will."
 NAME_MAX = 36  # a run's human name in a text, after its code: ``R4 (fix the login bug)``
+OPENED_SHOWN = 6  # PER-366: a scratch run's PRs named in its end text
 END_EXTRA_LINES = 2  # an end text is a headline and at most this many short lines (PER-268)
 
 
@@ -882,6 +926,13 @@ def end_parts(
                 f"{where}; {why}."
             )
             return head, [], said
+        case "done" if run.opened_prs:  # PER-366: a run with no repo that opened PRs
+            urls = ", ".join(o.url for o in run.opened_prs[:OPENED_SHOWN])
+            more = len(run.opened_prs) - OPENED_SHOWN
+            urls += f" and {more} more" if more > 0 else ""
+            prs = _plural(len(run.opened_prs), "PR")
+            head = f"{who} finished in {took} and opened {prs}: {urls}"
+            return head, [merge_ask_line(run.opened_prs)], said
         case "done":  # a run with no repo: Claude's summary is the answer
             return (
                 f"{who} finished in {took}" + (f": {run.summary}" if run.summary else "."),
@@ -1321,6 +1372,7 @@ class ClaudeRunner:
         self._expiry: dict[str, datetime] = {}  # token -> when GitHub expires it
         # PER-363: a scratch run's review token covers these repos (owner/name), for its prompt
         self._review_repos: dict[str, tuple[str, ...]] = {}
+        self._write_runs: set[str] = set()  # PER-366: ... and it can push (``write``)
         self._unrevoked: dict[str, datetime] = {}  # run code -> latest expiry of a token left live
         self._create_task = create_task or self._insert_task
         self._cancel_task = cancel_task
@@ -2983,6 +3035,8 @@ class ClaudeRunner:
                 if outcome is not None:
                     return outcome
                 run = self._must_get(run.code)
+            if run.scratch and run.step == "harvest":
+                run = await self._collect_scratch(w, run)  # PER-366
             fork = not run.scratch and self._repo_of(run).mode == "fork"
             if w.local is not None and run.step in ("harvest", "publish"):
                 run = await self._collect_local(w, run, p)
@@ -3260,6 +3314,10 @@ class ClaudeRunner:
         that can't push yet (``local``, RX-1: it commits and stops)."""
         if p.scratch:
             repos = self._review_repos.get(run.code) if self._tokens.get(run.code) else None
+            if repos and run.code in self._write_runs:  # PER-366
+                return SCRATCH_WRITE_PROMPT.format(
+                    repos=_repo_list(repos), prefix=own_prefix(run.code)
+                )
             if repos:
                 return SCRATCH_REVIEW_PROMPT.format(repos=_repo_list(repos))
             return SCRATCH_PROMPT
@@ -3336,8 +3394,8 @@ class ClaudeRunner:
         self._check_stop(run.code)
         if not p.scratch and w.local is None:  # no repo, or can't push yet: no GitHub token
             await self._provision(w, run, p)
-        elif p.scratch and self.cfg.scratch_github == "review":
-            await self._provision_review(w, run, p)  # PER-363: never fails the run
+        elif p.scratch and self.cfg.scratch_github in ("review", "write"):
+            await self._provision_review(w, run, p)  # PER-363/366: never fails the run
         try:
             return await self._run_session(w, run, p, params)
         finally:
@@ -3898,6 +3956,10 @@ class ClaudeRunner:
             return None
         if (until := self.desk.wait_until(run.code)) is not None:
             return self._wait_for_answer(w, run, summary, until)
+        if run.scratch and w.task.checkpoint.get(SCRATCH_PUSH_KEY):
+            # PER-366: it could push: check what it pushed and find its PRs (_collect_scratch)
+            runs.update(self.conn, run.code, summary=summary, step="harvest")
+            return None
         if run.scratch:  # nothing to collect: the summary is the answer
             if not runs.finish(self.conn, run.code, "done", step="reply", summary=summary):
                 raise _Cancelled
@@ -4128,6 +4190,124 @@ class ClaudeRunner:
         with atomic(self.conn):
             audit(self.conn, "run.ready", run=run.code, pr=number, pushed=pushed, on_pr=True)
         return self._must_get(run.code)
+
+    async def _collect_scratch(self, w: _Work, run: Run) -> Run:
+        """PER-366: after the session of a run with no repo that held a write token
+        (``runner.scratch_github: write``). An App token can't be scoped to a branch, so each
+        covered repo's activity feed is read for what the App's bot did there since the run
+        started (the push guard). Allowed: pushing (or creating, or deleting) this run's own
+        new branches, ``resonant/<code>-…``. Ignored: another live run's own branches and a PR
+        run's PR branch (those runs share the bot), and PR merges (only audited, as for a repo
+        run: Resonant merges other runs' PRs as the same bot). Anything else (a push to a
+        default branch, a PR's branch or anyone's branch) or a force-push, even of its own
+        branch, fails the run with a ⚠ line; so does a PR of its own found merged. The PRs its
+        branches opened are recorded on the run (``opened_prs``) either way; the run never
+        merges them."""
+        self._check_stop(run.code)
+        had = w.task.checkpoint.get(SCRATCH_PUSH_KEY)
+        repos = [str(s) for s in cast(list[object], had)] if isinstance(had, list) else []
+        if self.app is None:
+            raise RunnerError("couldn't check what it pushed: runner.github_app isn't set up")
+        try:
+            bot = await self.app.bot_login()
+        except GitHubAppError as e:
+            raise RunnerError(f"couldn't check what it pushed: {e}") from None
+        since = (run.started_at or run.created_at) - timedelta(minutes=1)
+        prefix = own_prefix(run.code)
+        others, exact = self._others_branches(run.code, since)
+        outside: list[str] = []
+        forced: list[str] = []
+        own: dict[str, list[str]] = {}
+        for slug in repos:
+            self._check_stop(run.code)
+            for e in await self.workspace.ref_activity(slug, w.secrets, actor=bot, since=since):
+                where = f"{slug}:{e.branch}"
+                if e.branch.startswith(prefix):
+                    if e.kind == "force_push":
+                        forced.append(where)
+                    elif e.kind in ("push", "branch_creation"):
+                        own.setdefault(slug, [])
+                        if e.branch not in own[slug]:
+                            own[slug].append(e.branch)
+                    continue
+                if e.kind in MERGE_KINDS:
+                    with atomic(self.conn):
+                        audit(self.conn, "run.scratch_merge_seen", run=run.code, at=where[:200])
+                    continue
+                if e.branch.startswith(others) or (slug.lower(), e.branch) in exact:
+                    continue  # another run's branch, pushed by that run
+                if e.kind == "force_push":
+                    forced.append(where)
+                else:
+                    outside.append(where)
+        opened: list[runs.OpenedPr] = []
+        merged: list[str] = []
+        for slug, branches in own.items():
+            for branch in branches:
+                for pr in await self.workspace.branch_prs(slug, branch, w.secrets):
+                    if pr.state.upper() == "MERGED":
+                        merged.append(f"{slug}#{pr.number}")
+                    opened.append(runs.OpenedPr(slug, pr.number, pr.url))
+        opened.sort(key=lambda o: (o.repo.lower(), o.number))
+        runs.update(self.conn, run.code, opened_prs=opened)
+        with atomic(self.conn):
+            audit(self.conn, "run.scratch_pushes", run=run.code, repos=len(repos),
+                  branches=sum(len(b) for b in own.values()), prs=len(opened),
+                  outside=len(outside), forced=len(forced))  # fmt: skip
+        if outside or forced or merged:
+            self._scratch_alert(run, outside=outside, forced=forced, merged=merged)
+        if not runs.finish(self.conn, run.code, "done", step="reply"):
+            raise _Cancelled
+        with atomic(self.conn):
+            audit(self.conn, "run.done", run=run.code, prs=len(opened))
+        return self._must_get(run.code)
+
+    def _scratch_alert(
+        self, run: Run, *, outside: Sequence[str], forced: Sequence[str], merged: Sequence[str]
+    ) -> NoReturn:
+        """PER-366: the push guard caught something: the ⚠ lines (said now, in the end text),
+        an audit row, and the run fails; nothing of it is merged."""
+
+        def some(items: Sequence[str]) -> str:
+            shown = ", ".join(clean_external(i)[:80] for i in items[:4])
+            return f"{shown} and {len(items) - 4} more" if len(items) > 4 else shown
+
+        why: list[str] = []
+        with atomic(self.conn):
+            audit(self.conn, "run.scratch_push_refused", run=run.code,
+                  outside=some(outside), forced=some(forced), merged=some(merged))  # fmt: skip
+        if outside:
+            set_alert(self.conn, run.code,
+                      f"⚠ {run.code} pushed outside its own branches "
+                      f"({own_prefix(run.code)}…): {some(outside)}. Look at them now.")  # fmt: skip
+            why.append(f"it pushed outside its own branches ({some(outside)})")
+        if forced:
+            set_alert(self.conn, run.code, f"⚠ {run.code} force-pushed {some(forced)}.")
+            why.append(f"it force-pushed {some(forced)}")
+        if merged:
+            set_alert(self.conn, run.code,
+                      f"⚠ {run.code} merged {some(merged)} itself, so none of Resonant's checks "
+                      "ran on it.")  # fmt: skip
+            why.append(f"it merged {some(merged)} itself")
+        raise RunnerError("; ".join(why) + ", so nothing it did will be merged")
+
+    def _others_branches(
+        self, code: str, since: datetime
+    ) -> tuple[tuple[str, ...], set[tuple[str, str]]]:
+        """PER-366: the branches other runs live since ``since`` push as the same App bot: each
+        run's own ``resonant/<code>-…`` prefix, and each PR run's PR branch (``owner/name``
+        lowercased, branch)."""
+        prefixes: list[str] = []
+        exact: set[tuple[str, str]] = set()
+        for other in runs.live_since(self.conn, since):
+            if other.code == code:
+                continue
+            prefixes.append(own_prefix(other.code))
+            if other.pr_head and other.repo:
+                repo = repo_store.find(self.conn, other.repo)
+                if repo is not None:
+                    exact.add((repo.slug.lower(), other.pr_head))
+        return tuple(prefixes), exact
 
     async def _collect_local(self, w: _Work, run: Run, p: Prepared) -> Run:
         """After the session of a run that can't push (RX-1): its work is the commits on its
@@ -4488,15 +4668,42 @@ class ClaudeRunner:
         slugs = self._review_scope()
         if not slugs:
             raise RunnerError("no registered or linked repos to scope it to")
+        write = self.cfg.scratch_github == "write"  # PER-366
+        # workflows only where every covered repo allows GitHub changes (a linked repo that
+        # isn't registered has no say, so never)
+        free = [r.slug for r in repo_store.list_all(self.conn) if r.allow_github_changes]
         try:
-            got = await self.app.mint_review(slugs)
+            got = await self.app.mint_review(slugs, write=write, workflows=free)
         except GitHubAppError as e:
             raise RunnerError(str(e)) from None
         if got.dropped:  # the installation doesn't grant them: the token works without
             log.info("review token without some permissions",
                      extra={"run": run.code, "dropped": ",".join(got.dropped)})  # fmt: skip
         self._review_repos[run.code] = got.repos
+        if got.write:
+            self._write_runs.add(run.code)
+            drop_setup_notes(self.conn, run.code, NO_PUSH_NOTE)
+        else:
+            self._write_runs.discard(run.code)
+        if got.fallback is not None:  # asked for write, given the review token: one line
+            log.warning("scratch write token fell back to review",
+                        extra={"run": run.code, "reason": got.fallback})  # fmt: skip
+            set_setup_note(self.conn, run.code,
+                           f"{NO_PUSH_NOTE}{got.fallback}, so it had a review token "
+                           "(read and review, no push).")  # fmt: skip
         return self._remember(run.code, got.token)
+
+    def _mark_push(self, w: _Work, code: str) -> None:
+        """PER-366: a write token was minted: the repos it covers are kept on the task, so its
+        pushes are checked after the session (``_collect_scratch``), across a restart too."""
+        if code not in self._write_runs:
+            return
+        had = w.task.checkpoint.get(SCRATCH_PUSH_KEY)
+        known = [str(s) for s in cast(list[object], had)] if isinstance(had, list) else []
+        repos = sorted({*known, *self._review_repos.get(code, ())})
+        if repos != known:
+            w.task.checkpoint[SCRATCH_PUSH_KEY] = repos
+            w.ctx.save(checkpoint=dict(w.task.checkpoint))
 
     async def _provision_review(self, w: _Work, run: Run, p: Prepared) -> None:
         """PER-363: ``runner.scratch_github: review``. Mint the scratch run's review token and
@@ -4504,8 +4711,10 @@ class ClaudeRunner:
         fails doesn't stop the run: it goes on without GitHub credentials and its end text
         says why, in one line."""
         await self._deprovision(run.code, remove_dir=False)
+        note = SCRATCH_TOKEN_NOTE if self.cfg.scratch_github == "write" else REVIEW_TOKEN_NOTE
         try:
             token = await self._mint(run, w.secrets)
+            self._mark_push(w, run.code)  # PER-366: before the token is on disk
             w.redactor = self._redactor(w, run.code)
             await _finish_thread(write_session_credentials, p.run_dir, token)
         except (RunnerError, OSError) as e:
@@ -4515,9 +4724,9 @@ class ClaudeRunner:
             log.warning("review token not minted", extra={"run": run.code, "reason": reason})
             with contextlib.suppress(Exception), atomic(self.conn):
                 audit(self.conn, "run.review_token_failed", run=run.code, reason=reason)
-            set_setup_note(self.conn, run.code, f"{REVIEW_TOKEN_NOTE}{reason}.")
+            set_setup_note(self.conn, run.code, f"{note}{reason}.")
             return
-        drop_setup_notes(self.conn, run.code, REVIEW_TOKEN_NOTE)  # an earlier session's miss
+        drop_setup_notes(self.conn, run.code, note)  # an earlier session's miss
 
     async def _provision(self, w: _Work, run: Run, p: Prepared) -> None:
         """Mint the session's token and put it in the run's ``creds`` dir (git's helper and
@@ -4537,6 +4746,7 @@ class ClaudeRunner:
         fails once; the prompt tells the session to run it again."""
         try:
             token = await self._mint(run, w.secrets)
+            self._mark_push(w, run.code)  # PER-366: a scratch write token's repos
             w.redactor = writer.redactor = self._redactor(w, run.code)
             await _finish_thread(write_session_credentials, p.run_dir, token)
             old = [t for t in self._tokens.get(run.code, []) if t != token]
@@ -4565,6 +4775,7 @@ class ClaudeRunner:
         if remove_dir:
             self._spent.pop(code, None)
             self._review_repos.pop(code, None)
+            self._write_runs.discard(code)
             with contextlib.suppress(Exception):
                 await _finish_thread(rmtree_nofollow, run_dir / CREDS_DIR)
 

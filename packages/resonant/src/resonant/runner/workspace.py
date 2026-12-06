@@ -186,6 +186,8 @@ CREDS_DIR = "creds"
 DIRECT_KINDS = ("push", "force_push", "branch_deletion")
 MERGE_KINDS = ("pr_merge", "merge_queue_merge")
 _FEED_KINDS = DIRECT_KINDS + MERGE_KINDS
+ACTIVITY_PAGE = 100  # PER-366: one page of a repo's activity feed (GitHub's most)
+_SLUG = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
 CLEAN_TRIES = 3  # reads of mergeStateStatus while GitHub answers UNKNOWN (PER-272)
 CLEAN_RETRY_S = 2.0
 OWN_COMMITS_MAX = 1000  # commits of a run's branch looked at for its own (PER-355)
@@ -292,6 +294,39 @@ def classify_activity(
         elif kind in MERGE_KINDS:
             merges.append(sha)
     return BaseActivity(tuple(dict.fromkeys(pushes)), tuple(dict.fromkeys(merges)))
+
+
+@dataclass(frozen=True)
+class RefEvent:
+    """PER-366: one thing the App's bot did to a branch (``Workspace.ref_activity``): the
+    branch (no ``refs/heads/``), GitHub's activity type and the ``after`` sha (``"?"``)."""
+
+    branch: str
+    kind: str
+    after: str
+
+
+def classify_refs(
+    events: object, *, actor: str, since: datetime, repo: str = "the repo"
+) -> tuple[RefEvent, ...]:
+    """``actor``'s branch events at or after ``since`` from one page of a repo's activity feed
+    (pure), newest first as GitHub gives them. Raises ``RunnerError`` when the page or an event
+    can't be understood: the repo can't be shown clean."""
+    if not isinstance(events, list):
+        raise RunnerError(f"{repo}'s activity couldn't be read")
+    found: list[RefEvent] = []
+    for event in cast(list[Any], events):
+        try:
+            login = str(event["actor"]["login"])
+            when = datetime.fromisoformat(str(event["timestamp"]))
+            kind, after, ref = str(event["activity_type"]), str(event["after"]), str(event["ref"])
+        except (KeyError, TypeError, ValueError):
+            raise RunnerError(f"{repo}'s activity couldn't be read") from None
+        if login.lower() != actor.lower() or when < since:
+            continue
+        branch = ref.removeprefix("refs/heads/")
+        found.append(RefEvent(branch, kind, after if _SHA.fullmatch(after) else "?"))
+    return tuple(found)
 
 
 @dataclass(frozen=True)
@@ -1645,15 +1680,17 @@ class Workspace:
         return self.app is not None and await self.app.ready()
 
     @contextlib.asynccontextmanager
-    async def _app_token(self, repo: Repo, perms: Mapping[str, str]) -> AsyncGenerator[str]:
-        """PER-334: an App token for ``repo`` with ``perms``, revoked on exit (an error or a
-        cancel too). Raises ``RunnerError`` when GitHub won't mint one."""
+    async def _app_token(self, repo: Repo | str, perms: Mapping[str, str]) -> AsyncGenerator[str]:
+        """PER-334: an App token for ``repo`` (or an ``owner/name``, PER-366) with ``perms``,
+        revoked on exit (an error or a cancel too). Raises ``RunnerError`` when GitHub won't
+        mint one."""
         assert self.app is not None
+        slug = repo if isinstance(repo, str) else repo.slug
         try:
-            got = await self.app.mint_scoped(repo.slug, perms)
+            got = await self.app.mint_scoped(slug, perms)
         except GitHubAppError as e:
             raise RunnerError(
-                f"the GitHub App can't reach {repo.slug} or lacks a permission there: {e}"
+                f"the GitHub App can't reach {slug} or lacks a permission there: {e}"
             ) from None
         try:
             yield got.token
@@ -1691,7 +1728,7 @@ class Workspace:
         *,
         stdin: bytes | None = None,
         public: bool = False,
-        app: tuple[Repo, Mapping[str, str]] | None = None,
+        app: tuple[Repo | str, Mapping[str, str]] | None = None,
     ) -> Exec:
         """``gh`` with the daemon's token, or with ``public`` the ``public_repo`` token (fork
         mode only: making the fork, and opening or closing the upstream PR). PER-334: with no
@@ -1790,6 +1827,62 @@ class Workspace:
             pushes += found.pushes
             merges += found.merges
         return BaseActivity(tuple(dict.fromkeys(pushes)), tuple(dict.fromkeys(merges)))
+
+    async def ref_activity(
+        self, slug: str, secrets: RunnerSecrets, *, actor: str, since: datetime
+    ) -> tuple[RefEvent, ...]:
+        """PER-366: what ``actor`` (the App's bot) did to any branch of ``slug`` (``owner/name``,
+        registered or only linked) since ``since``, from its activity feed (one query, filtered
+        by actor on GitHub's side). Raises ``RunnerError`` when it can't be read or is too
+        busy to read in one page: the repo can't be shown clean."""
+        if not _SLUG.fullmatch(slug):
+            raise RunnerError("that isn't a GitHub repo")
+        query = f"actor={quote(actor)}&per_page={ACTIVITY_PAGE}"
+        res = await self._gh(
+            ["api", f"repos/{slug}/activity?{query}"], secrets, app=(slug, APP_READ)
+        )
+        if res.returncode != 0:
+            raise RunnerError(f"couldn't read {slug}'s activity: {res.stderr[-120:]}")
+        try:
+            events: object = json.loads(res.stdout)
+        except ValueError:
+            events = None
+        found = classify_refs(events, actor=actor, since=since, repo=slug)
+        if len(found) >= ACTIVITY_PAGE:  # the whole page is in the window: there may be more
+            raise RunnerError(f"{slug} has too much of the App's activity to check in one page")
+        return found
+
+    async def branch_prs(
+        self, slug: str, branch: str, secrets: RunnerSecrets
+    ) -> tuple[PrInfo, ...]:
+        """PER-366: the PRs of ``slug`` whose head is its own ``branch`` (never a fork's), open
+        or not, newest first."""
+        if not _SLUG.fullmatch(slug) or not branch_ok(branch):
+            return ()
+        listed = await self._gh(
+            ["pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json",
+             "number,url,state,baseRefName,headRefOid,isCrossRepository,changedFiles"],
+            secrets, app=(slug, APP_PRS),
+        )  # fmt: skip
+        if listed.returncode != 0:
+            raise RunnerError(f"gh pr list failed for {slug}: {listed.stderr[-120:]}")
+        try:
+            items: list[Any] = json.loads(listed.stdout)
+        except ValueError:
+            raise RunnerError("gh pr list printed something unreadable") from None
+        found: list[PrInfo] = []
+        for item in items:
+            try:
+                url, head = str(item["url"]), str(item["headRefOid"])
+                if item.get("isCrossRepository") or not _PR_URL.fullmatch(url):
+                    continue
+                files = item.get("changedFiles")
+                found.append(PrInfo(int(item["number"]), url, str(item["state"]),
+                                    str(item["baseRefName"]), head,
+                                    files if isinstance(files, int) else None))  # fmt: skip
+            except (KeyError, TypeError, ValueError):
+                continue
+        return tuple(sorted(found, key=lambda pr: -pr.number))
 
     # -- what the session left --
 

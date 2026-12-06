@@ -148,8 +148,10 @@ def keep(pr, keys):
     return {k: pr[k] for k in keys.split(",") if k in pr}
 if args[:2] == ["pr", "list"]:
     state = opt("--state") if "--state" in args else "open"
+    # PER-366: a PR with a "repo" is listed only for that --repo (a scratch run's PRs)
     print(json.dumps([keep(p, opt("--json")) for p in prs if p["headRefName"] == opt("--head")
-                      and (state == "all" or p["state"] == state.upper())]))
+                      and (state == "all" or p["state"] == state.upper())
+                      and ("repo" not in p or "--repo" not in args or p["repo"] == opt("--repo"))]))
 elif args[:2] == ["pr", "create"] and ":" in opt("--head"):  # the daemon's upstream PR (fork)
     n = len(prs) + 41
     owner, branch = opt("--head").split(":", 1)
@@ -234,7 +236,9 @@ elif args[:1] == ["api"]:
     elif "/activity" in args[1]:
         if rc("activity_rc"):
             sys.exit(rc("activity_rc"))
-        print(text("activity.json", "[]"))
+        # PER-366: activity-<owner>_<name>.json, one repo's feed, else activity.json
+        slug = target[len("repos/"):].split("/activity")[0].replace("/", "_")
+        print(text("activity-" + slug + ".json", text("activity.json", "[]")))
 """
 
 

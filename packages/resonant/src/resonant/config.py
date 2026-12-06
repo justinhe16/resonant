@@ -989,7 +989,12 @@ class RunnerConfig(_Section):
     # CI and post PR reviews and comments (``github_app.REVIEW``: no contents write, no
     # workflows, no admin), kept, redacted, refreshed and revoked like a repo run's token. A
     # mint that fails leaves the run going without it and says why in its end text.
-    scratch_github: Literal["none", "review"] = "none"
+    # PER-366: ``write``: the review token plus ``contents: write`` (workflows only when every
+    # covered repo has ``allow_github_changes``; never admin), so a cross-repo run pushes its
+    # own new ``resonant/rN-…`` branches and opens one PR per repo. After the session the
+    # repos' activity feeds are checked: a push anywhere else, or a force-push, fails the run.
+    # An App without contents or pull_requests write gets the review token (one end-text line).
+    scratch_github: Literal["none", "review", "write"] = "none"
 
     # name -> repo. Only a seed: at startup these are imported into the repo registry (the
     # `repos` table) as source=owner, and the registry is what the runner reads. Repos not

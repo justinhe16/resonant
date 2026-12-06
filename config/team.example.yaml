@@ -126,7 +126,14 @@ runner:
   # permission the App's installation lacks (often checks) is left out, not failed on. It is
   # redacted, refreshed and revoked at the run's end like a repo run's token. Personal
   # Resonant keeps none (no GitHub credentials in a scratch run).
-  scratch_github: review                # none (default) | review
+  # PER-366: write is that token plus contents: write (workflows only when every covered repo
+  # has allow_github_changes; never admin), so a cross-repo run (one whose repos are unknown,
+  # or truly cross-repo) pushes its own new resonant/rN-… branches and opens one PR per repo
+  # with no one asked. After it, each repo's activity feed is checked: a push to any other
+  # branch (a default, a PR's, anyone's) or a force-push fails the run with a ⚠ line, and it
+  # never merges (the end text lists each PR: "say 'merge #N' and I will"). An App without
+  # contents or pull_requests write gets the review token instead, with one end-text line.
+  scratch_github: write                 # none (default) | review | write
   # PER-291 (the instance's scope; docs/employee-plan.md CS-1). Workers stay unguarded: these
   # are instructions and credentials, not a wall.
   # Appended to every worker's system prompt (at most 8 KB, read at run start). Start from
