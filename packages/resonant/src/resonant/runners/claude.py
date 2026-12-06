@@ -495,6 +495,7 @@ REVIEW_REPOS_SHOWN = 30  # the review prompt names at most this many repos
 REVIEW_TOKEN_NOTE = "No GitHub review token for this run: "  # noqa: S105  # end-text line
 SCRATCH_TOKEN_NOTE = "No GitHub token for this run: "  # noqa: S105  # PER-366, ``write``'s
 NO_PUSH_NOTE = "This run couldn't push: "  # PER-366: ``write`` fell back to the review token
+LATE_CHECK_S = 120.0  # PER-366: an ended run's push check, at most
 SCRATCH_PUSH_KEY = "scratch_push"  # PER-366: checkpoint: the repos a write token covered
 WORKER_PROMPT = (
     "\n\nYou can reach the owner with the `resonant` command on your PATH (plain-text replies). "
@@ -850,6 +851,27 @@ def end_parts(
     merged: Sequence[str] = (),
     merged_by: MergedBy | None = None,
 ) -> tuple[str, list[str], list[str]] | None:
+    """:func:`_end_parts`; PER-366: a failed or stopped run with no repo that opened PRs
+    names them in its headline (no line cap can drop them): they stay open, not merged."""
+    parts = _end_parts(run, ci, no_ci=no_ci, upstream=upstream, watching=watching,
+                       merged=merged, merged_by=merged_by)  # fmt: skip
+    if parts is None or run.status not in ("failed", "cancelled") or not run.opened_prs:
+        return parts
+    urls = ", ".join(o.url for o in run.opened_prs[:OPENED_SHOWN])
+    head, lines, said = parts
+    return f"{head.rstrip('.')}. Its PRs, not merged: {urls}", lines, said
+
+
+def _end_parts(
+    run: Run,
+    ci: str | None = None,
+    *,
+    no_ci: bool = False,
+    upstream: str | None = None,
+    watching: bool = False,
+    merged: Sequence[str] = (),
+    merged_by: MergedBy | None = None,
+) -> tuple[str, list[str], list[str]] | None:
     """An ended run's headline, its further lines (most important first) and the worker's
     own summary line (``said``, kept apart so a caller can put the side effects before it);
     None for a state that has none. Written like a short note from a coworker (PER-268):
@@ -954,10 +976,6 @@ def end_parts(
             )
         case "failed" if run.failure and run.failure.startswith(COULDNT_PUSH):
             return f"{who} {run.failure}", [], said  # PER-271: the work is on its branch
-        case "failed" if run.opened_prs:  # PER-366: its PRs stay open, never merged by it
-            urls = ", ".join(o.url for o in run.opened_prs[:OPENED_SHOWN])
-            return (f"{who} failed: {run.failure or 'unknown error'}",
-                    [f"Its PRs, not merged: {urls}"], [])  # fmt: skip
         case "failed":
             return f"{who} failed: {run.failure or 'unknown error'}", [], []
         case "cancelled":
@@ -4220,8 +4238,8 @@ class ClaudeRunner:
         way (failed, timed out, stopped) is checked too, alert only
         (:meth:`_check_scratch_late`)."""
         self._check_stop(run.code)
-        self._scratch_checked.add(run.code)
         scan = await self._scan_scratch(run, self._scratch_repos(w.task.checkpoint), w.secrets)
+        self._scratch_checked.add(run.code)  # read: an end that fails from here won't rescan
         runs.update(self.conn, run.code, opened_prs=scan.opened)
         with atomic(self.conn):
             audit(self.conn, "run.scratch_pushes", run=run.code, repos=scan.repos,
@@ -4255,12 +4273,17 @@ class ClaudeRunner:
             return
         self._scratch_checked.add(run.code)
         try:
-            secrets = await load_runner_secrets(self.secrets, claude=False)
-            scan = await self._scan_scratch(run, repos, secrets)
-            runs.update(self.conn, run.code, opened_prs=scan.opened)
-            await self._scratch_warn(run, scan, secrets)
-        except (SecretError, RunnerError, GitError) as e:
-            why = _clip(clean_external(str(e)), 160).rstrip(". ")
+            async with asyncio.timeout(LATE_CHECK_S):
+                secrets = await load_runner_secrets(self.secrets, claude=False)
+                scan = await self._scan_scratch(run, repos, secrets)
+                runs.update(self.conn, run.code, opened_prs=scan.opened)
+                await self._scratch_warn(run, scan, secrets)
+        except Exception as e:  # an ended run's text goes out whatever went wrong here
+            if not isinstance(e, SecretError | RunnerError | GitError):
+                extra = {"run": run.code, "reason": repr(e)[:200]}
+                log.warning("scratch push check failed", extra=extra)
+            why = "it took too long" if isinstance(e, TimeoutError) else str(e)
+            why = _clip(clean_external(why), 160).rstrip(". ")
             set_alert(self.conn, run.code,
                       f"⚠ {run.code} could push, and what it pushed couldn't be checked ({why}). "
                       f"Look at {', '.join(repos[:4])}.")  # fmt: skip
@@ -4895,7 +4918,6 @@ class ClaudeRunner:
         if run.status in ("failed", "cancelled"):
             await self._check_scratch_late(run)  # PER-366: before the end text reads alerts
             run = self._must_get(run.code)
-        self._scratch_checked.discard(run.code)
         if run.status == "cancelled":
             await self._finish_cancelled(run.code, send=False)
         else:
@@ -4910,6 +4932,7 @@ class ClaudeRunner:
         # the code, what failed and the next step: no ``Couldn't finish that`` under it.
         if run.status in ("failed", "cancelled") and not said:
             await self._say_failed(run)
+        self._scratch_checked.discard(run.code)  # PER-366: a retried reply doesn't rescan
         if not watching:  # an auto-merge's wait follows up once it is merged or stops
             await self._follow_up(run)
         if run.status == "failed":
@@ -5240,8 +5263,10 @@ class ClaudeRunner:
             await self._remove_workspace(run)
             self._pulse_clear(run)
             if send:
+                await self._check_scratch_late(run)  # PER-366: before the end text
+                self._scratch_checked.discard(code)
                 with contextlib.suppress(ChannelError):
-                    await self._send_reply(run)
+                    await self._send_reply(self._must_get(code))
 
     async def _end_cli(self, code: str) -> None:
         """The run ended: its open questions close and its control dir goes."""

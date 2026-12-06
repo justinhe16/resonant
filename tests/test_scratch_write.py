@@ -12,6 +12,7 @@ recorded on the run (migration 041's ``runs.opened_prs``) and listed in its end 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_runner_claude import Harness, build, with_scenario
+from test_runner_claude import Harness, build, until, with_scenario
 from test_runner_claude import review_harness as review_world
 
 from resonant.runner import github_app
@@ -446,3 +447,45 @@ async def test_a_failed_run_without_a_write_token_isnt_checked(
     await h.start(None, ASK)  # type: ignore[arg-type]
     await h.drain()
     assert not [c for c in h.gh_calls("api") if "/activity" in c["argv"][1]]
+
+
+async def test_two_warnings_still_leave_its_prs_in_the_end_text(h: Harness) -> None:
+    """The PRs go in the headline: the line cap (two, ⚠ lines first) can't drop them."""
+    feed(h, "own/proj", event(OWN), event("main"), event("other", "force_push"))
+    opened_pr(h, "own/proj", 12)
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    head = text.splitlines()[0]
+    assert head.endswith("Its PRs, not merged: https://github.com/own/proj/pull/12")
+    assert "⚠ R1 pushed outside" in text and "⚠ R1 force-pushed own/proj:other." in text
+
+
+async def test_a_stopped_run_is_still_checked(h: Harness) -> None:
+    """``/cancel`` mid-session ends the run outside ``_conclude``'s fail path: its pushes are
+    checked all the same before its end text."""
+    with_scenario(h, "hang")
+    feed(h, "own/proj", event("main"))
+    code = await h.start(None, ASK)  # type: ignore[arg-type]
+    t = h.spawn_loop()
+    await until(lambda: (h.tmp(code) / "claude.pid").exists())
+    await h.runner.cancel_run(code)
+    await asyncio.wait_for(t, 20)
+    assert h.run(code).status == "cancelled"
+    [text] = [x for x in h.chan.texts() if x.startswith("R1 ")]
+    assert "⚠ R1 pushed outside its own branches (resonant/r1-…): own/proj:main." in text
+    assert len(db_rows(h, "run.scratch_push_refused")) == 1
+
+
+async def test_an_unexpected_error_in_the_late_check_still_sends_the_end_text(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def boom(*a: Any, **k: Any) -> Any:
+        raise ValueError("odd feed")
+
+    monkeypatch.setattr(h.runner, "_scan_scratch", boom)
+    with_scenario(h, "error")
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "⚠ R1 could push, and what it pushed couldn't be checked (odd feed)" in text
