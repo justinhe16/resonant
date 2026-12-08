@@ -547,7 +547,7 @@ async def test_with_merge_all_merged_needs_no_merge_line(h: Harness) -> None:
     await start_merging(h)
     await h.drain()
     [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
-    assert "opened 1 PR and merged them:" in text and "say 'merge" not in text
+    assert "opened 1 PR and merged it:" in text and "say 'merge" not in text
 
 
 async def test_with_merge_someone_elses_pr_merged_fails_the_run(h: Harness) -> None:
@@ -571,14 +571,68 @@ async def test_someone_elses_pr_merged_fails_without_merge_too(h: Harness) -> No
     assert "which isn't its own PR" in (h.run().failure or "")
 
 
-async def test_a_merge_through_the_github_extension_isnt_the_runs(h: Harness) -> None:
-    """A person's "merge #40" through the github extension's merge_pr is the same bot."""
+def gate_row(h: Harness, repo: str, number: int, decision: str = "Allow") -> None:
+    """The gate's audit row for the github extension's merge_pr (a person's "merge #N")."""
     h.conn.execute(
-        "INSERT INTO audit_log (at, action, extension, tool, detail) VALUES (?, 'tool_call',"
-        " 'github', 'merge_pr', ?)",
-        (datetime.now(UTC).isoformat(), json.dumps({"args": {"repo": "own/proj", "number": 40}})),
-    )
+        "INSERT INTO audit_log (at, action, extension, tool, decision, detail) VALUES (?,"
+        " 'gate.evaluate', 'github', 'merge_pr', ?, ?)",
+        (datetime.now(UTC).isoformat(), decision,
+         json.dumps({"decision": decision, "args": {"repo": repo, "number": number}})),
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("repo", "decision", "ok"),
+    [
+        ("own/proj", "Allow", True),
+        ("OWN/PROJ", "Allow", True),
+        ("proj", "Allow", True),  # a bare name
+        ("other/proj", "Allow", False),  # the same name under another owner
+        ("own/proj", "Deny", False),  # denied: it didn't run
+        ("own/proj", "NeedsApproval", False),  # asked, not yet approved
+    ],
+)
+async def test_a_merge_through_the_github_extension_isnt_the_runs(
+    h: Harness, repo: str, decision: str, ok: bool
+) -> None:
+    """A person's "merge #40" through the github extension's merge_pr is the same bot: only
+    a gate Allow for exactly that repo and PR exempts it."""
+    gate_row(h, repo, 40, decision)
     feed(h, "own/proj", merged_event())
+    commit_pulls(h, SHA, (40, "feature/someone"))
+    await start_merging(h)
+    await h.drain()
+    assert (h.run().status == "done") is ok, h.run().failure
+
+
+async def test_an_older_runs_pr_merged_meanwhile_isnt_foreign(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """The owner's /merge of an earlier run's PR (ended long before) is the same bot."""
+    h = write_harness(tmp_path, db)
+    old = new_run(db, repo="proj", ask="old work")
+    runs_store.update(db, old.code, status="ready", ended_at=datetime.now(UTC) - timedelta(days=3))
+    feed(h, "own/proj", merged_event())
+    commit_pulls(h, SHA, (5, f"{own_prefix(old.code)}old-work"))
+    await start_merging(h)
+    await h.drain()
+    run = runs_store.get(db, "R2")
+    assert run is not None and run.status == "done", run
+
+
+async def test_a_merge_whose_pr_cant_be_read_is_audited_not_failed(h: Harness) -> None:
+    feed(h, "own/proj", merged_event())
+    (h.gh_dir / f"commit-pulls-{SHA}.json").write_text("not json")
+    await start_merging(h)
+    await h.drain()
+    assert h.run().status == "done", h.run().failure
+    [row] = db_rows(h, "run.scratch_merge_seen")
+    assert "couldn't be read" in row["detail"]
+
+
+async def test_a_merge_into_another_branch_isnt_judged_by_its_commits_prs(h: Harness) -> None:
+    """Off the default branch GitHub lists only open PRs for a commit: audited only."""
+    feed(h, "own/proj", event("release/x", "pr_merge") | {"after": SHA})
     commit_pulls(h, SHA, (40, "feature/someone"))
     await start_merging(h)
     await h.drain()
@@ -627,6 +681,24 @@ async def test_with_merge_its_own_auto_merge_is_left_on(h: Harness) -> None:
     await start_merging(h)
     await h.drain()
     assert h.run().status == "done" and h.gh_calls("merge") == []
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert (
+        "https://github.com/own/proj/pull/12 (auto-merge on)" in text and "say 'merge" not in text
+    )
+
+
+async def test_with_merge_an_auto_merge_into_another_branch_is_turned_off(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN))
+    opened_pr(h, "own/proj", 12, baseRefName="release/x",
+              autoMergeRequest={"mergeMethod": "SQUASH"})  # fmt: skip
+    await start_merging(h)
+    await h.drain()
+    run = h.run()
+    assert run.status == "failed" and "(into release/x), not into the default branch" in (
+        run.failure or ""
+    )
+    [off] = h.gh_calls("merge")
+    assert off["argv"][-1] == "--disable-auto"
 
 
 async def test_merge_on_a_scratch_run_needs_write(tmp_path: Path, db: sqlite3.Connection) -> None:
