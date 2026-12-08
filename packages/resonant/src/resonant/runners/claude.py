@@ -4382,10 +4382,11 @@ class ClaudeRunner:
                     continue  # another run's branch, pushed by that run
                 (scan.forced if e.kind == "force_push" else scan.outside).append(where)
         scan.branches = sum(len(b) for b in own.values())
+        defaults: dict[str, str | None] = {}  # slug -> its default branch, asked once
         for slug, e in merges:
             await self._scratch_merge_event(run, slug, e, secrets, scan, since=since,
-                                            prefix=prefix, others=others, exact=exact)  # fmt: skip
-        defaults: dict[str, str | None] = {}
+                                            prefix=prefix, others=others, exact=exact,
+                                            defaults=defaults)  # fmt: skip
         for slug, branches in own.items():
             for branch in branches:
                 for pr in await self.workspace.branch_prs(slug, branch, secrets):
@@ -4399,7 +4400,9 @@ class ClaudeRunner:
                             raise RunnerError(f"couldn't read {slug}'s default branch")
                         into_default = pr.base == defaults[slug]
                         if not into_default:
-                            scan.wrong_base.append(f"{ref} (into {clean_external(pr.base)[:60]})")
+                            how = "merged" if state == "MERGED" else "auto-merge"
+                            base = clean_external(pr.base)[:60]
+                            scan.wrong_base.append(f"{ref} ({how} into {base})")
                     merged_sha: str | None = None
                     if state == "MERGED" and into_default:
                         merged_sha = pr.merge_commit or "?"
@@ -4430,6 +4433,7 @@ class ClaudeRunner:
     async def _scratch_merge_event(
         self, run: Run, slug: str, e: RefEvent, secrets: RunnerSecrets, scan: _ScratchScan,
         *, since: datetime, prefix: str, others: tuple[str, ...], exact: set[tuple[str, str]],
+        defaults: dict[str, str | None],
     ) -> None:  # fmt: skip
         """PER-366: a PR merge by the App's bot in a covered repo during the run: whose PR it
         was (``Workspace.commit_prs``). Its own (judged from its PRs), another live run's, or
@@ -4439,13 +4443,22 @@ class ClaudeRunner:
         where = f"{slug}:{e.branch}"
         heads: tuple[tuple[int, str], ...] = ()
         unreadable = ""
-        default = await self._default_branch(slug, secrets)
-        # a commit off the default branch lists only open PRs: whose merge it was is unknown
-        if e.after != "?" and default is not None and e.branch == default:
+        if slug not in defaults:
+            defaults[slug] = await self._default_branch(slug, secrets)
+        default = defaults[slug]
+        # a commit off the default branch lists only open PRs: whose merge it was is unknown.
+        # What can't be told is audited (not failed: Resonant's own merges are the same bot).
+        if default is None:
+            unreadable = "its default branch couldn't be read"
+        elif e.after == "?":
+            unreadable = "GitHub gave no merge commit"
+        elif e.branch == default:
             try:
                 heads = await self.workspace.commit_prs(slug, e.after, secrets)
             except RunnerError as err:
                 unreadable = _clip(clean_external(str(err)), 120)
+            if not heads and not unreadable:
+                unreadable = "GitHub listed no PR for it"
         with atomic(self.conn):
             audit(self.conn, "run.scratch_merge_seen", run=run.code, at=where[:200],
                   prs=",".join(str(n) for n, _ in heads)[:100],
@@ -4533,9 +4546,9 @@ class ClaudeRunner:
             why.append(f"it merged {some(scan.merged)} itself")
         if scan.wrong_base:
             set_alert(self.conn, run.code,
-                      f"⚠ {run.code} merged {some(scan.wrong_base)}, not its repo's default "
+                      f"⚠ {run.code} took {some(scan.wrong_base)}: not its repo's default "
                       "branch.")  # fmt: skip
-            why.append(f"it merged {some(scan.wrong_base)}, not into the default branch")
+            why.append(f"its PRs went to a branch that isn't the default ({some(scan.wrong_base)})")
         if scan.foreign:
             set_alert(self.conn, run.code,
                       f"⚠ {run.code} merged {some(scan.foreign)}, which isn't its own PR. "

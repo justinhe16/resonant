@@ -658,9 +658,7 @@ async def test_with_merge_a_merge_into_another_branch_fails(h: Harness) -> None:
     await h.drain()
     run = h.run()
     assert run.status == "failed"
-    assert "it merged own/proj#12 (into develop), not into the default branch" in (
-        run.failure or ""
-    )
+    assert "isn't the default (own/proj#12 (merged into develop))" in (run.failure or "")
 
 
 async def test_with_merge_a_merge_before_green_is_a_warning(h: Harness) -> None:
@@ -694,7 +692,7 @@ async def test_with_merge_an_auto_merge_into_another_branch_is_turned_off(h: Har
     await start_merging(h)
     await h.drain()
     run = h.run()
-    assert run.status == "failed" and "(into release/x), not into the default branch" in (
+    assert run.status == "failed" and "(own/proj#12 (auto-merge into release/x))" in (
         run.failure or ""
     )
     [off] = h.gh_calls("merge")
