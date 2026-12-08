@@ -233,6 +233,9 @@ elif args[:1] == ["api"]:
             found["protection"] = {"required_status_checks": {
                 "contexts": json.loads(text("required.json", "[]"))}}
         print(json.dumps(found))
+    elif "/commits/" in args[1] and args[1].endswith("/pulls"):  # PER-366: a commit's PRs
+        print(text("commit-pulls-" + args[1].split("/commits/")[1][:-len("/pulls")] + ".json",
+                   "[]"))
     elif "/activity" in args[1]:
         if rc("activity_rc"):
             sys.exit(rc("activity_rc"))

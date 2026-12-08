@@ -176,6 +176,7 @@ from resonant.runner.workspace import (
     NoChanges,
     Prepared,
     PrHead,
+    RefEvent,
     RunnerError,
     SetupFailed,
     SetupGap,
@@ -484,18 +485,28 @@ SCRATCH_WRITE_PROMPT = (
     "{prefix}<topic>`, where <default> is the repo's default branch (`gh repo view "
     "<owner/name> --json defaultBranchRef -q .defaultBranchRef.name`). One branch and one pull "
     "request per repo. Push only to new branches whose names start with {prefix}: never to a "
-    "default branch, a pull request's branch or anyone else's branch, never force-push, and "
-    "never merge a pull request. Resonant checks every push after you finish: any other push "
-    "fails the run. If gh or git fails with an authentication error, run it again. Don't "
-    "change git config or the credential files. Do what is asked, and end with a 1-5 line "
+    "default branch, a pull request's branch or anyone else's branch, {merging}. Resonant "
+    "checks every push after you finish: any other push fails the run. If gh or git fails "
+    "with an authentication error, run it again. Don't change git config or the credential "
+    "files. Do what is asked, and end with a 1-5 line "
     "summary of what you did, the pull requests you opened (their links), what you found and "
     "anything left undone: it is what the owner reads."
 )
 REVIEW_REPOS_SHOWN = 30  # the review prompt names at most this many repos
 REVIEW_TOKEN_NOTE = "No GitHub review token for this run: "  # noqa: S105  # end-text line
+# PER-366: what SCRATCH_WRITE_PROMPT says about merging: never, or (``start_run``'s ``merge``)
+# its own PRs only, into the default branch, once CI is green
+SCRATCH_NO_MERGE = "never force-push, and never merge a pull request"
+SCRATCH_OWN_MERGE = (
+    "never force-push, and never merge anyone else's pull request. Merge your own pull "
+    "requests only when your ask or the skill you run says to, and only once their CI is "
+    "green (`gh pr checks <number> -R <owner/name> --watch`): into the repo's default branch, "
+    "with `gh pr merge <number> -R <owner/name> --squash`"
+)
 SCRATCH_TOKEN_NOTE = "No GitHub token for this run: "  # noqa: S105  # PER-366, ``write``'s
 NO_PUSH_NOTE = "This run couldn't push: "  # PER-366: ``write`` fell back to the review token
 LATE_CHECK_S = 120.0  # PER-366: an ended run's push check, at most
+SCRATCH_MERGE_KEY = "scratch_merge"  # PER-366: checkpoint: started with merge (own PRs only)
 SCRATCH_PUSH_KEY = "scratch_push"  # PER-366: checkpoint: the repos a write token covered
 WORKER_PROMPT = (
     "\n\nYou can reach the owner with the `resonant` command on your PATH (plain-text replies). "
@@ -752,6 +763,12 @@ class _ScratchScan:
     merged: list[str] = field(default_factory=list[str])
     auto: list[tuple[str, int]] = field(default_factory=list[tuple[str, int]])
     opened: list[runs.OpenedPr] = field(default_factory=list[runs.OpenedPr])
+    # merge mode (``start_run``'s ``merge``): an own PR merged anywhere but its repo's default
+    # branch, someone else's PR merged by the bot (any mode), and own PRs merged while their
+    # checks weren't green (a ⚠ line, not a failure)
+    wrong_base: list[str] = field(default_factory=list[str])
+    foreign: list[str] = field(default_factory=list[str])
+    unchecked: list[str] = field(default_factory=list[str])
 
 
 # --- code-built replies --------------------------------------------------------------------
@@ -761,6 +778,15 @@ def own_prefix(code: str) -> str:
     """PER-366: the branch prefix a run's own branches start with (``resonant/r21-``), as
     ``workspace.branch_name`` makes them."""
     return f"resonant/{code.lower()}-"
+
+
+def _opened_text(o: runs.OpenedPr) -> str:
+    """PER-366: a scratch run's PR in its end text: the URL, and the merge commit once merged."""
+    if not o.merged:
+        return o.url
+    if o.merged == "?":
+        return f"{o.url} (merged)"
+    return f"{o.url} (merged: https://github.com/{o.repo}/commit/{o.merged[:12]})"
 
 
 def merge_ask_line(prs: Sequence[runs.OpenedPr]) -> str:
@@ -962,12 +988,18 @@ def _end_parts(
             )
             return head, [], said
         case "done" if run.opened_prs:  # PER-366: a run with no repo that opened PRs
-            urls = ", ".join(o.url for o in run.opened_prs[:OPENED_SHOWN])
+            urls = ", ".join(_opened_text(o) for o in run.opened_prs[:OPENED_SHOWN])
             more = len(run.opened_prs) - OPENED_SHOWN
             urls += f" and {more} more" if more > 0 else ""
             prs = _plural(len(run.opened_prs), "PR")
-            head = f"{who} finished in {took} and opened {prs}: {urls}"
-            return head, [merge_ask_line(run.opened_prs)], said
+            done = sum(1 for o in run.opened_prs if o.merged)
+            did = f"opened {prs}" + (
+                "" if not done else " and merged them" if done == len(run.opened_prs)
+                else f" and merged {done}"
+            )  # fmt: skip
+            head = f"{who} finished in {took} and {did}: {urls}"
+            waiting = [o for o in run.opened_prs if not o.merged]
+            return head, [merge_ask_line(waiting)] if waiting else [], said
         case "done":  # a run with no repo: Claude's summary is the answer
             return (
                 f"{who} finished in {took}" + (f": {run.summary}" if run.summary else "."),
@@ -1999,6 +2031,8 @@ class ClaudeRunner:
             gap = self.workspace.no_clone_gap(found)
             return Refused(gap.owner_text, gap)
         auto_merge = merge and found is not None and found.mode == "push" and local is None
+        # PER-366: a run with no repo that can push may merge its own PRs when asked to
+        scratch_merge = merge and found is None and self.cfg.scratch_github == "write"
         repo = "" if found is None else found.name
         run = runs.create(
             self.conn,
@@ -2029,6 +2063,7 @@ class ClaudeRunner:
                 "run": run.code,
                 "title": f"run {run.code} · {repo or 'no repo'}",
                 **({"merge": True} if auto_merge else {}),
+                **({SCRATCH_MERGE_KEY: True} if scratch_merge else {}),
                 **({"local": local} if local is not None else {}),
                 **({"job": job.job, "origin": "scheduled"} if job is not None else {}),
                 **({"announce": True} if announce else {}),
@@ -3352,8 +3387,9 @@ class ClaudeRunner:
             repos = self._review_repos.get(run.code) if self._tokens.get(run.code) else None
             if repos and run.code in self._write_runs:  # PER-366
                 return SCRATCH_WRITE_PROMPT.format(
-                    repos=_repo_list(repos), prefix=own_prefix(run.code)
-                )
+                    repos=_repo_list(repos), prefix=own_prefix(run.code),
+                    merging=SCRATCH_OWN_MERGE if self._scratch_merges(run) else SCRATCH_NO_MERGE,
+                )  # fmt: skip
             if repos:
                 return SCRATCH_REVIEW_PROMPT.format(repos=_repo_list(repos))
             return SCRATCH_PROMPT
@@ -4238,7 +4274,9 @@ class ClaudeRunner:
         way (failed, timed out, stopped) is checked too, alert only
         (:meth:`_check_scratch_late`)."""
         self._check_stop(run.code)
-        scan = await self._scan_scratch(run, self._scratch_repos(w.task.checkpoint), w.secrets)
+        merge = w.task.checkpoint.get(SCRATCH_MERGE_KEY) is True
+        repos = self._scratch_repos(w.task.checkpoint)
+        scan = await self._scan_scratch(run, repos, w.secrets, merge=merge)
         self._scratch_checked.add(run.code)  # read: an end that fails from here won't rescan
         runs.update(self.conn, run.code, opened_prs=scan.opened)
         with atomic(self.conn):
@@ -4252,6 +4290,11 @@ class ClaudeRunner:
         with atomic(self.conn):
             audit(self.conn, "run.done", run=run.code, prs=len(scan.opened))
         return self._must_get(run.code)
+
+    def _scratch_merges(self, run: Run) -> bool:
+        """PER-366: the scratch run was started with ``merge`` (it may merge its own PRs)."""
+        task = task_store.get_task(self.conn, run.task_id) if run.task_id else None
+        return task is not None and task.checkpoint.get(SCRATCH_MERGE_KEY) is True
 
     @staticmethod
     def _scratch_repos(checkpoint: Mapping[str, Any]) -> list[str]:
@@ -4275,7 +4318,8 @@ class ClaudeRunner:
         try:
             async with asyncio.timeout(LATE_CHECK_S):
                 secrets = await load_runner_secrets(self.secrets, claude=False)
-                scan = await self._scan_scratch(run, repos, secrets)
+                merge = task is not None and task.checkpoint.get(SCRATCH_MERGE_KEY) is True
+                scan = await self._scan_scratch(run, repos, secrets, merge=merge)
                 runs.update(self.conn, run.code, opened_prs=scan.opened)
                 await self._scratch_warn(run, scan, secrets)
         except Exception as e:  # an ended run's text goes out whatever went wrong here
@@ -4289,7 +4333,7 @@ class ClaudeRunner:
                       f"Look at {', '.join(repos[:4])}.")  # fmt: skip
 
     async def _scan_scratch(
-        self, run: Run, repos: Sequence[str], secrets: RunnerSecrets
+        self, run: Run, repos: Sequence[str], secrets: RunnerSecrets, *, merge: bool = False
     ) -> _ScratchScan:
         """PER-366: the push guard's reading. Each repo's activity feed for the App's bot since
         the run started: this run's own ``resonant/<code>-…`` branches may be pushed, created
@@ -4297,7 +4341,14 @@ class ClaudeRunner:
         branch, a PR run's PR branch, in its repo) are that run's; PR merges are only audited
         (Resonant merges other runs' PRs as the same bot). Anything else is ``outside``, any
         force-push is ``forced``. Then the PRs of its own branches, each merged or set to
-        auto-merge (``merged``) or not. Raises ``RunnerError`` when it can't be read."""
+        auto-merge (``merged``) or not. Raises ``RunnerError`` when it can't be read.
+
+        ``merge`` (``start_run``'s, kept as ``checkpoint.scratch_merge``): its own PRs merged
+        into their repo's default branch are fine (recorded with the merge commit; one merged
+        while its checks weren't green by the merge gate's rules is ``unchecked``, a ⚠ line),
+        and so is auto-merge into it; into any other branch is ``wrong_base``. Either way a PR
+        merge by the bot whose PR is neither its own nor another live run's, nor merged
+        through the github extension's merge_pr in the window, is ``foreign``."""
         if self.app is None:
             raise RunnerError("couldn't check what it pushed: runner.github_app isn't set up")
         try:
@@ -4309,6 +4360,7 @@ class ClaudeRunner:
         others, exact = self._others_branches(run.code, since)
         scan = _ScratchScan(repos=len(repos))
         own: dict[str, list[str]] = {}
+        merges: list[tuple[str, RefEvent]] = []
         for slug in repos:
             for e in await self.workspace.ref_activity(slug, secrets, actor=bot, since=since):
                 where = f"{slug}:{e.branch}"
@@ -4320,24 +4372,88 @@ class ClaudeRunner:
                         if e.branch not in branches:
                             branches.append(e.branch)
                     continue
-                if e.kind in MERGE_KINDS:
-                    with atomic(self.conn):
-                        audit(self.conn, "run.scratch_merge_seen", run=run.code, at=where[:200])
+                if e.kind in MERGE_KINDS:  # the ref is the branch merged into: whose PR, below
+                    merges.append((slug, e))
                     continue
                 if e.branch.startswith(others) or (slug.lower(), e.branch) in exact:
                     continue  # another run's branch, pushed by that run
                 (scan.forced if e.kind == "force_push" else scan.outside).append(where)
         scan.branches = sum(len(b) for b in own.values())
+        for slug, e in merges:
+            await self._scratch_merge_event(run, slug, e, secrets, scan, since=since,
+                                            prefix=prefix, others=others, exact=exact)  # fmt: skip
+        defaults: dict[str, str | None] = {}
         for slug, branches in own.items():
             for branch in branches:
                 for pr in await self.workspace.branch_prs(slug, branch, secrets):
-                    if pr.state.upper() == "MERGED":
-                        scan.merged.append(f"{slug}#{pr.number}")
-                    elif pr.auto_merge and pr.state.upper() == "OPEN":
+                    ref = f"{slug}#{pr.number}"
+                    state = pr.state.upper()
+                    into_default = False
+                    if merge and (state == "MERGED" or (state == "OPEN" and pr.auto_merge)):
+                        if slug not in defaults:
+                            defaults[slug] = await self._default_branch(slug, secrets)
+                        into_default = defaults[slug] is not None and pr.base == defaults[slug]
+                        if not into_default:
+                            scan.wrong_base.append(f"{ref} (into {clean_external(pr.base)[:60]})")
+                    merged_sha: str | None = None
+                    if state == "MERGED" and into_default:
+                        merged_sha = pr.merge_commit or "?"
+                        gate = await self.workspace.pr_gate(slug, pr.number, secrets, base=pr.base)
+                        if gate.word != "green":
+                            scan.unchecked.append(
+                                f"{ref} ({gate.why if gate.blocking else gate.word})"
+                            )
+                    elif state == "MERGED" and not merge:
+                        scan.merged.append(ref)
+                    elif state == "OPEN" and pr.auto_merge and not merge:
                         scan.auto.append((slug, pr.number))
-                    scan.opened.append(runs.OpenedPr(slug, pr.number, pr.url))
+                    scan.opened.append(runs.OpenedPr(slug, pr.number, pr.url, merged_sha))
         scan.opened.sort(key=lambda o: (o.repo.lower(), o.number))
         return scan
+
+    async def _default_branch(self, slug: str, secrets: RunnerSecrets) -> str | None:
+        """PER-366: a repo's default branch: the registry's base, else GitHub's."""
+        for repo in repo_store.list_all(self.conn):
+            if repo.slug.lower() == slug.lower():
+                return repo.base
+        return await self.workspace.default_branch(slug, secrets)
+
+    async def _scratch_merge_event(
+        self, run: Run, slug: str, e: RefEvent, secrets: RunnerSecrets, scan: _ScratchScan,
+        *, since: datetime, prefix: str, others: tuple[str, ...], exact: set[tuple[str, str]],
+    ) -> None:  # fmt: skip
+        """PER-366: a PR merge by the App's bot in a covered repo during the run: whose PR it
+        was (``Workspace.commit_prs``). Its own (judged from its PRs), another live run's, or
+        one merged through the github extension's merge_pr in the window (a person asked) is
+        audited only; anyone else's is ``foreign``. A merge whose commit or PR GitHub doesn't
+        give is audited only."""
+        where = f"{slug}:{e.branch}"
+        heads: tuple[tuple[int, str], ...] = ()
+        if e.after != "?":
+            heads = await self.workspace.commit_prs(slug, e.after, secrets)
+        with atomic(self.conn):
+            audit(self.conn, "run.scratch_merge_seen", run=run.code, at=where[:200],
+                  prs=",".join(str(n) for n, _ in heads)[:100])  # fmt: skip
+        for number, head in heads:
+            if head.startswith(prefix) or head.startswith(others) or (slug.lower(), head) in exact:
+                continue
+            if self._extension_merged(slug, number, since):
+                continue
+            scan.foreign.append(f"{slug}#{number}")
+
+    def _extension_merged(self, slug: str, number: int, since: datetime) -> bool:
+        """PER-366: whether the github extension's merge_pr (or merge_pr_anyway) was called on
+        ``slug``'s PR ``number`` since ``since`` (a person's "merge #N", not a worker's)."""
+        rows = self.conn.execute(
+            "SELECT detail FROM audit_log WHERE at >= ? AND tool LIKE 'merge_pr%'",
+            (iso(since),),
+        ).fetchall()
+        name = slug.lower().rpartition("/")[2]
+        for (detail,) in rows:
+            text = str(detail).lower()
+            if name in text and re.search(rf"\b{number}\b", text):
+                return True
+        return False
 
     async def _scratch_warn(
         self, run: Run, scan: _ScratchScan, secrets: RunnerSecrets
@@ -4345,7 +4461,12 @@ class ClaudeRunner:
         """PER-366: what the push guard caught, as ⚠ lines (said in the end text) and an audit
         row; an auto-merge the run turned on is turned off. Returns why the run fails, or None
         when it is clean."""
-        if not (scan.outside or scan.forced or scan.merged or scan.auto):
+        if scan.unchecked:  # PER-366: allowed to merge, but before its checks were green
+            set_alert(self.conn, run.code,
+                      f"⚠ {run.code} merged {', '.join(scan.unchecked[:4])} before its checks "
+                      "were green.")  # fmt: skip
+        if not (scan.outside or scan.forced or scan.merged or scan.auto or scan.wrong_base
+                or scan.foreign):  # fmt: skip
             return None
 
         def some(items: Sequence[str]) -> str:
@@ -4356,7 +4477,8 @@ class ClaudeRunner:
         with atomic(self.conn):
             audit(self.conn, "run.scratch_push_refused", run=run.code,
                   outside=some(scan.outside), forced=some(scan.forced),
-                  merged=some(scan.merged), auto=some(autos))  # fmt: skip
+                  merged=some(scan.merged), auto=some(autos),
+                  wrong_base=some(scan.wrong_base), foreign=some(scan.foreign))  # fmt: skip
         why: list[str] = []
         if scan.outside:
             set_alert(self.conn, run.code,
@@ -4372,6 +4494,16 @@ class ClaudeRunner:
                       f"⚠ {run.code} merged {some(scan.merged)} itself, so none of Resonant's "
                       "checks ran on it.")  # fmt: skip
             why.append(f"it merged {some(scan.merged)} itself")
+        if scan.wrong_base:
+            set_alert(self.conn, run.code,
+                      f"⚠ {run.code} merged {some(scan.wrong_base)}, not its repo's default "
+                      "branch.")  # fmt: skip
+            why.append(f"it merged {some(scan.wrong_base)}, not into the default branch")
+        if scan.foreign:
+            set_alert(self.conn, run.code,
+                      f"⚠ {run.code} merged {some(scan.foreign)}, which isn't its own PR. "
+                      "Look at it now.")  # fmt: skip
+            why.append(f"it merged {some(scan.foreign)}, which isn't its own PR")
         if scan.auto:
             off = [
                 await self.workspace.disable_auto_merge(slug, n, secrets) for slug, n in scan.auto

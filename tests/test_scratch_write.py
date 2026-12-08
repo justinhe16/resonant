@@ -490,3 +490,148 @@ async def test_an_unexpected_error_in_the_late_check_still_sends_the_end_text(
     await h.drain()
     [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
     assert "⚠ R1 could push, and what it pushed couldn't be checked (odd feed)" in text
+
+
+# --- merge mode (start_run's merge: robot-surf-fan across repos) -------------------------------
+
+SHA = "e1" * 20
+
+
+def merged_event(sha: str = SHA) -> dict[str, Any]:
+    return event("main", "pr_merge") | {"after": sha}
+
+
+def commit_pulls(h: Harness, sha: str, *heads: tuple[int, str]) -> None:
+    pulls = [{"number": n, "head": {"ref": head}} for n, head in heads]
+    (h.gh_dir / f"commit-pulls-{sha}.json").write_text(json.dumps(pulls))
+
+
+async def start_merging(h: Harness) -> None:
+    res = await h.runner.start_run(None, ASK, "owner", merge=True, report="now")
+    assert isinstance(res, claude_mod.Started), res
+
+
+async def test_with_merge_its_own_prs_merged_into_the_default_branch_are_fine(
+    h: Harness,
+) -> None:
+    """robot-surf-fan merges each wave: a run started with merge may merge its own PRs into
+    the default branch once green. They are listed as merged (with the merge commit); the one
+    it didn't merge still gets the "say 'merge #N'" line."""
+    feed(h, "own/proj", event(OWN), merged_event())
+    feed(h, "own/web", event(OWN))
+    commit_pulls(h, SHA, (12, OWN))
+    opened_pr(h, "own/proj", 12, state="MERGED", mergeCommit={"oid": SHA})
+    opened_pr(h, "own/web", 7)
+    (h.gh_dir / "repos.json").write_text(json.dumps({"own/web": {"default_branch": "main"}}))
+    await start_merging(h)
+    await h.drain()
+    run = h.run()
+    assert run.status == "done", run.failure
+    assert [(o.ref, o.merged) for o in run.opened_prs] == [
+        ("own/proj#12", SHA),
+        ("own/web#7", None),
+    ]
+    prompt = prompt_of(h)
+    assert claude_mod.SCRATCH_OWN_MERGE in prompt and "never merge a pull request" not in prompt
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "opened 2 PRs and merged 1: https://github.com/own/proj/pull/12 (merged: " in text
+    assert f"https://github.com/own/proj/commit/{SHA[:12]})" in text
+    assert "say 'merge #7' (own/web) and I will." in text and "'merge #12'" not in text
+    assert "⚠" not in text and h.gh_calls("merge") == []
+
+
+async def test_with_merge_all_merged_needs_no_merge_line(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN), merged_event())
+    commit_pulls(h, SHA, (12, OWN))
+    opened_pr(h, "own/proj", 12, state="MERGED", mergeCommit={"oid": SHA})
+    await start_merging(h)
+    await h.drain()
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "opened 1 PR and merged them:" in text and "say 'merge" not in text
+
+
+async def test_with_merge_someone_elses_pr_merged_fails_the_run(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN), merged_event())
+    commit_pulls(h, SHA, (40, "feature/someone"))
+    opened_pr(h, "own/proj", 12)
+    await start_merging(h)
+    await h.drain()
+    run = h.run()
+    assert run.status == "failed"
+    assert "it merged own/proj#40, which isn't its own PR" in (run.failure or "")
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "⚠ R1 merged own/proj#40, which isn't its own PR. Look at it now." in text
+
+
+async def test_someone_elses_pr_merged_fails_without_merge_too(h: Harness) -> None:
+    feed(h, "own/proj", merged_event())
+    commit_pulls(h, SHA, (40, "feature/someone"))
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    assert "which isn't its own PR" in (h.run().failure or "")
+
+
+async def test_a_merge_through_the_github_extension_isnt_the_runs(h: Harness) -> None:
+    """A person's "merge #40" through the github extension's merge_pr is the same bot."""
+    h.conn.execute(
+        "INSERT INTO audit_log (at, action, extension, tool, detail) VALUES (?, 'tool_call',"
+        " 'github', 'merge_pr', ?)",
+        (datetime.now(UTC).isoformat(), json.dumps({"args": {"repo": "own/proj", "number": 40}})),
+    )
+    feed(h, "own/proj", merged_event())
+    commit_pulls(h, SHA, (40, "feature/someone"))
+    await start_merging(h)
+    await h.drain()
+    assert h.run().status == "done", h.run().failure
+
+
+async def test_without_merge_its_own_pr_merged_still_fails(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN), merged_event())
+    commit_pulls(h, SHA, (12, OWN))
+    opened_pr(h, "own/proj", 12, state="MERGED", mergeCommit={"oid": SHA})
+    await h.start(None, ASK)  # type: ignore[arg-type]
+    await h.drain()
+    run = h.run()
+    assert run.status == "failed" and "it merged own/proj#12 itself" in (run.failure or "")
+    assert claude_mod.SCRATCH_NO_MERGE in prompt_of(h)
+
+
+async def test_with_merge_a_merge_into_another_branch_fails(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN))
+    opened_pr(h, "own/proj", 12, state="MERGED", baseRefName="develop",
+              mergeCommit={"oid": SHA})  # fmt: skip
+    await start_merging(h)
+    await h.drain()
+    run = h.run()
+    assert run.status == "failed"
+    assert "it merged own/proj#12 (into develop), not into the default branch" in (
+        run.failure or ""
+    )
+
+
+async def test_with_merge_a_merge_before_green_is_a_warning(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN))
+    opened_pr(h, "own/proj", 12, state="MERGED", mergeCommit={"oid": SHA})
+    (h.gh_dir / "checks_rc").write_text("1")  # red
+    await start_merging(h)
+    await h.drain()
+    run = h.run()
+    assert run.status == "done" and run.opened_prs[0].merged == SHA
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "⚠ R1 merged own/proj#12 (" in text and "before its checks were green." in text
+
+
+async def test_with_merge_its_own_auto_merge_is_left_on(h: Harness) -> None:
+    feed(h, "own/proj", event(OWN))
+    opened_pr(h, "own/proj", 12, autoMergeRequest={"mergeMethod": "SQUASH"})
+    await start_merging(h)
+    await h.drain()
+    assert h.run().status == "done" and h.gh_calls("merge") == []
+
+
+async def test_merge_on_a_scratch_run_needs_write(tmp_path: Path, db: sqlite3.Connection) -> None:
+    h = review_world(tmp_path, db)  # review: merge isn't kept for a run that can't push
+    await start_merging(h)
+    await h.drain()
+    row = db.execute("SELECT checkpoint FROM tasks WHERE id = ?", (h.run().task_id,)).fetchone()
+    assert claude_mod.SCRATCH_MERGE_KEY not in json.loads(row["checkpoint"])
