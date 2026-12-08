@@ -60,7 +60,9 @@ class OpenedPr:
     repo: str
     number: int
     url: str
-    merged: str | None = None  # the merge commit, when a run allowed to merge merged it
+    # the merge commit when a run allowed to merge merged it ("?": GitHub didn't give it), or
+    # "auto": auto-merge is on into the default branch (GitHub merges it once checks pass)
+    merged: str | None = None
 
     @property
     def ref(self) -> str:

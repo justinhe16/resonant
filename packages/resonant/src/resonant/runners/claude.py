@@ -784,6 +784,8 @@ def _opened_text(o: runs.OpenedPr) -> str:
     """PER-366: a scratch run's PR in its end text: the URL, and the merge commit once merged."""
     if not o.merged:
         return o.url
+    if o.merged == "auto":  # GitHub merges it once its required checks pass
+        return f"{o.url} (auto-merge on)"
     if o.merged == "?":
         return f"{o.url} (merged)"
     return f"{o.url} (merged: https://github.com/{o.repo}/commit/{o.merged[:12]})"
@@ -992,9 +994,10 @@ def _end_parts(
             more = len(run.opened_prs) - OPENED_SHOWN
             urls += f" and {more} more" if more > 0 else ""
             prs = _plural(len(run.opened_prs), "PR")
-            done = sum(1 for o in run.opened_prs if o.merged)
+            done = sum(1 for o in run.opened_prs if o.merged and o.merged != "auto")
+            whole = "it" if done == 1 else "them"
             did = f"opened {prs}" + (
-                "" if not done else " and merged them" if done == len(run.opened_prs)
+                "" if not done else f" and merged {whole}" if done == len(run.opened_prs)
                 else f" and merged {done}"
             )  # fmt: skip
             head = f"{who} finished in {took} and {did}: {urls}"
@@ -4392,7 +4395,9 @@ class ClaudeRunner:
                     if merge and (state == "MERGED" or (state == "OPEN" and pr.auto_merge)):
                         if slug not in defaults:
                             defaults[slug] = await self._default_branch(slug, secrets)
-                        into_default = defaults[slug] is not None and pr.base == defaults[slug]
+                        if defaults[slug] is None:  # GitHub didn't say: can't be shown clean
+                            raise RunnerError(f"couldn't read {slug}'s default branch")
+                        into_default = pr.base == defaults[slug]
                         if not into_default:
                             scan.wrong_base.append(f"{ref} (into {clean_external(pr.base)[:60]})")
                     merged_sha: str | None = None
@@ -4400,23 +4405,27 @@ class ClaudeRunner:
                         merged_sha = pr.merge_commit or "?"
                         gate = await self.workspace.pr_gate(slug, pr.number, secrets, base=pr.base)
                         if gate.word != "green":
-                            scan.unchecked.append(
-                                f"{ref} ({gate.why if gate.blocking else gate.word})"
-                            )
+                            why = gate.why if gate.blocking else f"checks {gate.word}"
+                            scan.unchecked.append(f"{ref} ({why})")
                     elif state == "MERGED" and not merge:
                         scan.merged.append(ref)
-                    elif state == "OPEN" and pr.auto_merge and not merge:
-                        scan.auto.append((slug, pr.number))
+                    elif state == "OPEN" and pr.auto_merge and not into_default:
+                        scan.auto.append((slug, pr.number))  # turned off (wrong base, or no merge)
+                    if state == "OPEN" and pr.auto_merge and into_default:
+                        merged_sha = "auto"  # GitHub merges it once its required checks pass
                     scan.opened.append(runs.OpenedPr(slug, pr.number, pr.url, merged_sha))
         scan.opened.sort(key=lambda o: (o.repo.lower(), o.number))
         return scan
 
     async def _default_branch(self, slug: str, secrets: RunnerSecrets) -> str | None:
-        """PER-366: a repo's default branch: the registry's base, else GitHub's."""
+        """PER-366: a repo's default branch: GitHub's, else (GitHub didn't say) the registry's
+        base for a registered repo, else None."""
+        if (found := await self.workspace.default_branch(slug, secrets)) is not None:
+            return found
         for repo in repo_store.list_all(self.conn):
             if repo.slug.lower() == slug.lower():
                 return repo.base
-        return await self.workspace.default_branch(slug, secrets)
+        return None
 
     async def _scratch_merge_event(
         self, run: Run, slug: str, e: RefEvent, secrets: RunnerSecrets, scan: _ScratchScan,
@@ -4429,29 +4438,57 @@ class ClaudeRunner:
         give is audited only."""
         where = f"{slug}:{e.branch}"
         heads: tuple[tuple[int, str], ...] = ()
-        if e.after != "?":
-            heads = await self.workspace.commit_prs(slug, e.after, secrets)
+        unreadable = ""
+        default = await self._default_branch(slug, secrets)
+        # a commit off the default branch lists only open PRs: whose merge it was is unknown
+        if e.after != "?" and default is not None and e.branch == default:
+            try:
+                heads = await self.workspace.commit_prs(slug, e.after, secrets)
+            except RunnerError as err:
+                unreadable = _clip(clean_external(str(err)), 120)
         with atomic(self.conn):
             audit(self.conn, "run.scratch_merge_seen", run=run.code, at=where[:200],
-                  prs=",".join(str(n) for n, _ in heads)[:100])  # fmt: skip
+                  prs=",".join(str(n) for n, _ in heads)[:100],
+                  unreadable=unreadable or None)  # fmt: skip
         for number, head in heads:
             if head.startswith(prefix) or head.startswith(others) or (slug.lower(), head) in exact:
                 continue
-            if self._extension_merged(slug, number, since):
+            if self._system_branch(slug, head, run.code) or self._extension_merged(
+                slug, number, since
+            ):
                 continue
             scan.foreign.append(f"{slug}#{number}")
 
+    def _system_branch(self, slug: str, head: str, code: str) -> bool:
+        """PER-366: whether ``head`` in ``slug`` is another run's, of any age: a
+        ``resonant/r<n>-…`` branch of another run, or a PR run's PR branch there (the owner's
+        ``/merge`` of an older run's PR is the same bot)."""
+        m = re.match(r"resonant/(r\d+)-", head)
+        if m is not None and m.group(1) != code.lower():
+            return runs.get(self.conn, m.group(1).upper()) is not None
+        for repo in repo_store.list_all(self.conn):
+            if repo.slug.lower() == slug.lower():
+                row = self.conn.execute(
+                    "SELECT 1 FROM runs WHERE repo = ? AND pr_head = ? LIMIT 1", (repo.name, head)
+                ).fetchone()
+                return row is not None
+        return False
+
     def _extension_merged(self, slug: str, number: int, since: datetime) -> bool:
-        """PER-366: whether the github extension's merge_pr (or merge_pr_anyway) was called on
-        ``slug``'s PR ``number`` since ``since`` (a person's "merge #N", not a worker's)."""
+        """PER-366: whether the gate allowed the github extension's merge_pr (or
+        merge_pr_anyway) on ``slug``'s PR ``number`` since ``since``: a person's "merge #N"
+        (an approval's resume is evaluated again, Allow, when it runs)."""
         rows = self.conn.execute(
-            "SELECT detail FROM audit_log WHERE at >= ? AND tool LIKE 'merge_pr%'",
+            "SELECT json_extract(detail, '$.args.repo'), json_extract(detail, '$.args.number')"
+            " FROM audit_log WHERE action = 'gate.evaluate' AND decision = 'Allow'"
+            " AND extension = 'github' AND tool IN ('merge_pr', 'merge_pr_anyway') AND at >= ?",
             (iso(since),),
         ).fetchall()
-        name = slug.lower().rpartition("/")[2]
-        for (detail,) in rows:
-            text = str(detail).lower()
-            if name in text and re.search(rf"\b{number}\b", text):
+        want = slug.lower()
+        for repo, n in rows:
+            name = str(repo or "").lower().strip()
+            same = name == want or ("/" not in name and name == want.rpartition("/")[2])
+            if same and str(n).strip().lstrip("#") == str(number):
                 return True
         return False
 
@@ -4463,7 +4500,7 @@ class ClaudeRunner:
         when it is clean."""
         if scan.unchecked:  # PER-366: allowed to merge, but before its checks were green
             set_alert(self.conn, run.code,
-                      f"⚠ {run.code} merged {', '.join(scan.unchecked[:4])} before its checks "
+                      f"⚠ {run.code} merged {', '.join(scan.unchecked[:4])}, before its checks "
                       "were green.")  # fmt: skip
         if not (scan.outside or scan.forced or scan.merged or scan.auto or scan.wrong_base
                 or scan.foreign):  # fmt: skip
