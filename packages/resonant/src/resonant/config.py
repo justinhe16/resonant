@@ -1023,7 +1023,7 @@ class RunnerConfig(_Section):
     max_run_dir_mb: int = Field(default=5000, ge=100)
     min_free_disk_mb: int = Field(default=10240, ge=0)
     max_cache_gb: int = Field(default=20, ge=1)
-    max_minutes: int = Field(default=45, ge=1, le=600)
+    max_minutes: int = Field(default=45, ge=1, le=720)
     max_budget_usd: float | None = Field(default=None, gt=0)
     # How long a worker's `resonant ask` (or a `resonant check` that asks the owner) stays
     # open. After it the session resumes with "no answer from the owner" (EM-3, D3).
