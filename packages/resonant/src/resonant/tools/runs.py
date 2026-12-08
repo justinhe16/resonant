@@ -522,6 +522,7 @@ def run_json(run: Run, question: str | None = None) -> dict[str, Any]:
         "pr_number": run.pr_number,
         "pr_url": run.pr_url,
         "on_pr": run.on_pr,
+        "opened_prs": [o.url for o in run.opened_prs],  # PER-366: a run with no repo's PRs
         "files_changed": run.files_changed,
         "flagged_paths": list(run.flagged_paths),
         "summary": _clip(run.summary, TEXT_MAX),

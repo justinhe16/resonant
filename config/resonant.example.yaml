@@ -217,9 +217,12 @@ pulse:
 #                                       #   its thread (brain.voice; code-built on any trouble), no
 #                                       #   "Along the way" line there (see config/team.example.yaml)
 #   github_app: {app_id: 123456, installation_id: 12345678}   # public IDs; key: Keychain runner/github_app_key
-#   scratch_github: none                # PER-363: none | review. review: a run with no repo gets one App token
+#   scratch_github: none                # PER-363: none | review | write. review: a run with no repo gets one App token
 #                                       #   for your registered and linked repos (read code and CI, post PR
 #                                       #   reviews and comments; no push, workflows or admin), revoked at its end
+#                                       # PER-366: write: that token plus contents write, so a cross-repo run
+#                                       #   pushes its own new resonant/rN-… branches and opens one PR per repo
+#                                       #   (any other push or a force-push fails the run; it never merges)
 #   code_dir: ~/code                    # checkouts; worktrees in .worktrees/<name>/R<n>, scratch in .scratch/R<n>
 #   work_dir: ~/resonant-runs           # run dirs (the session's tmp, credentials; its home under thin)
 #   cache_dir: ~/resonant-runs/.cache   # package caches shared between runs

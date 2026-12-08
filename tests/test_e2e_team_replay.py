@@ -32,6 +32,10 @@ acting out a plan through the real MCP relay. ``runner.update_voice`` stays ``te
    findings for …") see the thread, the review verdict included; "address the findings" is
    one run per PR on that PR's branch (``pr``), "fix and merge" adds ``merge``, and new work
    with no PR in play still opens its own PR.
+10. PER-366, the 2026-12-06 thread: "fix X across demo and web" (the repos named) is one run
+   per repo, the second started from the first's ``follow_up``; "investigate X across all the
+   repos and open PRs if needed" (the work is cross-repo) is one scratch run, which with
+   ``scratch_github: write`` pushes its own branches and opens a PR per repo with no one asked.
 """
 
 from __future__ import annotations
@@ -54,7 +58,7 @@ from test_ext_app_secrets import FAKE_GH, GITHUB
 from test_runner_claude import until
 
 from resonant.brain import guard
-from resonant.config import DEFAULT_READ_DENY, ChannelsConfig
+from resonant.config import DEFAULT_READ_DENY, ChannelsConfig, RunnerRepo
 from resonant.daemon import Daemon
 from resonant.e2e import FakeChannel
 from resonant.e2e.extensions import install_fixture
@@ -257,16 +261,23 @@ async def team(
     reply_guard: str = "strict",
     ack_after_s: float = 8.0,
     scratch_github: str = "none",
+    more_repos: tuple[str, ...] = (),
 ) -> AsyncGenerator[Team]:
     """The team-shaped daemon (see the module docstring), stopped on exit. ``ack_after_s``:
-    ``brain.claude_session.ack_after_s`` (when a slow turn's ``On it.`` is due)."""
+    ``brain.claude_session.ack_after_s`` (when a slow turn's ``On it.`` is due).
+    ``more_repos`` (PER-366): more registered repos (``own/<name>``; the fake clones them all
+    from the one demo remote)."""
     w = make_world(tmp_path, home, chat, mp, scenario=scenario)
     (home / "principals.yaml").write_text(TEAM)
     s = w.settings
+    repos = dict(s.runner.repos)
+    for name in more_repos:
+        repos[name] = RunnerRepo(remote=f"github.com/own/{name}", allow_github_changes=False)
     w.settings = s.model_copy(update={
         "channels": ChannelsConfig(),  # Slack only
         "gate": s.gate.model_copy(update={"tainted_writes": "allow"}),
-        "runner": s.runner.model_copy(update={"scratch_github": scratch_github}),  # PER-363
+        "runner": s.runner.model_copy(update={"scratch_github": scratch_github,  # PER-363
+                                              "repos": repos}),
         "extensions": s.extensions.model_copy(
             update={"secret_sources": {"github/token": "github_app"}}),
     })  # fmt: skip
@@ -814,3 +825,106 @@ async def test_fix_and_merge_sets_merge_and_new_work_opens_its_own_pr(
                     "the new-work reply")  # fmt: skip
         r4 = c.runs()[-1]
         assert r4.code == "R4" and not r4.on_pr and r4.pr_number is None
+
+
+# --- 10. PER-366: multi-repo runs can push ------------------------------------------------------
+
+BOT = "resonant-runner[bot]"
+
+
+def bot_push(branch: str) -> dict[str, Any]:
+    from datetime import UTC, datetime
+
+    return {
+        "after": "ab" * 20, "before": "0" * 40, "ref": f"refs/heads/{branch}",
+        "activity_type": "push", "actor": {"login": BOT},
+        "timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }  # fmt: skip
+
+
+async def test_known_repos_are_one_run_per_repo_chained_by_follow_up(
+    tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "Fix the referral links across demo and web": both repos are named, so the rule makes
+    it one run per repo: demo (the api) first, and web started from its follow_up; no run
+    without a repo, nobody asked anything."""
+    api_ask = "Fix the referral links in the api."
+    web_ask = "Fix the referral links in the web app, against the api's new fields."
+    follow = f"Then start_run on web: {web_ask}"
+    reply = "Fixing the referral links in demo now (R1), then web (it needs the api's change)."
+    then = "R1 is done; started R2 on web."
+    async with team(tmp_path, resonant_home, chat, monkeypatch, scenario="scratch",
+                    scratch_github="write", more_repos=("web",)) as c:  # fmt: skip
+        c.claude(
+            calls=[{"name": "start_run", "args": {"repo": REPO, "ask": api_ask,
+                                                  "report": "now", "follow_up": follow}}],
+            answer=reply,
+            turns=[{"when": "You asked yourself to do this when it ended", "answer": then,
+                    "calls": [{"name": "start_run", "args": {"repo": "web", "ask": web_ask,
+                                                             "report": "now"}}]}],
+        )  # fmt: skip
+        where = thread(70)
+        said = await c.ask(BOB, "fix the referral links across demo and web", where,
+                           lambda s: any(t.startswith(reply) for t in s), "the reply")  # fmt: skip
+        assert said[0].startswith(reply)
+        no_noise(said)
+        system = c.seen()["argv"][c.seen()["argv"].index("--append-system-prompt") + 1]
+        assert ask_mod.REPOS_RULE in system
+        await until(lambda: len(c.runs()) == 2, 60, "the web run")
+        first, second = c.runs()
+        assert (first.repo, second.repo) == (REPO, "web")
+        assert not first.scratch and not second.scratch
+        assert first.follow_up == follow
+        assert c.conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0
+
+
+async def test_unknown_repos_are_one_scratch_run_that_pushes_and_opens_a_pr_per_repo(
+    tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-06: R21 (no repo, three repos, "open one PR per repo") got the review token,
+    `git push` was refused, and it asked the owner to "grant-write", which core can't do. Now,
+    with ``scratch_github: write``, the run's token can push: it pushed its own
+    resonant/r1-… branch in each repo and opened a PR in each, the guard found nothing else,
+    and the end text in the thread lists both PRs with how to merge them. Nobody was asked."""
+    ask = (
+        "Investigate why referral links break across the repos; fix it where it breaks and "
+        "open one PR per repo."
+    )
+    reply = "Looking into the referral links across the repos now (R1); I'll post the PRs here."
+    async with team(tmp_path, resonant_home, chat, monkeypatch, scenario="scratch",
+                    scratch_github="write", more_repos=("web",)) as c:  # fmt: skip
+        for slug in (f"own/{REPO}", "own/web"):
+            c.w.api.add_repo(slug)
+        branch = "resonant/r1-referral-links"
+        for slug in (f"own/{REPO}", "own/web"):
+            (c.w.gh_dir / f"activity-{slug.replace('/', '_')}.json").write_text(
+                json.dumps([bot_push(branch)])
+            )
+        (c.w.gh_dir / "prs.json").write_text(json.dumps([
+            {"number": n, "url": f"https://github.com/{slug}/pull/{n}", "repo": slug,
+             "headRefName": branch, "headRefOid": "cd" * 20, "baseRefName": "main",
+             "state": "OPEN", "isCrossRepository": False, "changedFiles": 1}
+            for slug, n in ((f"own/{REPO}", 31), ("own/web", 32))
+        ]))  # fmt: skip
+        c.claude(calls=[{"name": "start_run", "args": {"ask": ask, "report": "now"}}],
+                 answer=reply)  # fmt: skip
+        where = thread(71)
+        said = await c.ask(BOB, "investigate the referral links across all the repos and open "
+                                "PRs if needed", where,
+                           lambda s: any(t.startswith(reply) for t in s), "the reply")  # fmt: skip
+        no_noise(said)
+        (run,) = c.runs()
+        assert run.scratch and run.repo == ""
+        await until(lambda: any("opened 2 PRs" in t for t in c.said(where)), 60, "the end text")
+        run = runs_store.get(c.conn, "R1")  # type: ignore[assignment]
+        assert run is not None and run.status == "done", run
+        assert [o.ref for o in run.opened_prs] == [f"own/{REPO}#31", "own/web#32"]
+        mint = c.w.api.mints[-1]
+        assert sorted(mint["repositories"]) == [REPO, "web"]
+        assert mint["permissions"]["contents"] == "write"
+        assert "workflows" not in mint["permissions"]  # both repos: allow_github_changes off
+        assert mint["token"] in c.w.api.revoked
+        [end] = [t for t in c.said(where) if "opened 2 PRs" in t]
+        assert f"https://github.com/own/{REPO}/pull/31" in end
+        assert f"say 'merge #31' (own/{REPO}) or 'merge #32' (own/web) and I will." in end
+        assert c.conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0

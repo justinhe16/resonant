@@ -28,6 +28,12 @@ protection changes), and valid for an hour. Workflows is left out when the repo'
   PR reviews and comments; no contents write, no workflows, no admin). A permission the
   installation wasn't granted (GET ``/app/installations/{id}``) is left out of the request
   and named in the result, so a mint never fails over an optional one (``checks``).
+- PER-366: ``mint_review(..., write=True)`` is ``runner.scratch_github: write``:
+  ``SCRATCH_WRITE`` (``REVIEW`` plus ``contents: write``) over the same repos, and
+  ``workflows: write`` only when every covered repo allows GitHub changes. Never admin. The
+  same intersection with the installation's grant; without ``contents: write`` or
+  ``pull_requests: write`` it falls back to the review token and says why
+  (``ReviewToken.fallback``).
 
 Errors name the HTTP status and GitHub's own message, never a token, a key or a response
 body.
@@ -84,6 +90,14 @@ REVIEW = {
     "statuses": "read",
 }
 REVIEW_ESSENTIAL = ("contents", "pull_requests")  # without these a review run can't review
+# PER-366: a scratch run's write token: the review token plus pushing (new branches only, by
+# the runner's push guard; a token can't be scoped to a branch). ``workflows: write`` is added
+# only when every covered repo allows GitHub changes. Never admin.
+SCRATCH_WRITE: dict[str, str] = {**REVIEW, "contents": "write"}
+SCRATCH_WRITE_ESSENTIAL = (
+    "contents",
+    "pull_requests",
+)  # at SCRATCH_WRITE's level, else the review token
 MAX_PAGES = 10  # installation repos listed, 100 a page
 MAX_TOKEN_REPOS = 500  # GitHub's cap on the repositories one token may name
 
@@ -166,6 +180,10 @@ class ReviewToken:
     token: InstallationToken
     repos: tuple[str, ...]
     dropped: tuple[str, ...] = ()
+    # PER-366: a write token (``SCRATCH_WRITE``, it can push); asked for write and given the
+    # review token instead, ``fallback`` says why (the installation lacks an essential one)
+    write: bool = False
+    fallback: str | None = None
 
 
 _LEVEL = {"none": 0, "read": 1, "write": 2, "admin": 3}
@@ -353,27 +371,46 @@ class GitHubApp:
             raise GitHubAppError(_why("reading the GitHub App's installation", resp, ""))
         return {"metadata": "read", **_granted(_json(resp))}
 
-    async def mint_review(self, slugs: Iterable[str]) -> ReviewToken:
+    async def mint_review(
+        self, slugs: Iterable[str], *, write: bool = False, workflows: Iterable[str] = ()
+    ) -> ReviewToken:
         """PER-363: one token for every repo in ``slugs`` (``owner/name``) the installation
         can see, with ``REVIEW`` less what the installation wasn't granted. Raises
         ``GitHubAppError`` when the installation lacks an essential permission
         (``REVIEW_ESSENTIAL``), sees none of ``slugs``, or GitHub's reply isn't exactly that
-        (revoked and refused, as in ``check_grant``)."""
+        (revoked and refused, as in ``check_grant``).
+
+        PER-366: ``write`` asks for ``SCRATCH_WRITE`` instead (it can push), plus
+        ``workflows: write`` when every covered repo is in ``workflows`` (the repos that allow
+        GitHub changes). An installation without ``SCRATCH_WRITE_ESSENTIAL`` at write gets the
+        review token, with ``fallback`` saying why; a missing ``workflows`` is only left out."""
         granted = await self.installation_permissions()
-        wanted = {
-            perm: level
-            for perm, level in REVIEW.items()
-            if _LEVEL.get(granted.get(perm, "none"), 0) >= _LEVEL[level]
-        }
+
+        def has(perm: str, level: str) -> bool:
+            return _LEVEL.get(granted.get(perm, "none"), 0) >= _LEVEL[level]
+
+        fallback: str | None = None
+        if write:
+            missing = [p for p in SCRATCH_WRITE_ESSENTIAL if not has(p, SCRATCH_WRITE[p])]
+            if missing:
+                fallback = "the GitHub App lacks " + ", ".join(f"{p}: write" for p in missing)
+                write = False
+        asked: dict[str, str] = {**(SCRATCH_WRITE if write else REVIEW)}
+        wanted: dict[str, str] = {perm: level for perm, level in asked.items() if has(perm, level)}
         for perm in REVIEW_ESSENTIAL:
             if perm not in wanted:
                 raise GitHubAppError(f"the GitHub App lacks {perm}: {REVIEW[perm]}")
-        dropped = tuple(sorted(set(REVIEW) - set(wanted)))
         visible = {slug.lower(): slug for slug in await self.installation_repos()}
         repos = tuple(sorted({visible[s.lower()] for s in slugs if s.lower() in visible}))
         if not repos:
             raise GitHubAppError("the GitHub App can't see any of this instance's repos")
         repos = repos[:MAX_TOKEN_REPOS]
+        allowed = {slug.lower() for slug in workflows}
+        if write and all(slug.lower() in allowed for slug in repos):
+            asked["workflows"] = "write"  # every covered repo allows GitHub changes
+            if has("workflows", "write"):
+                wanted["workflows"] = "write"
+        dropped = tuple(sorted(set(asked) - set(wanted)))
         names = [slug.partition("/")[2] for slug in repos]
         jwt = await self._jwt()
         url = f"{self._base}/app/installations/{self.cfg.installation_id}/access_tokens"
@@ -391,7 +428,7 @@ class GitHubApp:
                 await self.revoke(token)
             raise GitHubAppError(f"GitHub's review token was refused: {problem}")
         minted = InstallationToken(token, expires if isinstance(expires, str) else "")
-        return ReviewToken(minted, repos, dropped)
+        return ReviewToken(minted, repos, dropped, write=write, fallback=fallback)
 
     async def ready(self) -> bool:
         """Whether the App's key is in the store (by name; no value is read). A store that
