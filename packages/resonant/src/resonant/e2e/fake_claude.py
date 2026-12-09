@@ -48,7 +48,8 @@ approval back, ``runners/continuation.py``) takes the next plan of the top-level
 a restart goes on with the next), else an empty answer (Claude ended without one, so
 Resonant's code-built text goes out instead, as before PER-321).
 
-``--notes DIR`` writes ``session.json`` after each turn: the argv, the prompt (this turn's
+``--notes DIR`` writes ``session.json`` after each turn (and appends it to ``session.jsonl``,
+one line per turn): the argv, the prompt (this turn's
 message), the MCP tool list and every call's result text (what Claude saw), plus in a session
 the session id, ``resumed``, the pid and every message so far, for tests to check (an
 approval code must never be in it). Standard library only.
@@ -300,18 +301,20 @@ class Fake:
     def notes(self, **extra: Any) -> None:
         if self.a.notes:
             path = os.path.join(self.a.notes, "session.json")
+            # PER-291: which Claude config dir the session was given (a path, no secret)
+            note = {
+                "argv": sys.argv[1:],
+                "tools": self.listed,
+                "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
+                **extra,
+            }
             with open(path + ".tmp", "w") as f:  # atomic: a test may read it mid-turn
-                # PER-291: which Claude config dir the session was given (a path, no secret)
-                json.dump(
-                    {
-                        "argv": sys.argv[1:],
-                        "tools": self.listed,
-                        "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"),
-                        **extra,
-                    },
-                    f,
-                )
+                json.dump(note, f)
             os.replace(path + ".tmp", path)
+            # PER-367: every turn, in order, so a test can pick the turn it means by its
+            # prompt (another turn, e.g. a run's follow-up, may have landed since)
+            with open(path + "l", "a") as f:
+                f.write(json.dumps(note) + "\n")
 
     def close(self) -> None:
         for server in self.servers.values():
