@@ -6,6 +6,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path, PurePath
 from typing import cast
@@ -149,6 +150,26 @@ def _audit(event: str, args: tuple[object, ...]) -> None:
 sys.addaudithook(_audit)
 
 from resonant.store.db import open_db  # noqa: E402  (after the hook: it sees every import)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """PER-368: ``TEST_SHARD=k/n`` keeps only shard ``k`` of ``n`` (CI runs three). Each test
+    goes to ``crc32(node id) % n``: deterministic on every xdist worker and every runner, and
+    the shards partition the suite exactly (CI checks their counts add up to the whole)."""
+    spec = os.environ.get("TEST_SHARD")
+    if not spec:
+        return
+    k, n = (int(part) for part in spec.split("/"))
+    if not 1 <= k <= n:
+        raise pytest.UsageError(f"TEST_SHARD={spec}: want k/n with 1 <= k <= n")
+    keep: list[pytest.Item] = []
+    drop: list[pytest.Item] = []
+    for item in items:
+        shard = zlib.crc32(item.nodeid.encode()) % n + 1
+        (keep if shard == k else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
 
 
 @pytest.fixture(autouse=True)

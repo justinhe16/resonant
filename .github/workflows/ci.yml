@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's older run; runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   secrets:
     runs-on: ubuntu-latest
@@ -35,16 +40,54 @@ jobs:
       - run: bash -n scripts/*.sh
       - run: shellcheck scripts/*.sh
 
-  test:
-    runs-on: macos-latest
+  lint:
+    # pyright type-checks as Darwin wherever it runs (pythonPlatform in pyproject.toml).
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
       - run: uv sync --locked
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run pyright
-      - run: uv run pytest -q
+
+  pytest:
+    # The suite needs macOS (launchd, Keychain, macOS paths). Three shards, each in parallel
+    # with xdist; TEST_SHARD picks a test by a hash of its node id (tests/conftest.py).
+    name: pytest (${{ matrix.shard }}/3)
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: the shards together are the whole suite
+        if: matrix.shard == 1
+        run: |
+          count() { uv run pytest --collect-only -q -p no:cacheprovider | tail -1 | cut -d' ' -f1 | cut -d/ -f1; }
+          total="$(TEST_SHARD= count)"
+          sum=0
+          for k in 1 2 3; do n="$(TEST_SHARD=$k/3 count)"; echo "shard $k/3: $n"; sum=$((sum + n)); done
+          echo "shards: $sum, whole suite: $total"
+          test "$sum" -eq "$total"
+      - run: uv run pytest -q -n auto
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/3
+
+  test:
+    # One stable check name over the shards.
+    if: always()
+    needs: [pytest]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.pytest.result }}" = success
 
   supabase-sql:
     # The relay migration on a real Postgres (the runner image ships the server binaries).
@@ -86,7 +129,7 @@ jobs:
   relay:
     # Builds the Fly image from the repo root and smoke-tests it: generated config.json,
     # security headers, /healthz, and no secret values in its logs. Never deploys.
-    # (The relay's unit tests run in the test job with the rest of pytest.)
+    # (The relay's unit tests run in the pytest shards with the rest of the suite.)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

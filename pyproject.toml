@@ -15,6 +15,7 @@ dev = [
     "ruff>=0.8",
     "types-psutil>=6.0",
     "types-jsonschema>=4.23",
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.uv]
@@ -49,6 +50,7 @@ known-first-party = ["resonant", "resonant_sdk", "resonant_relay"]
 include = ["packages", "scripts", "tests", "relay"]
 extraPaths = ["relay"]
 pythonVersion = "3.12"
+pythonPlatform = "Darwin"  # the lint job runs on Linux; type-check as the Mac the code runs on
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false
 
