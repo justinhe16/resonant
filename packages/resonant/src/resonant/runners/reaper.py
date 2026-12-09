@@ -115,7 +115,9 @@ def _marked(t: Target) -> list[psutil.Process]:
                 cwd = os.path.realpath(proc.cwd())
                 if cwd == run_dir or cwd.startswith(run_dir + os.sep):
                     out.append(proc)
-        except (psutil.Error, OSError):
+        except (psutil.Error, OSError, SystemError):
+            # SystemError: psutil's macOS ``proc_environ`` on a process that is exiting can
+            # raise it (wrapping EPERM from KERN_PROCARGS2) instead of AccessDenied (PER-368).
             continue
     return out
 

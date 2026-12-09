@@ -1436,6 +1436,41 @@ time.sleep(600)
     assert not reaper.alive(target)
 
 
+def test_the_marker_scan_skips_a_process_whose_env_cant_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PER-368: psutil on macOS can raise SystemError (not AccessDenied) for the env of a
+    process that is exiting; the machine-wide scan skips it rather than failing the run."""
+
+    class Exiting:
+        pid = -2
+
+        def uids(self) -> Any:
+            return SimpleNamespace(real=os.getuid())
+
+        def status(self) -> str:
+            return psutil.STATUS_RUNNING
+
+        def is_running(self) -> bool:
+            return True
+
+        def environ(self) -> dict[str, str]:
+            raise SystemError(
+                "<built-in function proc_environ> returned a result with an error set"
+            )
+
+    class Marked(Exiting):
+        pid = -3
+
+        def environ(self) -> dict[str, str]:
+            return {reaper.MARKER_ENV: "m"}
+
+    procs: list[Any] = [Exiting(), Marked()]
+    monkeypatch.setattr(psutil, "process_iter", lambda: iter(procs))
+    target = Target(None, None, None, marker="m")
+    assert [p.pid for p in reaper._marked(target)] == [-3]  # pyright: ignore[reportPrivateUsage]
+
+
 async def test_reap_finds_a_sampled_child_after_its_parent_exits(tmp_path: Path) -> None:
     """The leader's tree is sampled while it runs; a child that setsid-ed and lost its parent
     can then still be found without any marker."""
