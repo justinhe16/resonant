@@ -4,6 +4,7 @@ fresh budget, finishing on its branch with a PR; and every refusal."""
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 from pathlib import Path
@@ -589,3 +590,79 @@ async def test_a_start_line_is_never_said_a_day_after_the_run_started(
     assert [t for t in h.chan.texts() if t.startswith("On it")] == [
         "On it: starting R1 (fix the flaky test)."
     ]
+
+
+# --- PER-369: the instructions file and a scratch run's marks ----------------------------------
+
+
+async def stopped_with_rules(
+    tmp_path: Path, db: sqlite3.Connection, rules: str
+) -> tuple[Harness, str, Path]:
+    """A run that started with ``rules`` as its instructions file and hit the time limit."""
+    h = build(tmp_path, db, scenario="hang", max_session_s=1)
+    path = tmp_path / "worker-rules.md"
+    path.write_text(rules)
+    h.runner.cfg = h.cfg.model_copy(update={"instructions_file": path})
+    code = await h.start()
+    await h.drain()
+    run = h.run(code)
+    assert run.status == "failed" and limit_of(run.failure) == "time"
+    return h, code, path
+
+
+def checkpoint_of(h: Harness, code: str) -> dict[str, Any]:
+    task = task_store.get_task(h.conn, cast(str, h.run(code).task_id))
+    assert task is not None
+    return task.checkpoint
+
+
+async def test_a_continue_sends_the_instructions_when_they_changed(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    h, code, path = await stopped_with_rules(tmp_path, db, "Old rule: open one PR per repo.")
+    started = checkpoint_of(h, code)[claude_mod.INSTRUCTIONS_SHA_KEY]
+    assert isinstance(started, str) and len(started) == 16
+    path.write_text("New rule: one PR per ticket.")
+    assert isinstance(await h.runner.continue_run(code), Continued)
+    prompt = h.run(code).resume_prompt or ""
+    assert prompt.startswith(CONTINUE_HEAD)  # still read as a continue's first turn
+    assert "instructions changed since this run started" in prompt
+    assert prompt.endswith("New rule: one PR per ticket.") and "Old rule" not in prompt
+    now = checkpoint_of(h, code)[claude_mod.INSTRUCTIONS_SHA_KEY]
+    assert now != started  # a second continue compares with the rules it was sent
+    await h.drain()
+    assert "New rule: one PR per ticket." in last_prompt(h, code)["prompt"]
+    assert isinstance(await h.runner.continue_run(code), Continued)
+    assert "instructions changed" not in (h.run(code).resume_prompt or "")
+    await h.drain()
+
+
+async def test_a_continue_leaves_unchanged_instructions_out(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    h, code, _ = await stopped_with_rules(tmp_path, db, "Same rule throughout.")
+    assert isinstance(await h.runner.continue_run(code), Continued)
+    prompt = h.run(code).resume_prompt or ""
+    assert prompt.startswith(CONTINUE_HEAD) and "instructions changed" not in prompt
+    assert "Same rule throughout." not in prompt
+    await h.drain()
+
+
+async def test_a_continue_keeps_a_scratch_runs_merge_and_push_marks(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    """PER-369: without them a continued fan that merges its own PRs fails the push guard."""
+    h = build(tmp_path, db, scenario="hang", max_session_s=1)
+    code = await h.start()
+    await h.drain()
+    task_id = cast(str, h.run(code).task_id)
+    old = checkpoint_of(h, code) | {
+        claude_mod.SCRATCH_MERGE_KEY: True,
+        claude_mod.SCRATCH_PUSH_KEY: ["acme/api", "acme/ios"],
+    }
+    db.execute("UPDATE tasks SET checkpoint = ? WHERE id = ?", (json.dumps(old), task_id))
+    assert isinstance(await h.runner.continue_run(code), Continued)
+    now = checkpoint_of(h, code)
+    assert now[claude_mod.SCRATCH_MERGE_KEY] is True
+    assert now[claude_mod.SCRATCH_PUSH_KEY] == ["acme/api", "acme/ios"]
+    await h.drain()

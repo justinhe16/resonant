@@ -12,6 +12,7 @@ import base64
 import json
 import time
 from functools import cache
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -64,6 +65,9 @@ class FakeGitHubApi:
         self.account = "own"  # the installation's account: mint replies carry owner/name
         self.requests: list[tuple[str, str]] = []  # (method, path)
         self.issued = 0
+        # PER-369: each mint's token -> its permissions, as JSON, for the fake ``gh`` (another
+        # process) to answer like GitHub does when a token lacks a permission a field needs
+        self.grants_file: Path | None = None
         # PER-327: the repos the installation can see, ``owner/name`` (lowercased) -> the REST
         # ``repos/{owner}/{name}`` reply; ``workflows`` -> {file name: text}. A mint asking for
         # a name not here is GitHub's 422. None: every name mints (the runner tests' default).
@@ -183,6 +187,11 @@ class FakeGitHubApi:
                 }
             )
             self.live.add(token)
+            if self.grants_file is not None:
+                found = self.grants_file
+                grants: dict[str, Any] = json.loads(found.read_text()) if found.exists() else {}
+                grants[token] = body.get("permissions") or {}
+                self.grants_file.write_text(json.dumps(grants))
             reply: dict[str, Any] = {
                 "token": token,
                 "expires_at": "2099-01-01T00:00:00Z",

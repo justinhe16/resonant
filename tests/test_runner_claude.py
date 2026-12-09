@@ -146,6 +146,16 @@ def rc(name):
     return int(open(p).read()) if os.path.exists(p) else 0
 def keep(pr, keys):
     return {k: pr[k] for k in keys.split(",") if k in pr}
+# PER-369: an App token (its grants from the fake App's mints) can't read a commit object
+# without contents read: GitHub answers a PR's mergeCommit with an integration error
+_grants = os.path.join(d, "grants.json")
+_granted = json.load(open(_grants)).get(hosts_token) if os.path.exists(_grants) else None
+if (_granted is not None and args[:1] == ["pr"] and "--json" in args
+        and "mergeCommit" in opt("--json").split(",")
+        and _granted.get("contents") not in ("read", "write")):
+    print("GraphQL: Resource not accessible by integration "
+          "(repository.pullRequests.nodes.0.mergeCommit)", file=sys.stderr)
+    sys.exit(1)
 if args[:2] == ["pr", "list"]:
     state = opt("--state") if "--state" in args else "open"
     # PER-366: a PR with a "repo" is listed only for that --repo (a scratch run's PRs)
@@ -510,6 +520,7 @@ def build(
         keychain.items[CLAUDE_TOKEN_REF] = CLAUDE_TOKEN
         keychain.items[GITHUB_APP_KEY_REF] = private_pem_one_line()
     api = FakeGitHubApi()
+    api.grants_file = gh_dir / "grants.json"
     assert cfg.github_app is not None
     app = GitHubApp(cfg.github_app, SecretStore(keychain), transport=api.transport(), backoff_s=0)
 

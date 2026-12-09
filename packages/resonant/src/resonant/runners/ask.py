@@ -115,7 +115,7 @@ import sqlite3
 import stat
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -142,7 +142,7 @@ from resonant.brain.history import (
 )
 from resonant.brain.text import drop_pending_asks, flat
 from resonant.config import DEFAULT_READ_DENY, AskClaudeConfig, ClaudeSessionConfig, Settings
-from resonant.gate.codes import mask_codes
+from resonant.gate.codes import mask_live_codes
 from resonant.gate.shell import ASK_RULES, READ_RULES, TOOL_WRITE
 from resonant.gate.summary import plain_line
 from resonant.gateway.channel import (
@@ -919,18 +919,20 @@ def cfg_writes(cfg: AskClaudeConfig) -> list[str]:
 _LINE_SEPS = "\u2028\u2029"  # Unicode line and paragraph separators: never a second line
 
 
-def answer_text(text: str, redactor: Redactor, limit: int) -> str:
+def answer_text(text: str, redactor: Redactor, limit: int, *, live: Collection[str] = ()) -> str:
     """Claude's answer as the requester sees it: redacted, normalised, control, bidi and
-    zero-width characters dropped (newlines kept, at most one blank line), approval-code
-    look-alikes masked, clipped. No prefix (PER-256: one voice); it goes out under an
-    ``ask:`` dedupe key, which is what marks it as Claude's text."""
+    zero-width characters dropped (newlines kept, at most one blank line), approval codes
+    masked (PER-369: one of ``live``, the pending codes, or one in an approval context; a
+    ticket's section label like ``A3`` is kept), clipped. No prefix (PER-256: one voice); it
+    goes out under an ``ask:`` dedupe key, which is what marks it as Claude's text."""
     flat = unicodedata.normalize("NFKC", text)  # first: a fullwidth secret is a secret
     flat = redactor.text(flat)
     kept = "".join(
         c if c == "\n" or (unicodedata.category(c)[0] != "C" and c not in _LINE_SEPS) else " "
         for c in flat
     )
-    kept = mask_codes(redactor.text(kept))  # again: a dropped character could split a secret
+    # again: a dropped character could split a secret
+    kept = mask_live_codes(redactor.text(kept), live)
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in kept.split("\n")]
     body = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     if len(body) > max(limit, 1):
@@ -939,7 +941,13 @@ def answer_text(text: str, redactor: Redactor, limit: int) -> str:
 
 
 def with_reports(
-    reply: str | None, text: str, reports: Sequence[str], redactor: Redactor, limit: int
+    reply: str | None,
+    text: str,
+    reports: Sequence[str],
+    redactor: Redactor,
+    limit: int,
+    *,
+    live: Collection[str] = (),
 ) -> str:
     """The reply: ``reply`` (a code-built refusal) or Claude's ``text`` as ``answer_text``
     makes it, then the code-built report line of every change that ran in the session (the
@@ -948,7 +956,7 @@ def with_reports(
     block = "\n".join(lines)
     room = limit - (len(block) + 1 if block else 0)
     if reply is None:
-        body = answer_text(text, redactor, max(room, 20))
+        body = answer_text(text, redactor, max(room, 20), live=live)
     else:
         body = reply if len(reply) <= max(room, 1) else reply[: max(room, 2) - 1] + "…"
     return f"{body}\n{block}" if block else body
@@ -1854,7 +1862,8 @@ class AskRunner:
         answered = status == "answered"
         reply = with_reports(None if answered else text, text,
                              lines(text if answered else None), redactor,
-                             self.cfg.reply_max_chars)  # fmt: skip
+                             self.cfg.reply_max_chars,
+                             live=ap.pending_codes(self.conn))  # fmt: skip
         held: str | None = None
         says_it = bridge is not None and short_note(reply) and self._prompt_says_it(task, bridge)
         if pending and says_it:

@@ -82,9 +82,18 @@ def test_from_text(text: str, words: int, want: str | None) -> None:
     assert tt.from_text(text, words) == want
 
 
-def test_approval_code_shapes_are_masked_in_text_titles() -> None:
-    assert tt.from_text("approve d7 and K4 now") == "Approve [code] and [code] now"
+def test_approval_codes_are_masked_in_text_titles() -> None:
+    """PER-369: a pending code, or one in an approval context, is masked; nothing else."""
+    assert tt.from_text("approve d7 and K4 now") == "Approve [code] and K4 now"
+    assert tt.from_text("approve d7 and K4 now", live={"K4"}) == "Approve [code] and [code] now"
     assert tt.from_text("fix PER-279 for R11 and A1") == "Fix PER-279 for R11 and A1"  # not codes
+
+
+def test_ticket_section_labels_are_not_approval_codes() -> None:
+    """PER-369: a ticket's section ids (A3, A7) aren't approval codes."""
+    assert tt.from_text("A3 Metrics wiring") == "A3 Metrics wiring"
+    assert tt.from_text("A7 (ACME-12) is blocked") == "A7 (ACME-12) is blocked"
+    assert tt.from_text("A3 Metrics wiring", live={"A3"}) == "[code] Metrics wiring"
 
 
 def test_link_userinfo_never_reaches_a_title() -> None:

@@ -151,8 +151,10 @@ GH_TIMEOUT_S = 120.0
 # PER-334: what each of the daemon's own GitHub calls asks the App for when the daemon has no
 # token (``metadata: read`` is always added): the least that call needs.
 APP_READ = {"contents": "read"}  # the mirror's fetches, the base branch, its activity
-APP_PRS = {"pull_requests": "read"}  # finding and reading the PR
-APP_PR_FILES = {"contents": "read", "pull_requests": "read"}  # the add-CI PR's files
+APP_PRS = {"pull_requests": "read"}  # finding and reading the PR (its scalar fields only)
+# A PR's files or a commit object (PER-369: a merged PR's ``mergeCommit`` is one; GitHub
+# answers it "Resource not accessible by integration" without contents read)
+APP_PR_FILES = {"contents": "read", "pull_requests": "read"}
 APP_CI = {"pull_requests": "read", "checks": "read", "statuses": "read", "actions": "read"}
 
 
@@ -1865,7 +1867,7 @@ class Workspace:
             ["pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json",
              "number,url,state,baseRefName,headRefOid,isCrossRepository,changedFiles,"
              "autoMergeRequest,mergeCommit"],
-            secrets, app=(slug, APP_PRS),
+            secrets, app=(slug, APP_PR_FILES),  # PER-369: mergeCommit needs contents read
         )  # fmt: skip
         if listed.returncode != 0:
             raise RunnerError(f"gh pr list failed for {slug}: {listed.stderr[-120:]}")
