@@ -658,7 +658,6 @@ async def test_a_run_with_no_repo_works_in_a_scratch_dir(
     res = await h.runner.start_run(None, "how full is the disk?", "owner", report="now")
     assert isinstance(res, Started) and res.repo == ""
     assert res.text.startswith("On it: R1 · no repo (scratch dir). Up to")
-    assert isinstance(await h.runner.start_run("  ", "and now?", "owner"), Started)
     await h.drain()
     run = h.run("R1")
     scratch = h.cfg.code_dir / ".scratch" / "R1"
@@ -682,6 +681,12 @@ async def test_a_run_with_no_repo_works_in_a_scratch_dir(
     assert text.startswith("R1 (how full is the disk?) finished in ") and text.endswith(
         ": Checked the disk: 80% full, the biggest dir is ~/Downloads."
     )
+    # a blank repo is no repo too; started only now (PER-367): a run still going when R1
+    # ended would add "Still working on R2" to R1's end text, by when the fake ended
+    again = await h.runner.start_run("  ", "and now?", "owner")
+    assert isinstance(again, Started) and again.repo == ""
+    await h.drain()
+    assert h.run("R2").scratch and h.run("R2").status == "done"
     assert not h.checkout().exists() and h.branches() == ["main"]
     # cleanup after keep_days removes the scratch dir
     runs_store.update(db, "R1", ended_at=utcnow() - timedelta(days=8))

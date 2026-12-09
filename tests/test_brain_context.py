@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -448,8 +448,20 @@ def test_a_told_run_moves_from_news_to_already_told(
     assert "<known>" not in other and "owner told" not in other
 
 
-def test_known_notes_skip_approvals_and_running_runs(db: sqlite3.Connection) -> None:
-    now = utcnow()
+@pytest.mark.parametrize(
+    ("told", "says"),
+    [
+        (datetime(2026, 12, 8, 12, 0, tzinfo=UTC), "told 12:00"),
+        # PER-367: told 23:58, read 00:00 the next day: the date is part of it
+        (datetime(2026, 12, 8, 23, 58, tzinfo=UTC), "told Dec 8 23:58"),
+    ],
+)
+def test_known_notes_skip_approvals_and_running_runs(
+    db: sqlite3.Connection, told: datetime, says: str
+) -> None:
+    """A fixed clock: on the real one, a run within two minutes of midnight UTC read the
+    other day's form (PER-367)."""
+    now = told
     for key, title, clear in (
         ("approval/a1", "Merge PR #1?", False),
         ("run/r9", "R9 running", False),
@@ -459,7 +471,7 @@ def test_known_notes_skip_approvals_and_running_runs(db: sqlite3.Connection) -> 
         pulse_store.mark_told(db, [item], now)
     pulse_store.mark_acked(db, now + timedelta(minutes=1), now + timedelta(minutes=1))
     notes = known_notes(db, owner=True, now=now + timedelta(minutes=2), tz="UTC")
-    assert notes == [f"R8 failed (told {now:%H:%M}; they replied)"]
+    assert notes == [f"R8 failed ({says}; they replied)"]
     assert known_notes(db, owner=False, now=now, tz="UTC") == []
 
 
