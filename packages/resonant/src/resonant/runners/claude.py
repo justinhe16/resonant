@@ -82,7 +82,15 @@ import sqlite3
 import sys
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -351,6 +359,14 @@ CONTINUE_PROMPT = (
     "instructions say (for a repo you can push: commit, push, open the pull request and check "
     "its CI). If it is already done, make sure that is so, then give the closing summary."
 )
+# PER-369: a continue resumes the old Claude session, whose history was made under the
+# instructions file as it was when the run started. When the file changed since, the current
+# text follows the continue prompt (after it: ``_turn_prompt`` knows a continue by its head).
+CONTINUE_RULES = (
+    "\n\nYour worker instructions changed since this run started. These are the current "
+    "ones; where they differ from what you followed before, follow these:\n\n{text}"
+)
+INSTRUCTIONS_SHA_KEY = "instructions_sha"  # checkpoint: the file's sha at the first session
 CONTINUE_TIDY = (
     " First delete build outputs, caches and downloads you don't need, so the disk isn't the "
     "wall again."
@@ -510,6 +526,9 @@ NO_PUSH_NOTE = "This run couldn't push: "  # PER-366: ``write`` fell back to the
 LATE_CHECK_S = 120.0  # PER-366: an ended run's push check, at most
 SCRATCH_MERGE_KEY = "scratch_merge"  # PER-366: checkpoint: started with merge (own PRs only)
 SCRATCH_PUSH_KEY = "scratch_push"  # PER-366: checkpoint: the repos a write token covered
+# What a continued run's new task keeps of its old checkpoint (PER-344). PER-369: a scratch
+# run's merge and push marks too, or a continued fan that merges its own PRs is failed for it.
+CONTINUE_CARRIED = ("merge", "local", "job", "origin", SCRATCH_MERGE_KEY, SCRATCH_PUSH_KEY)
 WORKER_PROMPT = (
     "\n\nYou can reach the owner with the `resonant` command on your PATH (plain-text replies). "
     '`resonant ask "<question>" [--options a,b,c] [--urgent]`: only when you are blocked on a '
@@ -2384,6 +2403,16 @@ class ClaudeRunner:
         n = continuations(old) + 1
         why = LIMIT_WORDS[limit]
         prompt = CONTINUE_PROMPT.format(why=why, tidy=CONTINUE_TIDY if limit != "time" else "")
+        rules = await asyncio.to_thread(
+            read_instructions, self.cfg.instructions_file, what="worker"
+        )
+        started = old.get(INSTRUCTIONS_SHA_KEY)  # "" when it started without a file
+        rules_sha = started if isinstance(started, str) else None
+        if rules.text and rules.sha != rules_sha:  # PER-369: changed since (or not recorded)
+            prompt += CONTINUE_RULES.format(text=rules.text)
+            seen = {"run": run.code, "was": rules_sha or "-", "sha": rules.sha}
+            log.info("continue: worker instructions changed", extra=seen)
+            rules_sha = rules.sha
         budget = int(run.session_seconds) + self.max_session_s
         old_ref = run_ref(self.conn, run)
         moved = channel_ref is not None
@@ -2405,7 +2434,8 @@ class ClaudeRunner:
             checkpoint={
                 "run": run.code,
                 "title": f"continue {run.code} · {run.repo or 'no repo'}",
-                **{k: old[k] for k in ("merge", "local", "job", "origin") if k in old},
+                **{k: old[k] for k in CONTINUE_CARRIED if k in old},
+                **({INSTRUCTIONS_SHA_KEY: rules_sha} if rules_sha is not None else {}),
                 "continued": n,
                 "limit_words": why,
                 **({"announce": True} if announce else {}),
@@ -3483,6 +3513,11 @@ class ClaudeRunner:
         self, w: _Work, run: Run, p: Prepared, params: SandboxParams
     ) -> StepOutcome | None:
         instructions = await self._instructions(run)
+        # PER-369: what a continue compares with. A run already going when this shipped
+        # records the file as at its next session; an earlier change isn't seen as one.
+        if INSTRUCTIONS_SHA_KEY not in w.task.checkpoint:
+            w.task.checkpoint[INSTRUCTIONS_SHA_KEY] = instructions.sha or ""
+            w.ctx.save(checkpoint=dict(w.task.checkpoint))
         argv = self._argv(run, p, params, api_billing=bool(w.secrets.anthropic_key),
                           local=w.local, instructions=instructions)  # fmt: skip
         self._note_scoped(run, w.scoped)
@@ -4022,7 +4057,11 @@ class ClaudeRunner:
         if result.get("is_error") is True or bad_exit:
             return await self._fail(run, f"Claude failed (exit {returncode}) {keep}", w.redactor)
         text = result.get("result")
-        summary = _summary(text, w.redactor) if isinstance(text, str) else None
+        summary = (
+            _summary(text, w.redactor, approvals_store.pending_codes(self.conn))
+            if isinstance(text, str)
+            else None
+        )
         # The turn ended. From here to the step change below nothing is awaited, so an
         # answer or message can't slip in between the look and the move (they also wake the
         # task, which a returned Wait honours).
@@ -5738,10 +5777,12 @@ def _clip(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else flat[: limit - 3].rstrip() + "..."
 
 
-def _summary(text: str, red: Redactor) -> str | None:
-    """Claude's closing text, made safe to show: redacted, cleaned of anything that could
-    pass for an approval code, clipped. Only ever shown after a code-built ``R3:`` prefix."""
-    flat = clean_external(red.text(text))
+def _summary(text: str, red: Redactor, live: Collection[str] = ()) -> str | None:
+    """Claude's closing text, made safe to show: redacted, cleaned, with any approval code
+    masked (PER-369: one of ``live``, the pending codes, or one in an approval context; a
+    ticket's section label like ``A3`` is kept), clipped. Only ever shown after a code-built
+    ``R3:`` prefix."""
+    flat = clean_external(red.text(text), live=live)
     cleaned = flat if len(flat) <= SUMMARY_MAX else flat[: SUMMARY_MAX - 3].rstrip() + "..."
     return cleaned or None
 

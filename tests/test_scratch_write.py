@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ from resonant.runner import github_app
 from resonant.runner.workspace import RunnerError, classify_refs
 from resonant.runners import claude as claude_mod
 from resonant.runners.claude import merge_ask_line, own_prefix, reply_text
+from resonant.secrets import GITHUB_TOKEN_REF
 from resonant.store import repos as repo_store
 from resonant.store import runs as runs_store
 
@@ -541,6 +543,55 @@ async def test_with_merge_its_own_prs_merged_into_the_default_branch_are_fine(
     assert f"https://github.com/own/proj/commit/{SHA[:12]})" in text
     assert "say 'merge #7' (own/web) and I will." in text and "'merge #12'" not in text
     assert "⚠" not in text and h.gh_calls("merge") == []
+
+
+async def test_with_merge_its_own_merged_prs_are_read_through_the_app_token(
+    h: Harness,
+) -> None:
+    """PER-369: with no daemon token (a team instance) the guard asks GitHub through the App,
+    and a merged PR's ``mergeCommit`` needs ``contents: read`` (the fake ``gh`` refuses it
+    without, like GitHub). A fan that merged its own PRs across repos ends done, listing them."""
+    del h.keychain.items[GITHUB_TOKEN_REF]
+    feed(h, "own/proj", event(OWN), merged_event())
+    feed(h, "own/web", event(OWN), merged_event("e2" * 20))
+    commit_pulls(h, SHA, (12, OWN))
+    commit_pulls(h, "e2" * 20, (7, OWN))
+    opened_pr(h, "own/proj", 12, state="MERGED", mergeCommit={"oid": SHA})
+    opened_pr(h, "own/web", 7, state="MERGED", mergeCommit={"oid": "e2" * 20})
+    (h.gh_dir / "repos.json").write_text(json.dumps({
+        "own/proj": {"default_branch": "main"}, "own/web": {"default_branch": "main"},
+    }))  # fmt: skip
+    await start_merging(h)
+    await h.drain()
+    run = h.run()
+    assert run.status == "done", run.failure
+    assert [(o.ref, o.merged) for o in run.opened_prs] == [
+        ("own/proj#12", SHA),
+        ("own/web#7", "e2" * 20),
+    ]
+    listed = [m for m in h.api.mints if m["permissions"].get("pull_requests") == "read"
+              and m["permissions"].get("contents") == "read"]  # fmt: skip
+    assert listed, "branch_prs asks the App for contents: read"
+    [text] = [t for t in h.chan.texts() if t.startswith("R1 ")]
+    assert "⚠" not in text and "couldn't be checked" not in text
+
+
+def test_the_fake_gh_refuses_merge_commit_without_contents_read(h: Harness) -> None:
+    """PER-369: the fake ``gh`` answers a token without ``contents: read`` like GitHub does."""
+    (h.gh_dir / "grants.json").write_text(json.dumps({"ghs_x": {"pull_requests": "read"}}))
+    conf = h.root / "gh-conf"
+    conf.mkdir()
+    (conf / "hosts.yml").write_text("github.com:\n    oauth_token: ghs_x\n")
+    argv = [str(h.cfg.gh_path), "pr", "list", "--repo", "acme/ios", "--head", OWN,
+            "--state", "all", "--json", "number,mergeCommit"]  # fmt: skip
+    env = {"GH_CONFIG_DIR": str(conf), "PATH": "/usr/bin:/bin"}
+    res = subprocess.run(argv, env=env, capture_output=True, text=True)
+    assert res.returncode == 1 and "mergeCommit" in res.stderr
+    (h.gh_dir / "grants.json").write_text(
+        json.dumps({"ghs_x": {"pull_requests": "read", "contents": "read"}})
+    )
+    res = subprocess.run(argv, env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
 
 
 async def test_with_merge_all_merged_needs_no_merge_line(h: Harness) -> None:

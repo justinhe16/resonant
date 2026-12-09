@@ -29,12 +29,13 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
-from resonant.gate.codes import CODE_DIGITS, CODE_LETTERS
+from resonant.gate.codes import mask_live_codes
 from resonant.redact import clip_text
+from resonant.store import approvals
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +52,6 @@ _OPENER = re.compile(
     re.IGNORECASE,
 )
 _SPACE = re.compile(r"\s+")
-_CODE = re.compile(rf"(?<![\w-])[{CODE_LETTERS}][{CODE_DIGITS}](?![\w-])", re.IGNORECASE)
 CODE_MASK = "[code]"
 _TRIM = ".,;:!?-\u2013\u2014\"'`([{<"  # stripped from the end of a cut title (dashes too)
 
@@ -72,18 +72,22 @@ def clean(title: str | None) -> str | None:
     return clip_text(line, TITLE_MAX)
 
 
-def from_text(text: str | None, words: int = TEXT_WORDS) -> str | None:
+def from_text(
+    text: str | None, words: int = TEXT_WORDS, *, live: Collection[str] = ()
+) -> str | None:
     """The cleaned first ``words`` words of ``text``'s first non-empty line: a link becomes
     its host, a greeting or "can you" opener is dropped, the first letter is capitalised and
-    ``…`` marks a cut; an approval-code-shaped token is masked. None when nothing is left."""
+    ``…`` marks a cut; an approval code is masked (one of ``live``, the pending codes, or one
+    in an approval context: ``mask_live_codes``). None when nothing is left."""
     if not text:
         return None
     line = next((ln for ln in text.splitlines() if ln.strip()), "")
     line = _URL.sub(lambda m: m.group(1).removeprefix("www."), line)
-    # A token shaped like an approval code (``D7``, ``gate/codes.py``) is masked: codes stay
-    # on the Mini, and a title reaches the remote page. Code-built titles (``Watch W3``) never
+    # An approval code is masked: codes stay on the Mini, and a title reaches the remote page.
+    # PER-369: only a live one or one in an approval context (``yes D7``, ``[D7]``); a
+    # ticket's section label (``A3 Metrics``) is kept. Code-built titles (``Watch W3``) never
     # come through here.
-    line = _CODE.sub(CODE_MASK, line)
+    line = mask_live_codes(line, live, mask=CODE_MASK)
     line = _SPACE.sub(" ", line).strip()
     stripped = _OPENER.sub("", line).strip()
     line = stripped or line
@@ -141,6 +145,11 @@ def _one(conn: sqlite3.Connection, sql: str, arg: object) -> Any:
     return None if row is None else row[0]
 
 
+def _words(conn: sqlite3.Connection, text: str | None, words: int = TEXT_WORDS) -> str | None:
+    """``from_text`` with the pending approval codes masked (PER-369)."""
+    return from_text(text, words, live=approvals.pending_codes(conn))
+
+
 def derive(
     conn: sqlite3.Connection,
     *,
@@ -159,13 +168,13 @@ def derive(
         wid = cp.get("watch")
         if isinstance(wid, int) and not isinstance(wid, bool):
             what = _one(conn, "SELECT what FROM brain_watches WHERE id = ?", wid)
-            words = from_text(what if isinstance(what, str) else None)
+            words = _words(conn, what if isinstance(what, str) else None)
             return Title(f"Watch W{wid}: {words}" if words else f"Watch W{wid}")
     elif kind == "run":
         code = cp.get("run")
         if isinstance(code, str):
             ask = _one(conn, "SELECT ask FROM runs WHERE code = ?", code)
-            words = from_text(ask if isinstance(ask, str) else None, RUN_WORDS)
+            words = _words(conn, ask if isinstance(ask, str) else None, RUN_WORDS)
             outside = words is not None and _tainted(cp)
             if cp.get("watch") is True:
                 return Title(f"Merge {code}: {words}" if words else f"Merge {code}", outside)
@@ -176,17 +185,17 @@ def derive(
         if cp.get("watch") is not None:
             return Title(f"Watch W{cp['watch']} check")
         owner = cp.get("owner_text")
-        if isinstance(owner, str) and (words := from_text(owner)):
+        if isinstance(owner, str) and (words := _words(conn, owner)):
             return Title(words)
         question = cp.get("question")
-        if isinstance(question, str) and (words := from_text(question)):
+        if isinstance(question, str) and (words := _words(conn, question)):
             return Title(words, _tainted(cp))
     elif kind == "reminder":
-        words = from_text(cp.get("text") if isinstance(cp.get("text"), str) else None)
+        words = _words(conn, cp.get("text") if isinstance(cp.get("text"), str) else None)
         return Title(f"Reminder: {words}" if words else "Reminder")
     elif kind in ("chat", "media"):
         text, attached = _event_text(conn, origin_event_id)
-        if words := from_text(text):
+        if words := _words(conn, text):
             return Title(words)
         if kind == "media" or attached:
             return Title("Photo or file")
