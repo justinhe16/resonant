@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import os
 import sys
@@ -758,6 +759,9 @@ def secret_request(tmp_path: Path, script: Path, *, timeout_s: float = 10.0) -> 
 
 
 def open_fds() -> int:
+    """The daemon's open fds, once garbage (an earlier test's dropped pipe or socket) is
+    collected: else a collection mid-test changes the count (a flake under xdist)."""
+    gc.collect()
     return psutil.Process().num_fds()
 
 
