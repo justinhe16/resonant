@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,17 @@ from resonant.runners.ask import AskRefused, AskRunner
 from resonant.store import trust as trust_store
 from resonant.store.claude_brain import GRANTS_KV, recent_tools
 from resonant.store.db import atomic, kv_get, utcnow
+
+
+@pytest.fixture
+def tmp_path() -> Iterator[Path]:
+    """A short scratch dir in place of pytest's (PER-368). The owner's approval prompt elides
+    the middle of a long command, and several tests assert on text near its end. pytest's own
+    ``tmp_path`` grows a ``popen-gwN/`` segment under xdist, which pushed that text into the
+    elided part; under ``/tmp`` the repo path is short however the suite runs."""
+    path = Path(tempfile.mkdtemp(prefix="bs-", dir="/tmp")).resolve()
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture

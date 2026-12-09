@@ -75,7 +75,7 @@ Any command takes `--instance <name>` (or `RESONANT_INSTANCE=<name>`); without i
 ```sh
 uv sync
 uv run pre-commit install
-uv run pytest && uv run ruff check && uv run pyright
+uv run pytest -n auto && uv run ruff check && uv run pyright   # -n auto: in parallel (pytest-xdist)
 ```
 
 ## License
