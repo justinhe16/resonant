@@ -734,6 +734,22 @@ async def reviewed(c: Team, where: str) -> str:
     return verdict
 
 
+FIXED = {n: f"R{code} pushed its fix to {REPO}#{n}." for code, n in zip((2, 3), FIXES, strict=True)}
+
+
+def fixed_turns() -> list[dict[str, Any]]:
+    """PER-367: R2/R3's follow-up turns (``FIX_FOLLOW``) end on their own clock; each gets its
+    own plan, else it would replay whichever plan is current (calls and all)."""
+    return [{"when": f"Question: R{code} (", "answer": FIXED[n]}
+            for code, n in zip((2, 3), FIXES, strict=True)]  # fmt: skip
+
+
+async def both_fixed(c: Team, where: str) -> None:
+    """Wait for R2/R3's follow-ups to be posted in ``where`` and the brain to settle."""
+    await until(lambda: all(t in c.said(where) for t in FIXED.values()), 60, "the fix results")
+    await c.settled()
+
+
 def merge_flag(c: Team, run: runs_store.Run) -> bool:
     row = c.conn.execute("SELECT checkpoint FROM tasks WHERE id = ?", (run.task_id,)).fetchone()
     return json.loads(row["checkpoint"]).get("merge") is True
@@ -771,7 +787,7 @@ async def test_follow_ups_resolve_from_the_thread_and_fixes_run_on_each_pr(
 
         seed_prs(c)
         reply = f"Fixing {REPO}#159 and #160 now (R2, R3); I'll push to each PR and post here."
-        c.claude(calls=[fix(159), fix(160)], answer=reply)
+        c.claude(calls=[fix(159), fix(160)], answer=reply, turns=fixed_turns())
         workers = "can you start workers on each to address the findings please?"
         said = await c.ask(BOB, workers, where, lambda s: any(t.startswith(reply) for t in s),
                            "the fix reply")  # fmt: skip
@@ -788,6 +804,7 @@ async def test_follow_ups_resolve_from_the_thread_and_fixes_run_on_each_pr(
         assert all(r.requested_by == "bob" and r.follow_up == FIX_FOLLOW for r in fixes)
         assert not any(merge_flag(c, r) for r in fixes)  # nobody asked to merge
         assert c.conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0
+        await both_fixed(c, where)
         # a member's ask in the thread gets no history (texts there can be the approvers')
         c.claude(answer="I can look the PRs up for you.")
         await c.ask(CAROL, "what did the review find?", where,
@@ -818,7 +835,8 @@ async def test_fix_and_merge_sets_merge_and_new_work_opens_its_own_pr(
             f"Fixing {REPO}#159 and #160 now (R2, R3); I'll merge each once its required "
             "checks are green and post here."
         )
-        c.claude(calls=[fix(159, merge=True), fix(160, merge=True)], answer=reply)
+        c.claude(calls=[fix(159, merge=True), fix(160, merge=True)], answer=reply,
+                 turns=fixed_turns())  # fmt: skip
         said = await c.ask(BOB, "can you fix these and merge?", where,
                            lambda s: any(t.startswith(reply) for t in s), "the reply")  # fmt: skip
         assert said[0].startswith(reply) and "\n\n" not in said[0]
@@ -828,6 +846,7 @@ async def test_fix_and_merge_sets_merge_and_new_work_opens_its_own_pr(
         assert [r.pr_number for r in fixes] == list(FIXES) and all(r.on_pr for r in fixes)
         assert all(merge_flag(c, r) for r in fixes)
         assert c.conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0] == 0
+        await both_fixed(c, where)
 
         new = "Started R4 on a dark mode toggle; I'll post the PR here."
         c.claude(calls=[{"name": "start_run", "args": {"repo": REPO, "ask": "add a dark mode "

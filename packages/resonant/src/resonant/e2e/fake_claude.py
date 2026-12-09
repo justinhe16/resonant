@@ -313,7 +313,7 @@ class Fake:
             os.replace(path + ".tmp", path)
             # PER-367: every turn, in order, so a test can pick the turn it means by its
             # prompt (another turn, e.g. a run's follow-up, may have landed since)
-            with open(path + "l", "a") as f:
+            with open(os.path.join(self.a.notes, "session.jsonl"), "a") as f:
                 f.write(json.dumps(note) + "\n")
 
     def close(self) -> None:
