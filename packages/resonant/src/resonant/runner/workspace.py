@@ -886,6 +886,7 @@ class PrInfo:
     head_sha: str
     files: int | None
     auto_merge: bool = False  # PER-366: GitHub will merge it once its checks pass
+    merge_commit: str | None = None  # PER-366: a merged PR's merge commit
 
 
 CiState = Literal["green", "red", "pending", "none", "error"]
@@ -1863,7 +1864,7 @@ class Workspace:
         listed = await self._gh(
             ["pr", "list", "--repo", slug, "--head", branch, "--state", "all", "--json",
              "number,url,state,baseRefName,headRefOid,isCrossRepository,changedFiles,"
-             "autoMergeRequest"],
+             "autoMergeRequest,mergeCommit"],
             secrets, app=(slug, APP_PRS),
         )  # fmt: skip
         if listed.returncode != 0:
@@ -1882,10 +1883,40 @@ class Workspace:
                 found.append(PrInfo(int(item["number"]), url, str(item["state"]),
                                     str(item["baseRefName"]), head,
                                     files if isinstance(files, int) else None,
-                                    auto_merge=bool(item.get("autoMergeRequest"))))  # fmt: skip
+                                    auto_merge=bool(item.get("autoMergeRequest")),
+                                    merge_commit=_merge_oid(item)))  # fmt: skip
             except (KeyError, TypeError, ValueError):
                 continue
         return tuple(sorted(found, key=lambda pr: -pr.number))
+
+    async def default_branch(self, slug: str, secrets: RunnerSecrets) -> str | None:
+        """PER-366: ``slug``'s default branch (``GET /repos/{o}/{r}``), or None."""
+        if not _SLUG.fullmatch(slug):
+            return None
+        try:
+            res = await self._gh(["api", f"repos/{slug}"], secrets, app=(slug, APP_READ))
+            value = json.loads(res.stdout).get("default_branch") if res.returncode == 0 else None
+        except (RunnerError, ValueError, AttributeError):
+            return None
+        return value if isinstance(value, str) and branch_ok(value) else None
+
+    async def commit_prs(
+        self, slug: str, sha: str, secrets: RunnerSecrets
+    ) -> tuple[tuple[int, str], ...]:
+        """PER-366: the PRs a commit belongs to (``GET /repos/{o}/{r}/commits/{sha}/pulls``):
+        each one's number and head branch. Raises ``RunnerError`` when GitHub can't say."""
+        if not _SLUG.fullmatch(slug) or not _SHA.fullmatch(sha):
+            raise RunnerError("that isn't a commit")
+        res = await self._gh(
+            ["api", f"repos/{slug}/commits/{sha}/pulls"], secrets, app=(slug, APP_PR_FILES)
+        )
+        if res.returncode != 0:
+            raise RunnerError(f"couldn't read {sha[:7]}'s PR in {slug}: {res.stderr[-120:]}")
+        try:
+            items = json.loads(res.stdout)
+            return tuple((int(i["number"]), str(i["head"]["ref"])) for i in cast(list[Any], items))
+        except (ValueError, KeyError, TypeError):
+            raise RunnerError(f"{sha[:7]}'s PR in {slug} couldn't be read") from None
 
     async def disable_auto_merge(self, slug: str, number: int, secrets: RunnerSecrets) -> bool:
         """PER-366: turn off a PR's auto-merge (``gh pr merge --disable-auto``); whether it
@@ -2059,8 +2090,11 @@ class Workspace:
         reported). PER-334: with no daemon token, through the GitHub App; and when the
         daemon's token can't read them (a fine-grained token can't have Checks: GitHub's 403)
         and the App is set up, asked again through the App."""
-        repo = self._repo(repo_name)
-        argv = ["pr", "checks", str(pr_number), "--repo", repo.slug]
+        return await self._ci_state(self._repo(repo_name), pr_number, secrets)
+
+    async def _ci_state(self, repo: Repo | str, pr_number: int, secrets: RunnerSecrets) -> CiState:
+        slug = repo if isinstance(repo, str) else repo.slug
+        argv = ["pr", "checks", str(pr_number), "--repo", slug]
         checks = await self._gh(argv, secrets, app=(repo, APP_CI))
         unreadable = checks.returncode not in (0, 1, 8) or (
             checks.returncode == 1 and _FORBIDDEN.search(checks.stderr) is not None
@@ -2080,11 +2114,25 @@ class Workspace:
         API) decide: a failing check that isn't required doesn't block. With no required
         checks it stays today's rule (every check green), naming what blocked. What can't be
         read leaves the overall word as it was."""
-        word = await self.ci_state(repo_name, pr_number, secrets)
+        repo = self._repo(repo_name)
+        return await self._ci_gate(repo, pr_number, secrets, base or repo.base)
+
+    async def pr_gate(
+        self, slug: str, pr_number: int, secrets: RunnerSecrets, *, base: str
+    ) -> CiGate:
+        """PER-366: :meth:`ci_gate` for any repo the App sees (``owner/name``, registered or
+        only linked), against ``base``: how a PR's checks stood by the merge gate's rules."""
+        if not _SLUG.fullmatch(slug):
+            return CiGate("error")
+        return await self._ci_gate(slug, pr_number, secrets, base)
+
+    async def _ci_gate(
+        self, repo: Repo | str, pr_number: int, secrets: RunnerSecrets, ref: str
+    ) -> CiGate:
+        word = await self._ci_state(repo, pr_number, secrets)
         if word not in ("red", "pending"):
             return CiGate(word)
-        repo = self._repo(repo_name)
-        ref = base or repo.base
+        slug = repo if isinstance(repo, str) else repo.slug
         if not branch_ok(ref):
             return CiGate(word)
 
@@ -2101,10 +2149,10 @@ class Workspace:
                 return None
 
         branch = quote(ref, safe="")
-        protected = await read(["api", f"repos/{repo.slug}/branches/{branch}"], APP_READ)
-        rules = await read(["api", f"repos/{repo.slug}/rules/branches/{branch}"], APP_READ)
+        protected = await read(["api", f"repos/{slug}/branches/{branch}"], APP_READ)
+        rules = await read(["api", f"repos/{slug}/rules/branches/{branch}"], APP_READ)
         checks = await read(
-            ["pr", "checks", str(pr_number), "--repo", repo.slug, "--json", "name,bucket"], APP_CI
+            ["pr", "checks", str(pr_number), "--repo", slug, "--json", "name,bucket"], APP_CI
         )
         return gate_of(word, checks, required_contexts(protected, rules))
 
@@ -2564,6 +2612,13 @@ class Workspace:
 
 # gh's words for a token GitHub refused (a fine-grained token can't have Checks)
 _FORBIDDEN = re.compile(r"HTTP 403|Resource not accessible", re.IGNORECASE)
+
+
+def _merge_oid(item: Mapping[str, Any]) -> str | None:
+    """PER-366: ``gh pr list --json mergeCommit``'s sha, or None."""
+    commit = item.get("mergeCommit")
+    oid = cast(dict[str, object], commit).get("oid") if isinstance(commit, dict) else None
+    return oid if isinstance(oid, str) and _SHA.fullmatch(oid) else None
 
 
 def _ci_word(checks: Exec) -> CiState:

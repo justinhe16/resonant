@@ -60,6 +60,9 @@ class OpenedPr:
     repo: str
     number: int
     url: str
+    # the merge commit when a run allowed to merge merged it ("?": GitHub didn't give it), or
+    # "auto": auto-merge is on into the default branch (GitHub merges it once checks pass)
+    merged: str | None = None
 
     @property
     def ref(self) -> str:
@@ -80,9 +83,9 @@ def _opened(raw: object) -> tuple[OpenedPr, ...]:
         if not isinstance(item, dict):
             continue
         d = cast(dict[str, object], item)
-        repo, number, url = d.get("repo"), d.get("number"), d.get("url")
+        repo, number, url, merged = d.get("repo"), d.get("number"), d.get("url"), d.get("merged")
         if isinstance(repo, str) and isinstance(number, int) and isinstance(url, str):
-            found.append(OpenedPr(repo, number, url))
+            found.append(OpenedPr(repo, number, url, merged if isinstance(merged, str) else None))
     return tuple(found)
 
 
@@ -416,7 +419,11 @@ def update(conn: sqlite3.Connection, code: str, **fields: Any) -> bool:
         if key == "flagged_paths":
             value = json.dumps(list(value))
         elif key == "opened_prs":  # PER-366: OpenedPr items
-            value = json.dumps([{"repo": o.repo, "number": o.number, "url": o.url} for o in value])
+            value = json.dumps([
+                {"repo": o.repo, "number": o.number, "url": o.url,
+                 **({"merged": o.merged} if o.merged else {})}
+                for o in value
+            ])  # fmt: skip
         elif isinstance(value, datetime):
             value = iso(value)
         values.append(value)
