@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import gc
 import json
 import os
 import sys
@@ -759,10 +758,14 @@ def secret_request(tmp_path: Path, script: Path, *, timeout_s: float = 10.0) -> 
 
 
 def open_fds() -> int:
-    """The daemon's open fds, once garbage (an earlier test's dropped pipe or socket) is
-    collected: else a collection mid-test changes the count (a flake under xdist)."""
-    gc.collect()
     return psutil.Process().num_fds()
+
+
+def fd_numbers() -> set[int]:
+    """The daemon's open fd numbers. A test that checks for a leaked fd compares these, not
+    the count: an earlier test's pipe closing mid-test (its child watcher, under xdist)
+    lowers the count without being this test's doing."""
+    return {int(n) for n in os.listdir("/dev/fd")}
 
 
 async def test_secrets_are_read_from_fd_4_and_not_in_env_or_argv(tmp_path: Path) -> None:
@@ -817,7 +820,7 @@ async def test_secrets_pipe_is_closed_in_the_daemon_after_every_ending(tmp_path:
     ok = helper(tmp_path, "ok.py", "print('{}')")
     hang = helper(tmp_path, "hang.py", "time.sleep(60)")
     ext = runner()
-    before = open_fds()
+    before = fd_numbers()
     await ext.run(secret_request(tmp_path, ok), redact=same)  # never reads fd 4
     with pytest.raises(ExtAmbiguous, match="timeout"):
         await ext.run(secret_request(tmp_path, hang, timeout_s=0.5), redact=same)
@@ -831,7 +834,7 @@ async def test_secrets_pipe_is_closed_in_the_daemon_after_every_ending(tmp_path:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert open_fds() == before
+    assert fd_numbers() - before == set()  # none left open
 
 
 async def test_a_failed_start_leaves_no_secrets_fd(tmp_path: Path) -> None:
