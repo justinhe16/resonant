@@ -229,7 +229,7 @@ pulse:
 #   mirror_dir: ~/.resonant/runner/mirrors   # daemon-only bare mirrors the pre-merge checks read
 #   secrets_dir: ~/.resonant/run-secrets     # per-call token files, daemon-only
 #   deny_read: []                       # thin only: extra paths a worker may neither read nor write
-#   max_minutes: 45                     # session time limit (1..600)
+#   max_minutes: 45                     # session time limit (1..720, 12 h)
 #   max_budget_usd: null                # per-run cap; set it with runner/anthropic_key (API billing)
 #   ask_timeout_minutes: 240            # how long a worker's ask or check waits for you
 #   keep_days: 7                        # finished run dirs and worktrees are deleted after this
