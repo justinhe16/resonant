@@ -991,7 +991,7 @@ class RunnerConfig(_Section):
     # mint that fails leaves the run going without it and says why in its end text.
     # PER-366: ``write``: the review token plus ``contents: write`` (workflows only when every
     # covered repo has ``allow_github_changes``; never admin), so a cross-repo run pushes its
-    # own new ``resonant/rN-…`` branches and opens one PR per repo. After the session the
+    # own new ``resonant/rN-…`` branches and opens one PR per change. After the session the
     # repos' activity feeds are checked: a push anywhere else, or a force-push, fails the run.
     # An App without contents or pull_requests write gets the review token (one end-text line).
     scratch_github: Literal["none", "review", "write"] = "none"
