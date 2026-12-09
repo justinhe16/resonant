@@ -43,15 +43,17 @@ def mask_codes(text: str) -> str:
     return _CODE_LIKE.sub("?", text)
 
 
-# PER-369: where a code-shaped token is in an approval context: right after an answer word
-# (``yes A6``, ``no: A6``, ``yes always A6``, ``reply A6``) ...
-_ANSWER_BEFORE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:yes|no|stop|reply|approve|deny|code)(?:\s+always)?[\s,:\"'`]*$"
-)
-# ... or alone in brackets or parentheses (``[A6]``, ``(A6)``).
-_OPEN_BEFORE = re.compile(r"[\[(]\s*$")
-_CLOSE_AFTER = re.compile(r"\s*[\])]")
-_CONTEXT_REACH = 24  # characters looked back for an answer word
+# PER-369: a code-shaped token is in an approval context when, past any gap, an answer word
+# is next to it on either side: every form ``gate.replies.parse_reply`` takes (``yes A6``,
+# ``A6 yes``, ``yes 1,3 A6``, ``yes A6 always``, ``👍 A6``) and ``reply``/``stop``/``code``.
+# The gap is stripped without limit (whitespace, punctuation, a batch's picks, an emoji's
+# tone or selector), since the parser collapses whitespace; the answer word is checked at
+# its end. Or the token stands alone in brackets or parentheses (``[A6]``, ``(A6)``).
+_GAP = " \t\r\n\f\v,:;.!\"'`0123456789️\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff"
+_ANSWER = r"(?:yes|no|stop|reply|approve|deny|code|always|\U0001f44d|\U0001f44e)"
+_ANSWER_ENDS = re.compile(rf"(?i)(?:^|[^A-Za-z0-9]){_ANSWER}$")
+_ANSWER_STARTS = re.compile(rf"(?i)^{_ANSWER}(?![A-Za-z0-9])")
+_WORD_ROOM = 12  # the longest answer word ("approve") and the character before it
 
 
 def mask_live_codes(text: str, live: Collection[str] = (), *, mask: str = "?") -> str:
@@ -59,19 +61,22 @@ def mask_live_codes(text: str, live: Collection[str] = (), *, mask: str = "?") -
     shaped like an approval code only where it could answer a prompt. That is one of
     ``live`` (the instance's pending codes, ``store.approvals.pending_codes``) in any spelling
     ``mask_codes`` catches (``A6``, ``a 6``), or one in an approval context (``yes A6``,
-    ``reply A6``, ``[A6]``, ``(A6)``). Everything else is kept: a ticket's section label
-    (``A3 Metrics``, ``A7 (ACME-12)``) isn't an approval code. Approval text itself keeps
-    the strict rule (``mask_codes``, ``clean_external`` without ``live``)."""
+    ``A6 yes``, ``yes 1,3 A6``, ``reply A6``, ``[A6]``, ``(A6)``). Everything else is kept:
+    a ticket's section label (``A3 Metrics``, ``A7 (ACME-12)``) isn't an approval code.
+    Approval text itself keeps the strict rule (``mask_codes``, ``clean_external`` without
+    ``live``)."""
     codes = {c.upper() for c in live}
 
     def one(m: re.Match[str]) -> str:
         token = m.group(0)
+        # the letter and the digit, whatever separates them (``A-6``, ``a 6``)
         if (token[0] + token[-1]).upper() in codes:
             return mask
-        before = m.string[max(0, m.start() - _CONTEXT_REACH) : m.start()]
-        if _ANSWER_BEFORE.search(before):
+        before = m.string[: m.start()].rstrip(_GAP)
+        after = m.string[m.end() :].lstrip(_GAP)
+        if _ANSWER_ENDS.search(before[-_WORD_ROOM:]) or _ANSWER_STARTS.match(after):
             return mask
-        if _OPEN_BEFORE.search(before) and _CLOSE_AFTER.match(m.string, m.end()):
+        if before.rstrip().endswith(("[", "(")) and after.lstrip().startswith(("]", ")")):
             return mask
         return token
 
@@ -83,12 +88,13 @@ def clean_external(text: str, *, live: Collection[str] | None = None) -> str:
     quoting. Callers that truncate must mark the loss themselves.
 
     ``live`` (PER-369, run text only): mask only what ``mask_live_codes`` would, before the
-    brackets go (so ``[A6]`` is seen as one) and again after (so ``A]6`` can't join into a
-    live code); None: every code-shaped token, as approval text needs."""
+    brackets and non-ASCII go (so ``[A6]`` and ``👍 A6`` are seen as such) and again after
+    (so ``A]6`` can't join into a live code); None: every code-shaped token, as approval
+    text needs."""
     norm = unicodedata.normalize("NFKC", text)
+    if live is not None:  # before a thumbs-up or a bracket is dropped
+        norm = mask_live_codes(norm, live)
     ascii_only = "".join(ch if 32 <= ord(ch) < 127 else " " for ch in norm)
-    if live is not None:
-        ascii_only = mask_live_codes(ascii_only, live)
     no_brackets = re.sub(r"[\[\]{}<>]", " ", ascii_only)
     if live is None:
         masked = _CODE_LIKE.sub("?", no_brackets)

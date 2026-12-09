@@ -145,6 +145,11 @@ def _one(conn: sqlite3.Connection, sql: str, arg: object) -> Any:
     return None if row is None else row[0]
 
 
+def _words(conn: sqlite3.Connection, text: str | None, words: int = TEXT_WORDS) -> str | None:
+    """``from_text`` with the pending approval codes masked (PER-369)."""
+    return from_text(text, words, live=approvals.pending_codes(conn))
+
+
 def derive(
     conn: sqlite3.Connection,
     *,
@@ -154,7 +159,6 @@ def derive(
 ) -> Title | None:
     """The title a task of ``kind`` gets (see the module docstring), or None."""
     cp = checkpoint
-    live = approvals.pending_codes(conn)  # PER-369: the codes a title must not show
     code_title = cp.get("title") if isinstance(cp.get("title"), str) else None
     if kind == "job":
         ext, job = cp.get("ext"), cp.get("job")
@@ -164,13 +168,13 @@ def derive(
         wid = cp.get("watch")
         if isinstance(wid, int) and not isinstance(wid, bool):
             what = _one(conn, "SELECT what FROM brain_watches WHERE id = ?", wid)
-            words = from_text(what if isinstance(what, str) else None, live=live)
+            words = _words(conn, what if isinstance(what, str) else None)
             return Title(f"Watch W{wid}: {words}" if words else f"Watch W{wid}")
     elif kind == "run":
         code = cp.get("run")
         if isinstance(code, str):
             ask = _one(conn, "SELECT ask FROM runs WHERE code = ?", code)
-            words = from_text(ask if isinstance(ask, str) else None, RUN_WORDS, live=live)
+            words = _words(conn, ask if isinstance(ask, str) else None, RUN_WORDS)
             outside = words is not None and _tainted(cp)
             if cp.get("watch") is True:
                 return Title(f"Merge {code}: {words}" if words else f"Merge {code}", outside)
@@ -181,17 +185,17 @@ def derive(
         if cp.get("watch") is not None:
             return Title(f"Watch W{cp['watch']} check")
         owner = cp.get("owner_text")
-        if isinstance(owner, str) and (words := from_text(owner, live=live)):
+        if isinstance(owner, str) and (words := _words(conn, owner)):
             return Title(words)
         question = cp.get("question")
-        if isinstance(question, str) and (words := from_text(question, live=live)):
+        if isinstance(question, str) and (words := _words(conn, question)):
             return Title(words, _tainted(cp))
     elif kind == "reminder":
-        words = from_text(cp.get("text") if isinstance(cp.get("text"), str) else None, live=live)
+        words = _words(conn, cp.get("text") if isinstance(cp.get("text"), str) else None)
         return Title(f"Reminder: {words}" if words else "Reminder")
     elif kind in ("chat", "media"):
         text, attached = _event_text(conn, origin_event_id)
-        if words := from_text(text, live=live):
+        if words := _words(conn, text):
             return Title(words)
         if kind == "media" or attached:
             return Title("Photo or file")

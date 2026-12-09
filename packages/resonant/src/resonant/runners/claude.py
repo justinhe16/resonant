@@ -3513,7 +3513,9 @@ class ClaudeRunner:
         self, w: _Work, run: Run, p: Prepared, params: SandboxParams
     ) -> StepOutcome | None:
         instructions = await self._instructions(run)
-        if INSTRUCTIONS_SHA_KEY not in w.task.checkpoint:  # PER-369: what continue compares
+        # PER-369: what a continue compares with. A run already going when this shipped
+        # records the file as at its next session; an earlier change isn't seen as one.
+        if INSTRUCTIONS_SHA_KEY not in w.task.checkpoint:
             w.task.checkpoint[INSTRUCTIONS_SHA_KEY] = instructions.sha or ""
             w.ctx.save(checkpoint=dict(w.task.checkpoint))
         argv = self._argv(run, p, params, api_billing=bool(w.secrets.anthropic_key),
