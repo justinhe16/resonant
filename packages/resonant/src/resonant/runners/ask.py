@@ -366,7 +366,8 @@ REPOS_RULE = (
     "the web) and start the next from its follow_up. Leave `repo` out only for an "
     "investigation whose repos are unknown, or work that is truly cross-repo (a robot-surf-fan "
     "across repos too, with `merge` unless told not to merge: the fan merges each wave): that "
-    "one run pushes its own new branches and opens one PR per repo when the instance lets it, "
+    "one run pushes its own new branches and opens one PR per change (a fan: one per ticket) "
+    "when the instance lets it, "
     "and with `merge` merges its own PRs once green. Never ask "
     "anyone for credentials or tokens: when a run can't push, its end text says what is missing."
 )

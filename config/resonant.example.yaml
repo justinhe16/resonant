@@ -221,7 +221,7 @@ pulse:
 #                                       #   for your registered and linked repos (read code and CI, post PR
 #                                       #   reviews and comments; no push, workflows or admin), revoked at its end
 #                                       # PER-366: write: that token plus contents write, so a cross-repo run
-#                                       #   pushes its own new resonant/rN-… branches and opens one PR per repo
+#                                       #   pushes its own new resonant/rN-… branches and opens one PR per change
 #                                       #   (any other push or a force-push fails the run; it never merges)
 #   code_dir: ~/code                    # checkouts; worktrees in .worktrees/<name>/R<n>, scratch in .scratch/R<n>
 #   work_dir: ~/resonant-runs           # run dirs (the session's tmp, credentials; its home under thin)

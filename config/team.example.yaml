@@ -128,7 +128,7 @@ runner:
   # Resonant keeps none (no GitHub credentials in a scratch run).
   # PER-366: write is that token plus contents: write (workflows only when every covered repo
   # has allow_github_changes; never admin), so a cross-repo run (one whose repos are unknown,
-  # or truly cross-repo) pushes its own new resonant/rN-… branches and opens one PR per repo
+  # or truly cross-repo) pushes its own new resonant/rN-… branches and opens one PR per change
   # with no one asked. After it, each repo's activity feed is checked: a push to any other
   # branch (a default, a PR's, anyone's) or a force-push fails the run with a ⚠ line, and it
   # never merges (the end text lists each PR: "say 'merge #N' and I will"). An App without

@@ -166,7 +166,10 @@ async def test_a_write_run_pushes_its_own_branches_and_records_one_pr_per_repo(
     )
     prompt = prompt_of(h)
     assert "own/proj, own/web" in prompt and "push new branches" in prompt
-    assert "resonant/r1-<topic>" in prompt and "One branch and one pull request per repo" in prompt
+    assert (
+        "resonant/r1-<topic>" in prompt
+        and "one pull request per change (a fan: one per ticket)" in prompt
+    )
     assert "gh pr create -R <owner/name> --base <default> --head resonant/r1-<topic>" in prompt
     assert "never force-push" in prompt and "never merge a pull request" in prompt
     assert mint["token"] in h.api.revoked and h.api.live == set()
