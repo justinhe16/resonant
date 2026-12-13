@@ -42,10 +42,11 @@ guarded ``regex``; replies only with ``include_replies``) gets one ``watch_match
 (kv ``slack.watch_thread:<ch>:<root>``, 14 days) without following it. Text over
 ``max_body_chars`` is dropped (audited ``watch.too_long``). PER-370: an app's message reaches
 only the watchers that list it in ``from_apps`` (its alert text clipped, not dropped), never
-as a principal; a person's reply in a watched thread is remembered (``note_human``) so the
-alert's run is told not to duplicate them. :meth:`watch_target` resolves the
-channel ``add_job`` names (``<#C…|name>``, ``C…``, a rooms key, ``#name``) and checks that
-the bot is a member (``conversations.info``: ``channels:read``/``groups:read``).
+as a principal, and such a watcher sees no person's message; a person's reply in a watched
+thread is remembered (``note_human``) so the alert's run is told not to duplicate them.
+:meth:`watch_target` resolves the channel ``add_job`` names (``<#C…|name>``, ``C…``, a rooms
+key, ``#name``) and checks that the bot is a member (``conversations.info``:
+``channels:read``/``groups:read``).
 
 **Threads.** A thread is ``(channel, root ts)`` (``store/slack.py``). It is followed from the
 first message that tags the bot (or any DM) until it has been idle ``follow_idle_days``. A
@@ -580,6 +581,8 @@ class SlackChannel:
             found = [w for w in found if w.filter.include_replies]
         if m.app is not None:
             found = [w for w in found if w.filter.lists_app(m.app_ids)]
+        else:  # an on-call watcher (from_apps) sees only its apps, never people's messages
+            found = [w for w in found if not w.filter.from_apps]
         if not found:
             return
         from resonant.channel_watchers import code_match, match_event, regex_match
@@ -1407,6 +1410,11 @@ def sweep_sent(conn: sqlite3.Connection, now: datetime) -> int:
         "DELETE FROM kv WHERE key LIKE ? AND "
         "(json_extract(value, '$.at') IS NULL OR json_extract(value, '$.at') < ?)",
         (WATCH_THREAD_PREFIX + "%", iso(now - WATCH_THREAD_TTL)),
+    )
+    conn.execute(  # PER-370: who replied in a watched thread, as long as the thread
+        "DELETE FROM kv WHERE key LIKE ? AND "
+        "(json_extract(value, '$.at') IS NULL OR json_extract(value, '$.at') < ?)",
+        ("watch.human:%", iso(now - WATCH_THREAD_TTL)),
     )
     return cur.rowcount
 

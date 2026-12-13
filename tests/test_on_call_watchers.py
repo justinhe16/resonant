@@ -156,6 +156,14 @@ async def test_a_plain_app_post_passes_and_the_app_id_lists_it_too(sw: World) ->
     assert e.payload["text"] == "CPU high"
 
 
+async def test_people_never_match_an_on_call_watcher(sw: World) -> None:
+    on_call_watcher(sw.slack.conn, {"from_apps": [LOGFIRE], "contains": ["error"]})
+    await sw.socket.deliver(message(CAROL, "error rate looks resolved?", channel=ALERTS))
+    assert sw.events == []
+    await sw.socket.deliver(app_message("High error rate", ts="1700000009.000100"))
+    assert len(matches(sw)) == 1  # the filter's contains still applies to the app's text
+
+
 async def test_bots_stay_dropped_with_no_watcher_that_opts_in(sw: World) -> None:
     watcher(sw.slack.conn, {"contains": ["error"]})  # a watcher, but not for apps
     await sw.socket.deliver(app_message("error", channel=SUPPORT))
@@ -359,7 +367,7 @@ async def test_a_flapping_alert_is_one_run_with_its_repeats_counted_in_its_threa
     (c,) = runner.calls  # one run
     assert c["job"] == store.RunLink(job.id, None, tainted=True, notify=("<@U1>", "<@U2>"))
     assert c["channel_ref"]["thread"] == thread(1)
-    assert "This is an on-call alert" in c["ask"] and "<message>[FIRING]" in c["ask"]
+    assert "This is an on-call alert" in c["ask"] and "<message>From Logfire:\n[FIRING]" in c["ask"]
     assert texts(ch) == [
         ("<@U1> <@U2> On it: investigating this alert as R1.", thread(1)),
         ("Fired again: ×2 since 17:00.", thread(1)),  # no tags on repeats
@@ -488,8 +496,12 @@ async def test_a_resolve_while_held_and_a_person_in_the_thread_reach_the_ask(
     await w.route(alert(job, "RESOLVED API errors", 2))
     await w.flush(job.id)
     (c,) = runner.calls
-    assert "Carol already replied in the alert's thread" in c["ask"]
+    assert "People already replied in the alert's thread" in c["ask"]
     assert "Don't duplicate their work or argue with them" in c["ask"]
+    # the names come from Slack: inside the untrusted block, never in the instructions
+    head, _, block = c["ask"].rpartition("<message>")
+    assert "Carol" not in head and "Logfire" not in head
+    assert block.startswith("Already replying in the alert's thread: Carol\n\nFrom Logfire:")
     assert "reported resolved before you started" in c["ask"]
     assert [t for t, _ in texts(ch)] == [
         "<@U1> <@U2> On it: investigating this alert as R1.",
@@ -519,6 +531,37 @@ async def test_a_restart_keeps_the_coalescing_and_the_held_alerts(db: sqlite3.Co
     for _ in range(20):
         await asyncio.sleep(0)
     assert len(runner.calls) == 2 and runner.calls[1]["channel_ref"]["thread"] == thread(3)
+
+
+async def test_a_flood_of_held_alerts_is_capped(db: sqlite3.Connection) -> None:
+    runner, ch = DeskRunner(db), Recorder()
+    job = on_call_watcher(db)
+    w = on_call(db, runner, ch, gather=20)
+    for n in range(cw.HELD_MAX + 5):
+        await w.route(alert(job, f"Alert number {chr(65 + n % 26)}{chr(65 + n // 26)}", n))
+    held = cast(dict[str, Any], kv_get(db, cw.GATHER_KV + job.id))
+    assert len(held["items"]) == cw.HELD_MAX
+    assert audited(db, "watch.dropped") == 5
+    await w.flush(job.id)
+    assert len(runner.calls) == 1  # one storm run
+    await w.aclose()
+
+
+async def test_held_alerts_wait_for_the_runner(db: sqlite3.Connection) -> None:
+    ch = Recorder()
+    runner: DeskRunner | None = None
+    job = on_call_watcher(db)
+    w = ChannelWatchers(
+        db, config=WatchersConfig(storm_gather_s=20), principals=principals(), model=None,
+        runner=lambda: runner, channel=ch, clock=Clock(), sleep=Gate(),  # type: ignore[arg-type]
+    )  # fmt: skip
+    await w.route(alert(job, "API errors", 1))
+    await w.flush(job.id)  # no runner yet: still held, re-armed
+    assert kv_get(db, cw.GATHER_KV + job.id) is not None
+    runner = DeskRunner(db)
+    await w.flush(job.id)
+    assert len(runner.calls) == 1 and kv_get(db, cw.GATHER_KV + job.id) is None
+    await w.aclose()
 
 
 async def test_paused_or_killed_drops_and_audits_the_match(db: sqlite3.Connection) -> None:

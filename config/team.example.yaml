@@ -95,7 +95,7 @@ briefing:
 #         Investigate the alert: find the cause in the logs and recent deploys. If it is a
 #         bug and the fix is clear, fix it in a PR. Say what you found in the thread.
 #       filter:
-#         from_apps: [Logfire, Sentry]  # bot username, bot_profile.name, app_id or bot_id
+#         from_apps: [A0000000001]      # app_id or bot_id (safest), or the app's name
 #         notify: [alice, bob]          # principal names, tagged on the start line and end
 #         coalesce_minutes: 60          # a repeat within this long of its run's end folds in
 #         storm_threshold: 5            # more distinct alerts than this at once: one run
