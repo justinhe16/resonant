@@ -40,7 +40,10 @@ or not). Each watcher of the channel whose code filter matches (``contains``, ``
 guarded ``regex``; replies only with ``include_replies``) gets one ``watch_match`` event
 (``dedupe_key="slack:<ch>:<ts>:J<n>"``); the message's thread is then one Team may post in
 (kv ``slack.watch_thread:<ch>:<root>``, 14 days) without following it. Text over
-``max_body_chars`` is dropped (audited ``watch.too_long``). :meth:`watch_target` resolves the
+``max_body_chars`` is dropped (audited ``watch.too_long``). PER-370: an app's message reaches
+only the watchers that list it in ``from_apps`` (its alert text clipped, not dropped), never
+as a principal; a person's reply in a watched thread is remembered (``note_human``) so the
+alert's run is told not to duplicate them. :meth:`watch_target` resolves the
 channel ``add_job`` names (``<#C…|name>``, ``C…``, a rooms key, ``#name``) and checks that
 the bot is a member (``conversations.info``: ``channels:read``/``groups:read``).
 
@@ -268,6 +271,7 @@ class SlackChannel:
         self._room_errors: dict[str, str] = {}  # room key -> its last post's failure (PER-303)
         self._threads_swept: datetime | None = None
         self.watchers: WatchIndex | None = None  # PER-299 (``wiring.build_stack``)
+        self.bot_id: str | None = None  # this bot's own bot id (``auth.test``), PER-370
 
     @property
     def name(self) -> str:
@@ -303,6 +307,8 @@ class SlackChannel:
             raise RuntimeError("slack: the bot token is for another workspace")
         if me.get("user_id") != self.bot_user_id:
             raise RuntimeError("slack: the bot token is for another bot user")
+        own: object = me.get("bot_id")
+        self.bot_id = own if isinstance(own, str) and own else None  # PER-370: never a sender
         self.web, self.socket = web, socket
         self._submit = submit
         now = self.clock()
@@ -441,6 +447,8 @@ class SlackChannel:
                 team_id=self.team_id,
                 bot_user_id=self.bot_user_id,
                 channel_messages=index is not None and bool(index.channels()),
+                bot_id=self.bot_id,
+                apps=None if index is None else index.app_senders(),
             )
             if isinstance(parsed, ev.Dropped):
                 if parsed.reason in ("other_team", "malformed"):
@@ -459,7 +467,9 @@ class SlackChannel:
         submit = self._submit
         if submit is None:
             return
-        if m.kind == "channel":  # an untagged channel message: watchers only (PER-299)
+        if m.kind == "channel" or m.app is not None:
+            # an untagged channel message (PER-299), or an app's listed by a watcher (PER-370,
+            # never a principal): watchers only
             await self._watch(m)
             return
         identity = f"slack:{m.user}"
@@ -469,6 +479,7 @@ class SlackChannel:
         if m.kind == "reply":
             with atomic(self.conn):
                 followed = store.followed(self.conn, m.channel, m.thread_ts, now, self.idle)
+            await self._note_human(m, principal, now)
         if principal is None:
             last = self._unknown.get(identity)
             if last is None or now - last >= UNKNOWN_AUDIT_EVERY:
@@ -545,15 +556,30 @@ class SlackChannel:
             except SlackCallError as e:
                 log.info("slack: reaction failed (%s)", e.error)
 
+    async def _note_human(self, m: ev.Message, principal: str | None, now: datetime) -> None:
+        """PER-370: a person replied in a thread a watcher's run posts in: remembered (kv
+        ``watch.human:<ch>:<root>``, who and when) so the run is told not to duplicate them."""
+        if self.watchers is None or not self._watched(m.channel, m.thread_ts):
+            return
+        from resonant.channel_watchers import note_human
+
+        who = self.principals.display(principal) if principal else await self._user_name(m.user)
+        with atomic(self.conn):
+            note_human(self.conn, m.thread, who, now)
+
     async def _watch(self, m: ev.Message) -> None:
         """Hand a message no other path takes to the channel's watchers (PER-299): one
-        ``watch_match`` event per watcher whose code filter matches."""
+        ``watch_match`` event per watcher whose code filter matches. An app's message
+        (PER-370) only reaches the watchers that list it in ``from_apps``; its text is the
+        alert text, clipped (not dropped) at ``max_body_chars``."""
         index, submit = self.watchers, self._submit
         if index is None or submit is None:
             return
         found = index.for_channel(m.channel)
         if m.kind == "reply":
             found = [w for w in found if w.filter.include_replies]
+        if m.app is not None:
+            found = [w for w in found if w.filter.lists_app(m.app_ids)]
         if not found:
             return
         from resonant.channel_watchers import code_match, match_event, regex_match
@@ -563,14 +589,22 @@ class SlackChannel:
         if not text:
             return
         if len(text) > self.config.max_body_chars:
-            with atomic(self.conn):
-                audit(self.conn, "watch.too_long", ref=m.ref, length=len(text),
-                      limit=self.config.max_body_chars)  # fmt: skip
-            return
-        identity = f"slack:{m.user}"
-        sender = self.principals.resolve(identity, vouched=True)
-        names: set[str] = {m.user, identity, *([sender] if sender else [])}
-        display = await self._user_name(m.user) if any(w.filter.senders for w in found) else None
+            if m.app is None:
+                with atomic(self.conn):
+                    audit(self.conn, "watch.too_long", ref=m.ref, length=len(text),
+                          limit=self.config.max_body_chars)  # fmt: skip
+                return
+            text = text[: self.config.max_body_chars]  # an alert: its head is what matters
+        if m.app is not None:  # an app is never a principal (no workspace default either)
+            identity, sender = f"app:{m.user}", None
+            names: set[str] = {m.user, m.app, *m.app_ids}
+        else:
+            identity = f"slack:{m.user}"
+            sender = self.principals.resolve(identity, vouched=True)
+            names = {m.user, identity, *([sender] if sender else [])}
+        display = m.app
+        if display is None and any(w.filter.senders for w in found):
+            display = await self._user_name(m.user)
         if display:
             names.add(display)
         now = self.clock()
@@ -610,6 +644,7 @@ class SlackChannel:
                 thread_ts=m.thread_ts,
                 at=at,
                 principal=principal_for(w.job, self.principals),
+                app=m.app,
             )
             if submit(event):
                 log.info("slack: watcher %s matched %s (%d chars)", w.job.id, m.ref, len(text))

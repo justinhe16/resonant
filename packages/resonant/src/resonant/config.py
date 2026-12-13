@@ -449,21 +449,54 @@ class TrustConfig(_Section):
 class SeedJob(_Section):
     """One ``jobs.seed`` entry (PER-302): a registered job the daemon adds once, as the
     owner, on its first start with it. ``key`` names the seed for good: once added it is
-    never added again, even after the job is deleted."""
+    never added again, even after the job is deleted.
+
+    PER-370: with ``channel`` (a Slack channel id, ``C…``/``G…``) and ``filter`` instead of
+    ``schedule`` it is a watcher (``channel_watchers``; the filter as ``add_job`` takes it,
+    on-call fields included). The bot must be in the channel (not checked at seed time: a
+    channel it isn't in just never matches). ``channel_name`` is the name shown."""
 
     key: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
     name: str = Field(min_length=1, max_length=60)
-    schedule: str = Field(min_length=9, max_length=100)  # five-field cron, settings.timezone
+    # five-field cron, settings.timezone
+    schedule: str | None = Field(default=None, min_length=9, max_length=100)
     prompt: str = Field(min_length=1, max_length=2000)
     repo: str | None = None  # a registered repo's name; None: a scratch run
-    output: str = "dm"  # dm (the owner) or room:<channels.slack.rooms key>
+    # dm (the owner) or room:<channels.slack.rooms key>; a watcher also thread (its default)
+    output: str | None = None
+    channel: str | None = Field(default=None, pattern=r"^[CG][A-Z0-9]{2,31}$")
+    channel_name: str | None = Field(default=None, min_length=1, max_length=80)
+    filter: dict[str, Any] | None = None
 
-    @field_validator("output")
-    @classmethod
-    def _output(cls, v: str) -> str:
-        if v != "dm" and not (v.startswith("room:") and _ROOM_KEY.match(v[5:])):
-            raise ValueError("jobs.seed output must be dm or room:<channels.slack.rooms key>")
-        return v
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        watch = self.channel is not None
+        if watch == (self.schedule is not None):
+            raise ValueError("jobs.seed: give a schedule (a timed job) or a channel (a watcher)")
+        if watch and self.filter is None:
+            raise ValueError("jobs.seed: a watcher (channel) needs a filter")
+        if not watch and (self.filter is not None or self.channel_name is not None):
+            raise ValueError("jobs.seed: filter and channel_name are for a watcher (channel)")
+        if watch:
+            from resonant.channel_watchers import FilterError, parse_filter
+
+            try:
+                parse_filter(self.filter)
+            except FilterError as e:
+                raise ValueError(f"jobs.seed {self.key}: {e}") from None
+        out = self.output or ("thread" if watch else "dm")
+        ok = out == "dm" or (out == "thread" and watch)
+        if not ok and not (out.startswith("room:") and _ROOM_KEY.match(out[5:])):
+            raise ValueError(
+                "jobs.seed output must be dm or room:<channels.slack.rooms key> "
+                "(a watcher's may be thread)"
+            )
+        self.output = out
+        return self
+
+    @property
+    def out(self) -> str:
+        return self.output or "dm"
 
 
 class JobsConfig(_Section):
@@ -489,6 +522,10 @@ class WatchersConfig(_Section):
     # The optional ``ask`` filter's yes/no from the local model waits at most this long; a
     # late or failed answer is a no (no run, audited ``watch.ask_failed``).
     ask_timeout_s: float = Field(default=20.0, gt=0, le=120)
+    # PER-370: an on-call watcher holds a new alert this long before starting its run, so a
+    # burst of alerts (more than the watcher's ``storm_threshold``) becomes one run. 0: start
+    # at once (a storm is then only seen across the alerts first seen in the last 5 minutes).
+    storm_gather_s: float = Field(default=20.0, ge=0, le=120)
 
 
 def _package_checkout() -> Path | None:

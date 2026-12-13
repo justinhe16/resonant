@@ -253,6 +253,9 @@ class Daemon:
             from resonant.wiring import start_asks
 
             await start_asks(self.state.components)  # PER-262: the brain's leftovers
+            watchers = self.state.components.watchers if self.state.components else None
+            if watchers is not None:
+                watchers.resume()  # PER-370: an on-call watcher's held alerts
         self._seed_jobs()
         loop_task = asyncio.create_task(self.loop.run(), name="loop")
         server_task = asyncio.create_task(self._serve(), name="api")
@@ -298,6 +301,9 @@ class Daemon:
         self.server.should_exit = True
         if self.stack is not None:
             await self.stack.stop()  # no new events while the loop drains
+        watchers = self.state.components.watchers if self.state.components else None
+        if watchers is not None:
+            await watchers.aclose()  # PER-370: held alerts stay in kv for the next start
         await self.scheduler.aclose()
         if mcp_start is not None:
             mcp_start.cancel()

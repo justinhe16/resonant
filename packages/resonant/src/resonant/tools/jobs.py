@@ -61,6 +61,13 @@ FILTER_SCHEMA: dict[str, Any] = {
         "regex": {"type": "string", "maxLength": cw.REGEX_MAX},
         "ask": {"type": "string", "maxLength": cw.ASK_MAX},
         "include_replies": {"type": "boolean"},
+        # PER-370, on-call watchers
+        "from_apps": {**_WORDS, "maxItems": cw.FROM_MAX},
+        "coalesce": {"type": "string", "maxLength": cw.REGEX_MAX},
+        "coalesce_minutes": {"type": "integer", "minimum": 0, "maximum": cw.COALESCE_MINUTES_MAX},
+        "storm_threshold": {"type": "integer", "minimum": 1, "maximum": cw.STORM_THRESHOLD_MAX},
+        "resolved": {"type": "string", "maxLength": cw.REGEX_MAX},
+        "notify": {**_WORDS, "maxItems": cw.NOTIFY_MAX},
     },
     "additionalProperties": False,
 }
@@ -87,7 +94,13 @@ ADD_JOB = ToolSpec(
         "a bug in #support, triage it'): `channel` (the Slack channel, like #support, as "
         "written) and `filter` ({contains: [words, any matches], from: [people], regex, ask: "
         "a yes/no question for the local model, include_replies}); one run per matching "
-        "message. `repo` (a registered repo) when the work is in one. `output`: 'thread' "
+        "message. An on-call watcher of an alerts channel adds to the filter `from_apps` "
+        "(the alerting apps whose posts it sees, like Logfire; apps are ignored otherwise), "
+        "and optionally `coalesce` (a regex whose first group keys an alert; default its "
+        "title), `coalesce_minutes` (60), `storm_threshold` (5), `resolved` (a regex beyond "
+        "'resolved'/'recovered'/✅) and `notify` (principal names tagged on the run's start "
+        "and end). Repeats of one alert fold into its run's thread. "
+        "`repo` (a registered repo) when the work is in one. `output`: 'thread' "
         "(this thread, or for a watcher the message's thread; the default), 'dm', or "
         "'room:<key>' for a configured room. Asks first. The reply says when it runs."
     ),
@@ -411,6 +424,8 @@ class _Tools:
             flt = cw.parse_filter(args.get("filter"))
         except cw.FilterError as e:
             raise ToolFailed(f"add_job: {e}") from None
+        if flt.notify:
+            self._check_notify(flt.notify, principal)
         if store.count_live(self.ctx.conn) >= rj.MAX_JOBS:
             raise ToolFailed(f"add_job: {rj.MAX_JOBS} jobs already; delete one first")
         target = await self._watch_target(raw)
@@ -436,6 +451,19 @@ class _Tools:
             f"match, at most {self._max_per_hour()} an hour. Output: {out}."
         )
         return {**self._describe(job), "added": True, "text": text}
+
+    def _check_notify(self, names: tuple[str, ...], caller: str) -> None:
+        """PER-370: only the owner or an approver sets who a watcher tags, and each must be
+        a principal with a Slack identity (else the tag would go nowhere)."""
+        ps = self.ctx.principals
+        if caller != ps.owner and not ps.is_approver(caller):
+            raise ToolFailed("add_job: only the owner or an approver can set notify")
+        for name in names:
+            p = ps.get(name)
+            if p is None:
+                raise ToolFailed(f"add_job: notify: {name} isn't a principal")
+            if not any(i.startswith("slack:") for i in p.identities):
+                raise ToolFailed(f"add_job: notify: {name} has no Slack identity to tag")
 
     def _max_per_hour(self) -> int:
         return self.ctx.state.settings.watchers.max_per_hour

@@ -479,13 +479,14 @@ def seed(
         if kv_get(conn, SEED_KEY + s.key) is not None:
             continue
         why: str | None = None
-        try:
-            parse(s.schedule, settings.timezone)
-        except CronError as e:
-            why = f"schedule: {e}"
+        if s.schedule is not None:
+            try:
+                parse(s.schedule, settings.timezone)
+            except CronError as e:
+                why = f"schedule: {e}"
         if why is None and s.repo is not None and repos_store.find(conn, s.repo) is None:
             why = f"repo {s.repo} isn't registered"
-        room = s.output.partition(":")[2] if s.output.startswith("room:") else None
+        room = s.out.partition(":")[2] if s.out.startswith("room:") else None
         if why is None and room is not None and room not in rooms:
             why = f"room {room} isn't in channels.slack.rooms"
         if why is None and store.count_live(conn) >= MAX_JOBS:
@@ -495,18 +496,27 @@ def seed(
             with atomic(conn):
                 audit(conn, "regjob.seed_refused", requested_by=owner, seed=s.key, reason=why)
             continue
+        watch: dict[str, Any] = {}
+        if s.channel is not None:  # PER-370: a watcher (the filter was checked at load)
+            from resonant.channel_watchers import CHANNEL_NAME_KEY
+
+            flt = dict(s.filter or {})
+            if s.channel_name:
+                flt[CHANNEL_NAME_KEY] = s.channel_name
+            watch = {"kind": "watch", "watch_channel": s.channel, "watch_filter": flt}
         with atomic(conn):  # the job and its seed record together: never added twice
             job = store.create(
                 conn,
                 name=s.name,
-                schedule=s.schedule,
+                schedule=s.schedule or "",
                 tz=settings.timezone,
                 prompt=s.prompt,
                 repo=s.repo,
-                output=s.output,
+                output=s.out,
                 created_by=owner,
                 channel_ref=None,
                 now=now,
+                **watch,
             )
             kv_set(conn, SEED_KEY + s.key, {"job": job.id, "at": iso(now)})
             audit(conn, "regjob.seeded", requested_by=owner, seed=s.key, job=job.id)
