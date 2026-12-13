@@ -40,6 +40,7 @@ PROMPT_MAX = 2000
 ERROR_MAX = 200
 _ID = re.compile(r"^\s*[Jj]?(\d{1,9})\s*$")
 _LINK = "run.job:"  # kv key prefix: run code -> {"job": "J3", "room": key | None}
+_TAG = re.compile(r"^<@[UW][A-Z0-9]{1,31}>$")  # a Slack mention (PER-370's ``notify``)
 
 
 @dataclass(frozen=True)
@@ -334,17 +335,21 @@ def save_note(
 @dataclass(frozen=True)
 class RunLink:
     """``tainted`` (PER-299): the run was started by outside text (a watched message), so
-    its gated steps always ask (``tainted_run``)."""
+    its gated steps always ask (``tainted_run``). ``notify`` (PER-370): the ``<@U…>`` tags
+    an on-call watcher's run puts on its end text."""
 
     job: str
     room: str | None = None
     tainted: bool = False
+    notify: tuple[str, ...] = ()
 
 
 def link_run(conn: sqlite3.Connection, run_code: str, link: RunLink) -> None:
     value: dict[str, Any] = {"job": link.job, "room": link.room}
     if link.tainted:
         value["tainted"] = True
+    if link.notify:
+        value["notify"] = list(link.notify)
     with atomic(conn):
         kv_set(conn, _LINK + run_code, value)
 
@@ -358,7 +363,11 @@ def run_link(conn: sqlite3.Connection, run_code: str) -> RunLink | None:
     job, room = d.get("job"), d.get("room")
     if not isinstance(job, str):
         return None
-    return RunLink(job, room if isinstance(room, str) and room else None, d.get("tainted") is True)
+    tags: object = d.get("notify")
+    notify = tuple(t for t in cast(list[object], tags) if isinstance(t, str) and _TAG.match(t)) if (
+        isinstance(tags, list)) else ()  # fmt: skip
+    return RunLink(job, room if isinstance(room, str) and room else None,
+                   d.get("tainted") is True, notify)  # fmt: skip
 
 
 def tainted_run(conn: sqlite3.Connection, run_code: str) -> bool:

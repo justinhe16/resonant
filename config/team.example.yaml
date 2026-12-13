@@ -55,6 +55,8 @@ channels:
 # watchers:
 #   max_per_hour: 20                    # runs per watcher an hour; the next match pauses it
 #   ask_timeout_s: 20                   # the optional `ask` filter's local-model yes/no
+#   storm_gather_s: 20                  # PER-370: an on-call watcher holds a new alert this
+#                                       # long, so a burst of alerts becomes one run
 
 # PER-303: the hourly alive line ("✓ Team up · healthy · idle") to a rooms key.
 pulse:
@@ -80,6 +82,26 @@ briefing:
 #       prompt: |
 #         Look for flaky CI in the team's repos over the last 14 days and report it. Push,
 #         merge or deploy nothing.
+#     # PER-370: an on-call watcher. Monitoring apps' posts (bots) reach only a watcher that
+#     # lists them in from_apps. One run per alert, in the alert's thread; repeats and the
+#     # resolve fold into that thread; a storm of alerts is one run; notify is tagged on the
+#     # run's start line and its end. Invite the bot to the channel first.
+#     - key: on-call
+#       name: on-call alerts
+#       channel: C0000000003            # the alerts channel's id
+#       channel_name: alerts
+#       repo: web                       # where fixes go (a registered repo)
+#       prompt: |
+#         Investigate the alert: find the cause in the logs and recent deploys. If it is a
+#         bug and the fix is clear, fix it in a PR. Say what you found in the thread.
+#       filter:
+#         from_apps: [A0000000001]      # app_id or bot_id (safest), or the app's name
+#         notify: [alice, bob]          # principal names, tagged on the start line and end
+#         coalesce_minutes: 60          # a repeat within this long of its run's end folds in
+#         storm_threshold: 5            # more distinct alerts than this at once: one run
+#         # coalesce: "rule=(\\w+)"      # a regex whose first group keys an alert (default:
+#         #                             # its title, numbers and ids stripped)
+#         # resolved: "back to normal"  # a regex beyond resolved / recovered / ✅
 
 # PER-323: a run's milestone lines (PR opened, CI failed and being fixed, review asked for
 # changes, merged, deployed to staging) in the asking thread, each once, after a minute of work.

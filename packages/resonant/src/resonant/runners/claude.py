@@ -5361,9 +5361,12 @@ class ClaudeRunner:
     async def _send_end(self, run: Run, text: str) -> None:
         """The end text: to the run's thread (else the principal), or, for a registered
         job's run with a room output (PER-298), to that room; a room that refuses falls back
-        to the principal. Raises ``ChannelRefused`` when nobody took it."""
+        to the principal. An on-call watcher's run (PER-370) tags its ``notify`` people
+        first. Raises ``ChannelRefused`` when nobody took it."""
         key = end_ref(self.conn, run)
         link = jobs_store.run_link(self.conn, run.code)
+        if link is not None and link.notify:  # PER-370: an on-call watcher's people
+            text = " ".join(link.notify) + " " + text
         poster: Any = getattr(self.channel, "post_room", None)
         if link is not None and link.room is not None and poster is not None:
             try:
