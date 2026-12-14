@@ -82,7 +82,7 @@ log = logging.getLogger(__name__)
 REQUEST_STEP = 296_000  # the step of every request's call: apart from any task loop's steps
 POLL_S = 1.0
 REPROMPT_S = 30.0  # re-send the prompt after a transient channel failure
-OUTPUT_MAX = 1500
+OUTPUT_MAX = 8000  # what a worker gets back from a tool (1,500 cut the on-call runbook)
 REASON_MAX = 200
 _INT = re.compile(r"-?\d{1,18}")
 
