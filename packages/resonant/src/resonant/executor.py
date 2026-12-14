@@ -80,7 +80,15 @@ def _stderr_tail(error: BaseException) -> str | None:
     return tail if isinstance(tail, str) else None
 
 
+def _refusal(error: BaseException) -> str | None:
+    """The refusal an extension printed (``ExtFailed.refusal``, from ``ext_refusal``)."""
+    refusal: object = getattr(error, "refusal", None)
+    return refusal if isinstance(refusal, str) and refusal else None
+
+
 REASON_MAX = 200
+REFUSAL_MAX = 280  # "exit 1: " + this fits the brain's 300-char tool error
+REFUSAL_LINES = 3
 # Lines of a stderr tail that are never the reason: a traceback's frames and markers.
 _NOISE = re.compile(r"^(Traceback |File \"|During handling|The above exception|\^+$|~+$)")
 
@@ -102,6 +110,24 @@ def stderr_reason(tail: str | None, extension: str | None = None) -> str | None:
     flat = clean_external(last)
     if len(flat) > REASON_MAX:
         flat = flat[: REASON_MAX - 3].rstrip() + "..."
+    return flat or None
+
+
+def ext_refusal(stderr: str | None, extension: str | None) -> str | None:
+    """An extension's own refusal: the last ``REFUSAL_LINES`` stderr lines that start with
+    ``<extension>: `` (how an extension says why it refused, then exits non-zero), without
+    that prefix, each ``clean_external``'d, joined with ``"; "`` and clipped to
+    ``REFUSAL_MAX``. None when no line has the prefix: no other stderr (a traceback, env,
+    arbitrary output) is ever returned. ``stderr`` must already be redacted."""
+    if not stderr or not extension:
+        return None
+    prefix = f"{extension.lower()}: "
+    said = [line.strip() for line in stderr.splitlines()]
+    said = [line[len(prefix) :] for line in said if line.lower().startswith(prefix)]
+    parts = [part for line in said[-REFUSAL_LINES:] if (part := clean_external(line))]
+    flat = "; ".join(parts)
+    if len(flat) > REFUSAL_MAX:
+        flat = flat[: REFUSAL_MAX - 3].rstrip() + "..."
     return flat or None
 
 
@@ -160,8 +186,9 @@ class ToolResult:
     idempotency_key: str | None = None
     events: tuple[dict[str, Any], ...] = ()  # a ContextHandler's events, redacted
     notice: str | None = None  # a code-built reply for a definite failure (missing secret)
-    # PER-268: a failed extension call's own reason, the last meaningful line of its stderr
-    # (redacted, cleaned and clipped: ``stderr_reason``), for the failure reply.
+    # PER-268: a failed extension call's own reason, for the failure reply: its refusal lines
+    # (``ext_refusal``) when it printed any, else the last meaningful line of its stderr tail
+    # (``stderr_reason``); redacted, cleaned and clipped.
     reason: str | None = None
 
 
@@ -265,7 +292,14 @@ class Executor:
             self._record(intent, key, decision, outcome, start, redactor)
             raise
         except ToolFailed as e:
-            outcome = ToolResult(ok=False, error=f"ToolFailed: {e}")
+            # An extension's refusal line rides on the error, so every reply that shows
+            # the error (the brain's tool result, a worker request) shows why.
+            refusal = _refusal(e)
+            outcome = ToolResult(
+                ok=False,
+                error=f"ToolFailed: {e}" + (f": {refusal}" if refusal else ""),
+                reason=refusal,
+            )
             tail = _stderr_tail(e)
         except Exception as e:
             outcome = self._classify(intent, f"{type(e).__name__}: {e}")
@@ -360,6 +394,7 @@ class Executor:
             outcome,
             data=self._cap(intent, redactor.deep(outcome.data)),
             error=None if outcome.error is None else redactor.text(outcome.error),
+            reason=None if outcome.reason is None else redactor.text(outcome.reason),
             events=redactor.deep(outcome.events),
             duration_ms=int((time.monotonic() - start) * 1000),
             idempotency_key=key,
@@ -367,7 +402,7 @@ class Executor:
         detail: dict[str, Any] = {}
         if stderr_tail:
             detail["stderr_tail"] = redactor.text(stderr_tail)
-            if not outcome.ok:
+            if not outcome.ok and outcome.reason is None:
                 reason = stderr_reason(detail["stderr_tail"], intent.extension)
                 outcome = replace(outcome, reason=reason)
         with transaction(self.conn):
