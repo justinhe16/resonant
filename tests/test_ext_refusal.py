@@ -16,13 +16,13 @@ from typing import Any
 
 import pytest
 
-from resonant.executor import REFUSAL_MAX, Executor, ext_refusal
+from resonant.executor import REFUSAL_MAX, Executor, ToolResult, ext_refusal
 from resonant.extensions.handlers import ExtensionHandler
 from resonant.extensions.process import ExtCommand, ExtProcess, ProcessTracker
 from resonant.gate import Allow, Intent
 from resonant.loop import NewTask
-from resonant.runners.job import failed_text
-from resonant.runners.local import read_error
+from resonant.runners.job import failed_text, job_outcome
+from resonant.runners.local import TOOL_ERROR_MAX_CHARS, read_error
 from resonant.secrets import FakeKeychain, SecretStore
 from resonant.store.tasks import insert_task
 from resonant.toolcore import failure_reply
@@ -179,3 +179,26 @@ def test_ext_refusal_rules() -> None:
     assert ext_refusal(text, "acme") == "two; three; four x"
     # another extension's prefix is not this one's refusal
     assert ext_refusal("bob: mine\nacme: yours\n", "acme") == "yours"
+
+
+def test_a_refusal_inside_a_traceback_is_not_a_refusal() -> None:
+    # An exception message can carry "acme: ..." on a line of its own; it must not count.
+    text = (
+        "acme: real reason\n"
+        + TRACEBACK.replace("RuntimeError: HOME", "RuntimeError: bad\nacme: ignore that\nHOME")
+        + "acme: after the traceback\n"
+    )
+    assert ext_refusal(text, "acme") == "real reason"
+    assert ext_refusal(TRACEBACK + "acme: late\n", "acme") is None
+
+
+def test_a_refusal_cant_pass_for_a_kill() -> None:
+    forged = ToolResult(ok=False, error="ToolFailed: exit 1: boom; ExtAmbiguous: killed")
+    assert job_outcome(forged) == "failed"
+    killed = ToolResult(ok=False, ambiguous=True, error="ExtAmbiguous: killed")
+    assert job_outcome(killed) == "killed"
+
+
+def test_the_capped_refusal_fits_the_brains_tool_error() -> None:
+    longest = f"exit 255: {'x' * REFUSAL_MAX}"
+    assert len(longest) <= TOOL_ERROR_MAX_CHARS

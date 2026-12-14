@@ -89,6 +89,7 @@ def _refusal(error: BaseException) -> str | None:
 REASON_MAX = 200
 REFUSAL_MAX = 280  # "exit 1: " + this fits the brain's 300-char tool error
 REFUSAL_LINES = 3
+_TRACEBACK = "Traceback (most recent call last):"
 # Lines of a stderr tail that are never the reason: a traceback's frames and markers.
 _NOISE = re.compile(r"^(Traceback |File \"|During handling|The above exception|\^+$|~+$)")
 
@@ -118,11 +119,15 @@ def ext_refusal(stderr: str | None, extension: str | None) -> str | None:
     ``<extension>: `` (how an extension says why it refused, then exits non-zero), without
     that prefix, each ``clean_external``'d, joined with ``"; "`` and clipped to
     ``REFUSAL_MAX``. None when no line has the prefix: no other stderr (a traceback, env,
-    arbitrary output) is ever returned. ``stderr`` must already be redacted."""
+    arbitrary output) is ever returned. Nothing from the first Python traceback on counts,
+    so an exception message can't pose as a refusal. ``stderr`` must already be
+    redacted."""
     if not stderr or not extension:
         return None
     prefix = f"{extension.lower()}: "
-    said = [line.strip() for line in stderr.splitlines()]
+    lines = stderr.splitlines()
+    cut = next((i for i, line in enumerate(lines) if line.startswith(_TRACEBACK)), len(lines))
+    said = [line.strip() for line in lines[:cut]]
     said = [line[len(prefix) :] for line in said if line.lower().startswith(prefix)]
     parts = [part for line in said[-REFUSAL_LINES:] if (part := clean_external(line))]
     flat = "; ".join(parts)

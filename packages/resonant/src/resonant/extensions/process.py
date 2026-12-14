@@ -484,7 +484,9 @@ class ExtRequest:
     env: Mapping[str, str]
     timeout_s: float
     label: str = ""  # "<ext>/<tool>", for logs; never args
-    extension: str = ""  # the extension's name: its ``<name>: `` stderr lines are refusals
+    # The extension's name, for a tool call: its ``<name>: `` stderr lines are refusals.
+    # Empty (health checks, recovery, MCP): no refusal is read.
+    extension: str = ""
 
 
 @dataclass(frozen=True)

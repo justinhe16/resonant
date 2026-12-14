@@ -187,7 +187,7 @@ class JobRunner:
                     return await self._done(task, ext, label, "denied", error=reason)
                 assert called.result is not None  # unpinned: ran (ok, failed or ambiguous)
                 result = called.result
-            outcome = _outcome(result)
+            outcome = job_outcome(result)
             s.set(outcome=outcome)
         return await self._done(task, ext, label, outcome, result=result)
 
@@ -309,11 +309,15 @@ class JobRunner:
         return at.astimezone(self.tz).date().isoformat()
 
 
-def _outcome(result: ToolResult) -> str:
+KILLED_ERROR = "ExtAmbiguous: killed"  # the executor's error for a kill-switch kill
+
+
+def job_outcome(result: ToolResult) -> str:
     """``killed`` is the kill switch (``ExtAmbiguous: killed``): audited, not reported and
-    not counted as a failure."""
+    not counted as a failure. Matched exactly: a failure's error can end with the
+    extension's own refusal text (``ext_refusal``), which must not pass for a kill."""
     if result.ok:
         return "ok"
-    if (result.error or "").endswith("ExtAmbiguous: killed"):
+    if result.error == KILLED_ERROR:
         return "killed"
     return "ambiguous" if result.ambiguous else "failed"
