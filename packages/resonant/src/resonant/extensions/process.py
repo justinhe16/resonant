@@ -12,7 +12,9 @@ element. Nothing runs through a shell.
 - stdin is ``/dev/null``; the process starts in a new session (its own process group).
 - stdout is read in chunks up to ``stdout_cap``; past that the tree is killed. stderr keeps
   only its last ``stderr_cap`` bytes and is never logged or returned, except a redacted
-  200-char tail on the exceptions for the failure audit row.
+  200-char tail on the exceptions for the failure audit row, and, on a non-zero exit, the
+  extension's own refusal lines (``<extension>: <why>``, :func:`resonant.executor.ext_refusal`)
+  on :class:`ExtFailed`, which the executor appends to the model-facing error.
 - Secrets never touch the child's environment or argv (a same-user process can read both with
   ``sysctl KERN_PROCARGS2``, which no sandbox can deny). The ``RESONANT_SECRET_*`` keys that
   :func:`scratch_env` builds are the daemon-side hand-off only: :meth:`ExtProcess.run_raw` strips
@@ -55,7 +57,7 @@ from typing import Any, Protocol, cast
 
 import psutil
 
-from resonant.executor import ToolFailed
+from resonant.executor import ToolFailed, ext_refusal
 from resonant.extensions.checks import argv0_error
 
 log = logging.getLogger(__name__)
@@ -118,12 +120,14 @@ class ExtFailed(ToolFailed):
     """The command exited non-zero, or couldn't start: definitely nothing took effect.
 
     ``stderr_tail`` is at most 200 redacted chars, for the failure audit row only.
+    ``refusal`` is the extension's own redacted refusal lines (``ext_refusal``), or "".
     """
 
-    def __init__(self, reason: str, *, stderr_tail: str = "") -> None:
+    def __init__(self, reason: str, *, stderr_tail: str = "", refusal: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
         self.stderr_tail = stderr_tail
+        self.refusal = refusal
 
 
 class ExtAmbiguous(Exception):
@@ -480,6 +484,9 @@ class ExtRequest:
     env: Mapping[str, str]
     timeout_s: float
     label: str = ""  # "<ext>/<tool>", for logs; never args
+    # The extension's name, for a tool call: its ``<name>: `` stderr lines are refusals.
+    # Empty (health checks, recovery, MCP): no refusal is read.
+    extension: str = ""
 
 
 @dataclass(frozen=True)
@@ -499,6 +506,7 @@ class RawResult:
     stderr_tail: str
     event_lines: tuple[str, ...]
     duration_ms: int
+    refusal: str = ""  # the redacted ``<extension>: `` lines (``ext_refusal``), or ""
 
 
 @dataclass(frozen=True)
@@ -545,7 +553,9 @@ class ExtProcess:
         """Run and apply the result contract (see the module docstring)."""
         raw = await self.run_raw(req, redact=redact)
         if raw.returncode > 0:
-            raise ExtFailed(f"exit {raw.returncode}", stderr_tail=raw.stderr_tail)
+            raise ExtFailed(
+                f"exit {raw.returncode}", stderr_tail=raw.stderr_tail, refusal=raw.refusal
+            )
         if raw.returncode < 0:
             raise ExtAmbiguous(f"signal {-raw.returncode}", stderr_tail=raw.stderr_tail)
         try:
@@ -693,7 +703,8 @@ class ExtProcess:
             for f in files[len(transports) :]:
                 f.close()
         out, err, evs = bufs
-        tail = redact(err.decode(errors="replace"))[-STDERR_TAIL:]
+        said = redact(err.decode(errors="replace"))
+        tail = said[-STDERR_TAIL:]
         if entry.reason is not None:
             log.info("ext.process.ended", extra={"label": req.label, "reason": entry.reason})
             raise ExtAmbiguous(entry.reason, stderr_tail=tail)
@@ -705,6 +716,7 @@ class ExtProcess:
             stderr_tail=tail,
             event_lines=tuple(line for line in lines if line.strip()),
             duration_ms=int((time.monotonic() - started) * 1000),
+            refusal=ext_refusal(said, req.extension) or "",
         )
 
     async def _watch(
@@ -904,7 +916,7 @@ class FakeExtProcess:
         try:
             out = await self.run(req, redact=redact)
         except ExtFailed as e:
-            return RawResult(1, "", e.stderr_tail, (), 0)
+            return RawResult(1, "", e.stderr_tail, (), 0, refusal=e.refusal)
         return RawResult(0, redact(json.dumps(out.data)), "", (), out.duration_ms)
 
 

@@ -86,6 +86,7 @@ class ExtensionHandler(ContextHandler):
                 env=env,
                 timeout_s=self.spec.timeout_s,
                 label=f"{self.ext}/{self.spec.name}",
+                extension=self.ext,
             ),
             redact=redactor.text,
         )
