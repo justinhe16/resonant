@@ -22,7 +22,8 @@ relay:                                  # status relay to Supabase (docs/dashboa
   enabled: false                        # pushes the remote-tier snapshot only; keeps pushing while /kill-paused
   supabase_url: null                    # https://<ref>.supabase.co
   anon_key: null                        # the project's anon/publishable key (public); the write token is Keychain relay/supabase_key
-  every_s: 60
+  every_s: 60                           # a heartbeat each tick; the full snapshot only when it changed
+  full_every_s: 600                     # ...and at least this often (PER-373)
   fly_app: null                         # the Fly relay app, for `resonant relay deploy` (token: Keychain relay/fly_deploy_token)
   fly_path: null                        # the fly binary; default fly/flyctl on PATH, then /opt/homebrew/bin/fly
 

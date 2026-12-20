@@ -291,6 +291,7 @@ def test_authenticated_has_select_only_and_no_rpc(db: Pg, tmp_path: Path) -> Non
         "delete from public.snapshot_latest;",
         "select * from relay_private.config;",
         f"select public.relay_ingest('{INGEST}', '{{}}');",
+        f"select public.relay_heartbeat('{INGEST}', now()::text);",
         f"select public.relay_status('{STATUS}');",
     ):
         r = db.run(sql, role="authenticated", claims=OWNER_AAL2)
@@ -896,6 +897,180 @@ def test_panel_day_rate_limit(db: Pg) -> None:
     assert len(day_rows(db)) == 30
 
 
+# --- the heartbeat (PER-373) -----------------------------------------------------------------
+
+
+def heartbeat(
+    db: Pg,
+    taken_at: datetime | str,
+    *,
+    token: str = INGEST,
+    instance: str | None = None,
+    last_tick: datetime | str | None = None,
+    role: str = "anon",
+) -> Result:
+    def lit(v: datetime | str) -> str:
+        return _lit(v.isoformat() if isinstance(v, datetime) else v) + "::jsonb #>> '{}'"
+
+    args = f"p_token => '{token}', p_taken_at => {lit(taken_at)}"
+    if instance is not None:
+        args += f", p_instance => '{instance}'"
+    if last_tick is not None:
+        args += f", p_last_tick => {lit(last_tick)}"
+    return db.run(f"select public.relay_heartbeat({args});", role=role)
+
+
+def _latest_row(db: Pg, instance: str = "resonant") -> tuple[datetime, datetime | None]:
+    out = db.ok(
+        "select taken_at || '|' || coalesce(last_tick::text, '') from public.snapshot_latest"
+        f" where instance = '{instance}';"
+    )
+    taken, tick = out.split("|")
+    return datetime.fromisoformat(taken), (datetime.fromisoformat(tick) if tick else None)
+
+
+def _toast_chunks(db: Pg) -> str:
+    """Every TOAST chunk of snapshot_latest, with the transaction that wrote it."""
+    toast = db.ok(
+        "select reltoastrelid::regclass from pg_class"
+        " where oid = 'public.snapshot_latest'::regclass;"
+    )
+    return db.ok(
+        f"select count(*) || ':' || string_agg(xmin::text || '/' || chunk_id || '/' || chunk_seq,"
+        f" ',' order by chunk_id, chunk_seq) from {toast};"
+    )
+
+
+def _a_minute_ago(db: Pg) -> None:
+    """Move every received_at back, out of the rate windows."""
+    db.ok(
+        "update public.snapshots set received_at = received_at - interval '1 minute';"
+        "update public.snapshot_latest set received_at = received_at - interval '1 minute';"
+    )
+
+
+def test_a_heartbeat_moves_only_the_freshness_columns(db: Pg, tmp_path: Path) -> None:
+    """The point of PER-373: the stored snapshot (TOASTed) is not rewritten, and no history
+    row is written."""
+    old = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=4)
+    # Incompressible padding, so `data` is stored out of line (TOASTed) as a real one is.
+    data = remote_snapshot(tmp_path, taken_at=old.isoformat(), padding=os.urandom(20_000).hex())
+    assert ingest(db, data).ok
+    chunks = _toast_chunks(db)
+    assert int(chunks.split(":")[0]) > 0  # it is out of line
+    row_xmin = db.ok("select xmin from public.snapshot_latest;")
+    _a_minute_ago(db)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    tick = now - timedelta(seconds=7)
+    assert heartbeat(db, now, instance="resonant", last_tick=tick).ok
+    assert _latest_row(db) == (now, tick)
+    assert (
+        db.ok("select received_at > now() - interval '5 seconds' from public.snapshot_latest;")
+        == "t"
+    )
+    assert latest(db) == data  # the snapshot itself is untouched
+    assert _toast_chunks(db) == chunks  # ... and not even rewritten: the same chunks
+    assert db.ok("select xmin from public.snapshot_latest;") != row_xmin  # the row was updated
+    assert count(db) == 1  # no history row
+    # Without p_instance (the token decides) and without a last tick.
+    _a_minute_ago(db)
+    later = now + timedelta(seconds=60)
+    assert heartbeat(db, later).ok
+    assert _latest_row(db) == (later, None)
+
+
+def test_a_late_or_too_soon_heartbeat_changes_nothing(db: Pg, tmp_path: Path) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    assert ingest(db, remote_snapshot(tmp_path, taken_at=now.isoformat())).ok
+    _a_minute_ago(db)
+    # Not newer than what is stored (a late arrival): accepted, nothing moves.
+    assert heartbeat(db, now - timedelta(seconds=30)).ok
+    assert heartbeat(db, now).ok
+    assert _latest_row(db) == (now, None)
+    # The rate window: one write per 10 s an instance; inside it a call succeeds and does nothing.
+    assert heartbeat(db, now + timedelta(seconds=1)).ok
+    assert heartbeat(db, now + timedelta(seconds=2)).ok
+    assert _latest_row(db)[0] == now + timedelta(seconds=1)
+    # A full push after heartbeats still replaces the row (its taken_at is newer).
+    _a_minute_ago(db)
+    newer = now + timedelta(seconds=90)
+    assert ingest(db, remote_snapshot(tmp_path, taken_at=newer.isoformat(), version="new")).ok
+    assert latest(db)["version"] == "new" and _latest_row(db)[0] == newer
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "state"),
+    [
+        ({"token": "short"}, "PT403"),
+        ({"token": INGEST + "x"}, "PT403"),
+        ({"token": STATUS}, "PT403"),
+        ({"instance": "team"}, "PT403"),
+        ({"taken_at": "not a time"}, "PT400"),
+        ({"taken_at": "2999-01-01T00:00:00Z"}, "PT400"),
+        ({"last_tick": "not a time"}, "PT400"),
+        ({"last_tick": "2999-01-01T00:00:00Z"}, "PT400"),
+    ],
+)
+def test_heartbeat_refusals(db: Pg, tmp_path: Path, kwargs: dict[str, Any], state: str) -> None:
+    assert ingest(db, remote_snapshot(tmp_path)).ok
+    _a_minute_ago(db)
+    before = _latest_row(db)
+    args: dict[str, Any] = {"taken_at": datetime.now(UTC)} | kwargs
+    r = heartbeat(db, **args)
+    assert r.sqlstate == state, r.err
+    assert _latest_row(db) == before
+
+
+def test_a_heartbeat_with_nothing_to_refresh_is_409(db: Pg) -> None:
+    """The daemon sends the full snapshot on this."""
+    r = heartbeat(db, datetime.now(UTC))
+    assert r.sqlstate == "PT409", r.err
+    assert count_latest(db) == 0
+    add_team(db)  # another instance's row doesn't count
+    assert heartbeat(db, datetime.now(UTC), token=TEAM).sqlstate == "PT409"
+
+
+def test_a_heartbeat_touches_only_its_own_instance(db: Pg, tmp_path: Path) -> None:
+    add_team(db)
+    old = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=3)
+    assert ingest(db, remote_snapshot(tmp_path, taken_at=old.isoformat())).ok
+    team = remote_snapshot(tmp_path, taken_at=old.isoformat(), instance=TEAM_ID)
+    assert ingest_as(db, team, token=TEAM).ok
+    _a_minute_ago(db)
+    now = datetime.now(UTC).replace(microsecond=0)
+    assert heartbeat(db, now, token=TEAM, instance="team").ok
+    assert _latest_row(db, "team")[0] == now
+    assert _latest_row(db, "resonant")[0] == old
+
+
+def test_status_reads_a_heartbeating_instance_as_fresh(db: Pg, tmp_path: Path) -> None:
+    """The Fly checker's STALE_AFTER (5 min) must not fire while heartbeats arrive: taken_at is
+    the heartbeat's; health and secrets are still the last full push's."""
+    add_team(db)
+    old = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=9)
+    health = [{"name": "model", "state": "ok", "since": None}]
+    assert ingest(db, remote_snapshot(tmp_path, taken_at=old.isoformat(), health=health)).ok
+    team = remote_snapshot(tmp_path, taken_at=old.isoformat(), instance=TEAM_ID, health=[])
+    assert ingest_as(db, team, token=TEAM).ok
+    _a_minute_ago(db)
+    now = datetime.now(UTC).replace(microsecond=0)
+    assert heartbeat(db, now).ok
+    out = json.loads(status(db).out)
+    assert set(out) == {"instances", "taken_at", "health"}
+    by = {i["instance"]: i for i in out["instances"]}
+    assert datetime.fromisoformat(by["resonant"]["taken_at"]) == now
+    assert by["resonant"]["health"] == [{"name": "model", "state": "ok"}]
+    assert datetime.fromisoformat(by["team"]["taken_at"]) == old  # no heartbeat: as stored
+    assert datetime.fromisoformat(out["taken_at"]) == now  # the old checker's field too
+    assert out["health"] == [{"name": "model", "state": "ok"}]
+    # A newer full push wins over an older heartbeat, as before.
+    _a_minute_ago(db)
+    newer = now + timedelta(seconds=60)
+    assert ingest(db, remote_snapshot(tmp_path, taken_at=newer.isoformat(), health=[])).ok
+    assert datetime.fromisoformat(json.loads(status(db).out)["taken_at"]) == newer
+
+
 # --- instances (PER-304) ---------------------------------------------------------------------
 
 TEAM = "c" * 8 + "0011223344556677" * 3
@@ -1238,3 +1413,33 @@ def test_the_migration_on_an_unconfigured_project(tmp_path: Path) -> None:
         db.ok(INSTANCES_MIGRATION.read_text())
         assert db.ok("select count(*) from relay_private.ingest_tokens;") == "0"
         assert ingest(db, remote_snapshot(tmp_path)).sqlstate == "PT403"
+
+
+HEARTBEAT_MIGRATION = ROOT / "supabase" / "migrations" / "20261219000000_relay_heartbeat.sql"
+
+
+def test_the_heartbeat_migration_keeps_the_latest_rows(tmp_path: Path) -> None:
+    """Applied to the schema before it, with a pushed snapshot: the row stays, an old daemon's
+    push keeps working, and a heartbeat refreshes it."""
+    before = [m for m in MIGRATIONS if m.name < HEARTBEAT_MIGRATION.name]
+    assert HEARTBEAT_MIGRATION in MIGRATIONS and len(before) == MIGRATIONS.index(
+        HEARTBEAT_MIGRATION
+    )
+    with cluster(before) as db:
+        db.ok(
+            f"update relay_private.config set owner_id = '{OWNER}',"
+            f" status_token_sha256 = decode('{_sha(STATUS)}', 'hex');"
+            "insert into relay_private.ingest_tokens (instance, token_sha256)"
+            f" values ('resonant', decode('{_sha(INGEST)}', 'hex'));"
+        )
+        old = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+        assert ingest(db, remote_snapshot(tmp_path, taken_at=old.isoformat(), version="pre")).ok
+        db.ok(HEARTBEAT_MIGRATION.read_text())
+        assert latest_of(db, "resonant")["version"] == "pre"
+        assert _latest_row(db) == (old, None)
+        _a_minute_ago(db)
+        now = datetime.now(UTC).replace(microsecond=0)
+        assert heartbeat(db, now).ok
+        assert datetime.fromisoformat(json.loads(status(db).out)["taken_at"]) == now
+        assert ingest(db, remote_snapshot(tmp_path, version="post")).ok  # an old daemon
+        assert latest_of(db, "resonant")["version"] == "post"

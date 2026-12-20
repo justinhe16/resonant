@@ -1,9 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import { remote, remoteV1Raw } from "@/test/fixtures";
-import { wrapSupabase } from "./supabase";
+import { fresher, wrapSupabase } from "./supabase";
 
-type Row = { data: unknown; taken_at: string };
+type Row = { data: unknown; taken_at: string; last_tick?: string | null };
 
 interface FakeOpts {
   session?: boolean;
@@ -88,7 +88,7 @@ describe("wrapSupabase", () => {
     const second = await client.latest();
     expect(second).toBe(first); // the cached one
     const selects = f.from.mock.results.map((r) => (r.value as { select: { mock: { calls: string[][] } } }).select.mock.calls[0]![0]);
-    expect(selects).toEqual(["taken_at", "data, taken_at", "taken_at"]); // body once, time twice
+    expect(selects).toEqual(["taken_at", "*", "taken_at"]); // body once, time twice
   });
 
   it("fetches again when a newer snapshot arrives", async () => {
@@ -99,6 +99,19 @@ describe("wrapSupabase", () => {
     const newer = { ...remote, taken_at: "2026-10-16T09:01:00+00:00" };
     o.latest = { data: newer, taken_at: newer.taken_at };
     expect((await client.latest())?.taken_at).toBe(newer.taken_at);
+  });
+
+  it("takes a heartbeat's times when the row is newer than its snapshot (PER-373)", async () => {
+    const beat = "2026-10-16T09:09:00+00:00";
+    const tick = "2026-10-16T09:08:50+00:00";
+    const o: FakeOpts = { latest: { data: remote, taken_at: remote.taken_at } };
+    const client = wrapSupabase(fake(o).sb);
+    expect((await client.latest())?.taken_at).toBe(remote.taken_at);
+    o.latest = { data: remote, taken_at: beat, last_tick: tick };
+    const snap = await client.latest();
+    expect(snap?.taken_at).toBe(beat);
+    expect(snap?.last_tick).toBe(tick);
+    expect(snap?.version).toBe(remote.version); // the rest is the stored snapshot
   });
 
   it("falls back to the newest history row when snapshot_latest is empty", async () => {
@@ -229,5 +242,28 @@ describe("instances (PER-306)", () => {
     const sb = { auth: {}, from: vi.fn(() => query) } as unknown as SupabaseClient;
     await wrapSupabase(sb).panelDay("github", "prs", "2026-10-15", "team");
     expect(eqs).toContainEqual(["instance", "team"]);
+  });
+});
+
+describe("fresher", () => {
+  const base = { ...remote, taken_at: "2026-10-16T09:00:00+00:00", last_tick: "2026-10-16T08:59:55+00:00" } as never;
+
+  it("keeps the snapshot's times when the row is not newer", () => {
+    expect(fresher(base, { data: null, taken_at: "2026-10-16T09:00:00+00:00", last_tick: "2026-10-16T08:00:00+00:00" })).toEqual({
+      taken_at: "2026-10-16T09:00:00+00:00",
+      last_tick: "2026-10-16T08:59:55+00:00",
+    });
+  });
+
+  it("takes the row's times after a heartbeat, its null last_tick too", () => {
+    const row = { data: null, taken_at: "2026-10-16T09:05:00+00:00", last_tick: null };
+    expect(fresher(base, row)).toEqual({ taken_at: row.taken_at, last_tick: null });
+  });
+
+  it("keeps the snapshot's last_tick for a row without the column (before the migration)", () => {
+    expect(fresher(base, { data: null, taken_at: "2026-10-16T09:05:00+00:00" })).toEqual({
+      taken_at: "2026-10-16T09:05:00+00:00",
+      last_tick: "2026-10-16T08:59:55+00:00",
+    });
   });
 });

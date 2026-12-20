@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -31,10 +32,12 @@ from resonant.config import RelayConfig, load_settings
 from resonant.dashboard import pusher as pusher_mod
 from resonant.dashboard.pusher import (
     FAIL_AFTER,
+    HEARTBEAT_PATH,
     INGEST_PATH,
     SUPABASE_KEY_REF,
     SnapshotPusher,
     clear_relay_health,
+    content_hash,
     data_size,
 )
 from resonant.dashboard.snapshot import (
@@ -65,6 +68,8 @@ class FakeSupabase:
     script: list[int | Exception] = field(default_factory=list[int | Exception])
     requests: list[httpx.Request] = field(default_factory=list[httpx.Request])
     stored: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    beats: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    has_heartbeat: bool = True  # False: a relay before PER-373's migration (404)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -73,13 +78,21 @@ class FakeSupabase:
             if isinstance(step, Exception):
                 raise step
             return httpx.Response(step, json={"message": f"scripted {step} {TOKEN}"})
-        if request.method != "POST" or request.url.path != INGEST_PATH:
+        paths = (INGEST_PATH, HEARTBEAT_PATH) if self.has_heartbeat else (INGEST_PATH,)
+        if request.method != "POST" or request.url.path not in paths:
             return httpx.Response(404)
         if request.headers.get("apikey") != ANON:
             return httpx.Response(401)
         body = json.loads(request.content)
         if hashlib.sha256(str(body.get("p_token", "")).encode()).hexdigest() != self.token_sha256:
             return httpx.Response(403)
+        if request.url.path == HEARTBEAT_PATH:
+            # relay_heartbeat: 409 with nothing stored to refresh; never a snapshot.
+            if not self.stored:
+                return httpx.Response(409)
+            assert "p_data" not in body
+            self.beats.append(body)
+            return httpx.Response(204)
         data = body["p_data"]
         if data_size(data) > 262144:
             return httpx.Response(413)
@@ -114,6 +127,7 @@ def make_pusher(
     *,
     keychain: FakeKeychain | None = None,
     sleep: Callable[[float], Any] | None = None,
+    monotonic: Callable[[], float] | None = None,
     **config: Any,
 ) -> SnapshotPusher:
     settings = load_settings()
@@ -135,6 +149,7 @@ def make_pusher(
         sleep=sleep or Sleeps(),
         clock=lambda: T0,
         jitter=lambda: 0.0,
+        monotonic=monotonic or time.monotonic,
     )
 
 
@@ -503,7 +518,7 @@ async def test_errors_never_carry_secrets(
 async def test_redactor_covers_a_detail_that_quotes_the_token(db: sqlite3.Connection) -> None:
     p = make_pusher(db, FakeSupabase(), max_attempts=1)
 
-    async def quoting(body: bytes) -> pusher_mod.PushOutcome:
+    async def quoting(body: bytes, url: str | None = None) -> pusher_mod.PushOutcome:
         return pusher_mod.PushOutcome(False, False, f"echo {TOKEN} and {ANON}")
 
     p._post = quoting  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
@@ -703,12 +718,177 @@ def test_the_halving_stops_as_soon_as_it_fits(
     assert out["extensions"] == half["extensions"]  # the panels step already ran
 
 
+# --- full snapshot or heartbeat (PER-373) ----------------------------------------------------
+
+
+class Clock:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _paths(fake: FakeSupabase) -> list[str]:
+    return [r.url.path for r in fake.requests]
+
+
+def _settled(db: sqlite3.Connection) -> None:
+    """The relay row already ``ok``: otherwise the first push that lands changes it (from no
+    row), which is a content change of its own and sends the second push in full too."""
+    kv_set(db, RELAY_HEALTH_KV, {"state": "ok", "since": None, "detail": None})
+
+
+async def test_unchanged_content_sends_a_heartbeat(db: sqlite3.Connection) -> None:
+    fake, clock = FakeSupabase(), Clock()
+    _settled(db)
+    p = make_pusher(db, fake, monotonic=clock)
+    assert (await p.push_once()).ok
+    clock.t += 60
+    outcome = await p.push_once()
+    assert outcome.ok and outcome.detail == "heartbeat"
+    assert _paths(fake) == [INGEST_PATH, HEARTBEAT_PATH]
+    assert len(fake.stored) == 1  # the snapshot went once
+    [beat] = fake.beats
+    assert set(beat) == {"p_token", "p_taken_at", "p_instance", "p_last_tick"}
+    assert beat["p_token"] == TOKEN and beat["p_instance"] == "resonant"
+    assert datetime.fromisoformat(beat["p_taken_at"]) >= datetime.fromisoformat(
+        fake.stored[0]["taken_at"]
+    )
+    assert health(db)["state"] == "ok"
+
+
+async def test_changed_content_sends_the_full_snapshot(db: sqlite3.Connection) -> None:
+    fake, clock = FakeSupabase(), Clock()
+    _settled(db)
+    p = make_pusher(db, fake, monotonic=clock)
+    await p.push_once()
+    clock.t += 60
+    kv_set(db, "paused", True)  # the content changed
+    await p.push_once()
+    clock.t += 60
+    await p.push_once()  # and is the same again
+    assert _paths(fake) == [INGEST_PATH, INGEST_PATH, HEARTBEAT_PATH]
+    assert [d["paused"] for d in fake.stored] == [False, True]
+
+
+async def test_the_full_snapshot_goes_at_least_every_full_every_s(db: sqlite3.Connection) -> None:
+    fake, clock = FakeSupabase(), Clock()
+    _settled(db)
+    p = make_pusher(db, fake, monotonic=clock, full_every_s=600)
+    for _ in range(12):  # 11 minutes of ticks, nothing changing
+        await p.push_once()
+        clock.t += 60
+    paths = _paths(fake)
+    assert paths[0] == INGEST_PATH and paths[10] == INGEST_PATH  # at 0 s and 600 s
+    assert paths.count(INGEST_PATH) == 2 and paths.count(HEARTBEAT_PATH) == 10
+
+
+async def test_a_relay_without_relay_heartbeat_gets_full_snapshots(
+    db: sqlite3.Connection,
+) -> None:
+    """A new daemon before the migration: the 404 sends the full snapshot in the same tick (the
+    health stays ok), the next ticks send it straight away, and a heartbeat is tried again after
+    full_every_s."""
+    fake, clock = FakeSupabase(has_heartbeat=False), Clock()
+    _settled(db)
+    p = make_pusher(db, fake, monotonic=clock, full_every_s=600)
+    await p.push_once()
+    clock.t += 60
+    assert (await p.push_once()).ok
+    assert _paths(fake) == [INGEST_PATH, HEARTBEAT_PATH, INGEST_PATH]
+    assert len(fake.stored) == 2 and health(db)["state"] == "ok"
+    for _ in range(9):  # up to 600 s after the 404: full ones only
+        clock.t += 60
+        await p.push_once()
+    assert _paths(fake)[3:] == [INGEST_PATH] * 9
+    fake.has_heartbeat = True  # the migration is applied
+    clock.t += 60
+    await p.push_once()
+    assert _paths(fake)[-1] == HEARTBEAT_PATH and len(fake.beats) == 1
+
+
+async def test_a_relay_with_nothing_to_refresh_gets_the_full_snapshot(
+    db: sqlite3.Connection,
+) -> None:
+    fake, clock = FakeSupabase(), Clock()
+    _settled(db)
+    p = make_pusher(db, fake, monotonic=clock)
+    await p.push_once()
+    fake.stored.clear()  # the relay lost the row
+    clock.t += 60
+    assert (await p.push_once()).ok
+    assert _paths(fake) == [INGEST_PATH, HEARTBEAT_PATH, INGEST_PATH]
+    assert len(fake.stored) == 1 and not fake.beats
+
+
+async def test_a_failed_heartbeat_is_a_failed_push_and_the_next_one_is_full(
+    db: sqlite3.Connection,
+) -> None:
+    fake, clock = FakeSupabase(), Clock()
+    _settled(db)
+    p = make_pusher(db, fake, monotonic=clock, max_attempts=2)
+    await p.push_once()
+    clock.t += 60
+    fake.script = [503, 503]
+    outcome = await p.push_once()
+    assert not outcome.ok and "after 2 attempts" in outcome.detail
+    assert _paths(fake)[1:] == [HEARTBEAT_PATH, HEARTBEAT_PATH]
+    assert health(db)["state"] == "degraded"
+    clock.t += 60
+    await p.push_once()  # the relay row in the snapshot changed: the full one goes
+    assert _paths(fake)[-1] == INGEST_PATH and fake.stored[-1]["health"] != fake.stored[0]["health"]
+
+
+async def test_a_failed_full_push_is_sent_again_in_full(db: sqlite3.Connection) -> None:
+    fake, clock = FakeSupabase(), Clock()
+    _settled(db)
+    p = make_pusher(db, fake, monotonic=clock, max_attempts=1)
+    fake.script = [503]
+    assert not (await p.push_once()).ok
+    assert p.sent_hash is None
+    clock.t += 60
+    assert (await p.push_once()).ok
+    assert _paths(fake) == [INGEST_PATH, INGEST_PATH]
+
+
+def test_the_content_hash_ignores_taken_at_and_last_tick(db: sqlite3.Connection) -> None:
+    settings = load_settings()
+    _seed_local_text(db)
+
+    def dump(now: datetime, tick: datetime | None) -> dict[str, Any]:
+        snap = build_snapshot(
+            db, settings, started_at=T0, last_tick=tick, now=now, version="abcdef12"
+        )
+        return to_remote(snap).model_dump(mode="json")
+
+    now = utcnow()
+    a = dump(now, now - timedelta(seconds=5))
+    b = dump(now + timedelta(seconds=30), now + timedelta(seconds=25))
+    assert a["taken_at"] != b["taken_at"] and a["last_tick"] != b["last_tick"]
+    assert content_hash(a) == content_hash(b)
+    assert content_hash(a) == content_hash(json.loads(json.dumps(a)))  # key order, a round trip
+    assert content_hash(a) != content_hash({**a, "paused": not a["paused"]})
+    assert content_hash(a) != content_hash({**a, "version": "fedcba98"})
+
+
+def test_full_every_s_defaults_and_bounds() -> None:
+    assert RelayConfig().full_every_s == 600
+    for bad in (59, 86401):
+        with pytest.raises(ValueError):
+            RelayConfig(full_every_s=bad)
+
+
 # --- the run loop ----------------------------------------------------------------------------
 
 
 async def test_run_pushes_every_period_and_survives_a_crash(db: sqlite3.Connection) -> None:
     fake = FakeSupabase()
-    ticks = iter([0.0, 3.0, 100.0, 100.5, 200.0, 260.0])
+    # Each push reads the clock once more itself (PER-373: when its last full push was); the
+    # one that crashes never gets that far.
+    ticks = iter([0.0, 0.0, 3.0, 100.0, 100.5, 200.0, 200.0, 260.0])
     sleeps: list[float] = []
 
     async def sleep(s: float) -> None:
