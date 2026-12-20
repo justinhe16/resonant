@@ -122,10 +122,47 @@ _OK = PushOutcome(ok=True, fatal=False, detail="pushed")
 _BEAT_OK = PushOutcome(ok=True, fatal=False, detail="heartbeat")
 
 
+# A job's (or panel's) run times: the core jobs ``remind``, ``mcp`` and ``registered_jobs`` run
+# every minute, so these move on every tick with nothing else changing (measured live after
+# PER-373 shipped). content_hash counts only whether each is set; the outcome, fail streak and
+# health beside them still count, and the full push every ``full_every_s`` carries the times.
+RUN_TIMES: Final = ("last_run_at", "next_due")
+
+
+def _run_times_set(rows: Any) -> Any:
+    """``rows`` (a list of job, panel or diagram node objects) with each ``RUN_TIMES`` value
+    replaced by whether it is set."""
+    if not isinstance(rows, list):
+        return rows
+    return [
+        {k: (v is not None if k in RUN_TIMES else v) for k, v in cast(dict[str, Any], r).items()}
+        if isinstance(r, dict)
+        else r
+        for r in cast(list[Any], rows)
+    ]
+
+
 def content_hash(data: dict[str, Any]) -> str:
-    """A digest of a remote-tier dump without its ``PER_TICK`` fields (PER-373): equal for two
+    """A digest of a remote-tier dump without its ``PER_TICK`` fields (PER-373), and with the
+    ``RUN_TIMES`` of its jobs, panels and diagram nodes reduced to set or not: equal for two
     ticks that carry the same content, whatever their times."""
     body = {k: v for k, v in data.items() if k not in PER_TICK}
+    for key in ("core_jobs", "jobs"):
+        if key in body:
+            body[key] = _run_times_set(body[key])
+    if isinstance(exts := body.get("extensions"), list):
+        body["extensions"] = [
+            {
+                k: (_run_times_set(v) if k in ("jobs", "panels") else v)
+                for k, v in cast(dict[str, Any], e).items()
+            }
+            if isinstance(e, dict)
+            else e
+            for e in cast(list[Any], exts)
+        ]
+    if isinstance(diagram := body.get("diagram"), dict):
+        node = cast(dict[str, Any], diagram)
+        body["diagram"] = {**node, "nodes": _run_times_set(node.get("nodes"))}
     raw = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
 
