@@ -951,6 +951,23 @@ def test_the_content_hash_reduces_run_times_only_where_they_are_run_times() -> N
     unset = json.loads(json.dumps(base))
     unset["jobs"][0]["next_due"] = "2026-12-20T05:30:00Z"  # None -> set: a change
     assert content_hash(unset) != content_hash(base)
+    # An extension's panel with new data, or a job failing, still counts.
+    for key, value in (("updated_at", "2026-12-20T05:23:00Z"), ("fail_streak", 1)):
+        changed = json.loads(json.dumps(base))
+        changed["extensions"][0]["panels"][0][key] = value
+        assert content_hash(changed) != content_hash(base), key
+    failing = json.loads(json.dumps(base))
+    failing["extensions"][0]["jobs"][0]["last_outcome"] = "failed"
+    assert content_hash(failing) != content_hash(base)
+
+
+def test_the_content_hash_takes_malformed_shapes() -> None:
+    shapes: list[dict[str, Any]] = [
+        {}, {"extensions": "x", "diagram": 5}, {"diagram": {}}, {"core_jobs": [1, None]},
+    ]  # fmt: skip
+    for data in shapes:
+        assert len(content_hash(data)) == 64
+    assert content_hash({"diagram": {}}) != content_hash({"diagram": {"nodes": None}})
 
 
 def test_full_every_s_defaults_and_bounds() -> None:

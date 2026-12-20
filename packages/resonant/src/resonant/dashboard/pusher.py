@@ -160,9 +160,9 @@ def content_hash(data: dict[str, Any]) -> str:
             else e
             for e in cast(list[Any], exts)
         ]
-    if isinstance(diagram := body.get("diagram"), dict):
+    if isinstance(diagram := body.get("diagram"), dict) and "nodes" in diagram:
         node = cast(dict[str, Any], diagram)
-        body["diagram"] = {**node, "nodes": _run_times_set(node.get("nodes"))}
+        body["diagram"] = {**node, "nodes": _run_times_set(node["nodes"])}
     raw = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
 
