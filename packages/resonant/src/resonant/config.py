@@ -200,6 +200,9 @@ class RelayConfig(_Section):
     # The write credential is the Keychain item relay/supabase_key (the ingest token).
     anon_key: str | None = None
     every_s: float = Field(default=60.0, ge=15, le=3600)
+    # PER-373: the full snapshot goes when its content changed, and at least this often; the
+    # pushes in between are a light heartbeat (relay_heartbeat) that only says it is alive.
+    full_every_s: float = Field(default=600.0, ge=60, le=86400)
     timeout_s: float = Field(default=10.0, gt=0, le=30)  # per HTTP attempt
     max_attempts: int = Field(default=3, ge=1, le=5)  # per push; the rest waits for the next
     # PER-316: `resonant relay deploy`. The Fly app (example-relay); None refuses.

@@ -36,6 +36,15 @@ While ``relay.enabled``, the daemon runs :meth:`SnapshotPusher.run` as a backgro
   too (``instance``). The relay finds the instance from the ingest token and refuses (403) a
   push whose ``p_instance`` or snapshot says another, so one instance can never write another's
   rows. Each instance's token is ``relay/supabase_key`` in its own Keychain service.
+- **Heartbeat** (PER-373). The snapshot is built every tick, but the full one goes only when
+  its content changed (:func:`content_hash`: the scrubbed, fitted dump without the per-tick
+  ``taken_at`` and ``last_tick``) or ``relay.full_every_s`` after the last full push that
+  landed. On the ticks in between the pusher calls ``relay_heartbeat`` with the same token,
+  ``p_taken_at`` and ``p_last_tick``: the relay moves the freshness columns of the instance's
+  latest row and leaves its stored snapshot (and the history) alone. A 404 (the migration
+  isn't applied) or 409 (the relay has no snapshot of this instance to refresh) sends the full
+  snapshot in the same tick; after a 404 heartbeats wait ``full_every_s`` before trying again.
+  A heartbeat is a push for the health row, retries and the panel day uploads.
 - **Kill switch.** ``/kill`` doesn't stop the relay: it is outbound status, not an action, and
   a paused Mini is exactly what the owner wants to see from away. The snapshot says
   ``paused: true``. ``dry_run`` doesn't stop it either. Only ``relay.enabled: false`` does,
@@ -46,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import random
@@ -80,6 +90,7 @@ log = logging.getLogger(__name__)
 RELAY_EXT: Final = "relay"
 SUPABASE_KEY_REF: Final = secret_ref(RELAY_EXT, "supabase_key")
 INGEST_PATH: Final = "/rest/v1/rpc/relay_ingest"
+HEARTBEAT_PATH: Final = "/rest/v1/rpc/relay_heartbeat"  # PER-373
 DAY_PATH: Final = "/rest/v1/rpc/relay_panel_day"  # PER-286
 DAYS_PER_PUSH: Final = 3
 DAY_BACKOFF_S: Final = 60.0
@@ -95,6 +106,8 @@ BACKOFF_S: Final = 2.0
 BACKOFF_MAX_S: Final = 20.0
 
 RelayState = Literal["ok", "degraded", "failing"]
+# PER-373: the fields that change on every tick whatever else does; content_hash leaves them out.
+PER_TICK: Final = ("taken_at", "last_tick")
 
 
 @dataclass(frozen=True)
@@ -102,9 +115,19 @@ class PushOutcome:
     ok: bool
     fatal: bool  # retrying won't help: the owner has to fix something
     detail: str  # code-built; never a response body, URL or secret value
+    code: int | None = None  # the HTTP status, when there was one
 
 
 _OK = PushOutcome(ok=True, fatal=False, detail="pushed")
+_BEAT_OK = PushOutcome(ok=True, fatal=False, detail="heartbeat")
+
+
+def content_hash(data: dict[str, Any]) -> str:
+    """A digest of a remote-tier dump without its ``PER_TICK`` fields (PER-373): equal for two
+    ticks that carry the same content, whatever their times."""
+    body = {k: v for k, v in data.items() if k not in PER_TICK}
+    raw = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def data_size(data: Any) -> int:
@@ -372,6 +395,7 @@ class SnapshotPusher:
         self.conn = conn
         self.config = config
         self.url = config.supabase_url + INGEST_PATH
+        self.beat_url = config.supabase_url + HEARTBEAT_PATH
         self.day_url = config.supabase_url + DAY_PATH
         self.anon_key = config.anon_key
         self.instance = instance
@@ -387,6 +411,11 @@ class SnapshotPusher:
         self._monotonic = monotonic
         self._jitter = jitter
         self.failures = 0  # failed pushes in a row
+        # PER-373: the content hash and monotonic time of the last full push that landed, and
+        # until when heartbeats are off (a 404: the relay has no relay_heartbeat yet).
+        self.sent_hash: str | None = None
+        self.sent_at: float | None = None
+        self.beat_off_until: float | None = None
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -505,19 +534,53 @@ class SnapshotPusher:
             size = data_size(data)
         if size > MAX_BYTES:
             return PushOutcome(False, True, f"snapshot too large ({size} > {MAX_BYTES} bytes)")
+        digest = content_hash(data)
+        now = self._monotonic()
+        if self._beat_due(digest, now):
+            beat = json.dumps({
+                "p_token": token, "p_taken_at": data.get("taken_at"),
+                "p_instance": self.instance, "p_last_tick": data.get("last_tick"),
+            }).encode()  # fmt: skip
+            outcome = await self._attempts(beat, self.beat_url)
+            if outcome.ok:
+                return _BEAT_OK
+            if outcome.code not in (404, 409):
+                return self._failed(outcome, redactor)
+            # No relay_heartbeat yet (404), or nothing of ours to refresh (409): the full one.
+            if outcome.code == 404:
+                self.beat_off_until = now + self.config.full_every_s
+                log.info("status relay: no relay_heartbeat; sending full snapshots for now")
         body = json.dumps({"p_token": token, "p_data": data, "p_instance": self.instance}).encode()
+        outcome = await self._attempts(body, self.url)
+        if outcome.ok:
+            self.sent_hash, self.sent_at = digest, now
+            return outcome
+        return self._failed(outcome, redactor)
+
+    def _beat_due(self, digest: str, now: float) -> bool:
+        """A heartbeat will do: the content is what the last full push that landed sent, that
+        push is less than ``full_every_s`` old, and heartbeats aren't off after a 404."""
+        if self.sent_hash != digest or self.sent_at is None:
+            return False
+        if now - self.sent_at >= self.config.full_every_s:
+            return False
+        return self.beat_off_until is None or now >= self.beat_off_until
+
+    async def _attempts(self, body: bytes, url: str) -> PushOutcome:
+        """POST ``body`` with up to ``max_attempts`` tries (backoff between them)."""
         outcome = _OK
         for attempt in range(1, self.config.max_attempts + 1):
-            outcome = await self._post(body)
+            outcome = await self._post(body, url)
             if outcome.ok or outcome.fatal or attempt == self.config.max_attempts:
                 break
             await self._sleep(self._backoff(attempt))
-        if outcome.ok:
-            return outcome
+        return outcome
+
+    def _failed(self, outcome: PushOutcome, redactor: Redactor) -> PushOutcome:
         detail = scrub(redactor.text(outcome.detail))
         if self.config.max_attempts > 1 and not outcome.fatal:
             detail = f"{detail} (after {self.config.max_attempts} attempts)"
-        return PushOutcome(False, outcome.fatal, detail)
+        return PushOutcome(False, outcome.fatal, detail, outcome.code)
 
     def _backoff(self, attempt: int) -> float:
         base = min(BACKOFF_MAX_S, BACKOFF_S * 2 ** (attempt - 1))
@@ -558,12 +621,14 @@ class SnapshotPusher:
                 False,
                 True,
                 f"HTTP {code}: credentials rejected (check {SUPABASE_KEY_REF} and relay.anon_key)",
+                code,
             )
         if code == 429 or code >= 500:
-            return PushOutcome(False, False, f"HTTP {code}")
+            return PushOutcome(False, False, f"HTTP {code}", code)
+        rpc = (url or self.url).rsplit("/", 1)[-1]
         if code == 404:
-            return PushOutcome(False, True, "HTTP 404: relay_ingest not found (migration applied?)")
-        return PushOutcome(False, True, f"HTTP {code}: snapshot refused")
+            return PushOutcome(False, True, f"HTTP 404: {rpc} not found (migration applied?)", code)
+        return PushOutcome(False, True, f"HTTP {code}: snapshot refused", code)
 
     def _record(self, outcome: PushOutcome) -> None:
         if outcome.ok:

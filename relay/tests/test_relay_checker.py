@@ -453,3 +453,27 @@ def test_read_error_goes_to_ntfy_only_and_keeps_instance_states():
         [("team", "stale", "recovered"), (None, "read_error", "recovered")], key=str
     )
     assert m.seen(m.slack)[1:] == [("team", "stale", "recovered")]
+
+
+def test_a_heartbeating_instance_stays_fresh_between_full_snapshots(
+    rig: tuple[Checker, FakeSource, FakeNotifier, Clock],
+):
+    """PER-373: the daemon sends its full snapshot every 10 min when nothing changes and a
+    heartbeat each minute in between; relay_status's taken_at is the newer of the two. The
+    checker must stay quiet while heartbeats arrive, and alert once they stop."""
+    checker, source, notifier, clock = rig
+    full_at = beat_at = clock.now
+    for minute in range(30):
+        if minute % 10 == 0:
+            full_at = clock.now
+        beat_at = clock.now
+        source.result = Status(max(full_at, beat_at), ())
+        checker.check()
+        clock.advance(1)
+    assert clock.now - full_at > timedelta(minutes=5)  # older than STALE_AFTER: it's the beats
+    assert notifier.sent == []
+    for _ in range(6):  # the daemon goes quiet: neither arrives any more
+        source.result = Status(max(full_at, beat_at), ())
+        checker.check()
+        clock.advance(1)
+    assert notifier.events() == [("stale", "open")]

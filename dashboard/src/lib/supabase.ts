@@ -36,13 +36,30 @@ function check<R extends Result>(r: R): Exclude<R, { error: object }>["data"] {
   return r.data as Exclude<R, { error: object }>["data"];
 }
 
+type LatestRow = { data: unknown; taken_at: string; last_tick?: string | null };
+
+/**
+ * PER-373: between full snapshots the daemon sends a heartbeat, which moves the row's
+ * `taken_at` (and `last_tick`) but not the stored snapshot. When the row is newer than the
+ * snapshot it holds, its times are the fresh ones (so the page doesn't call a heartbeating Mini
+ * stale, nor its loop stalled). A row without the `last_tick` column (before the migration)
+ * keeps the snapshot's.
+ */
+export function fresher(snap: Normalized, row: LatestRow): Pick<Normalized, "taken_at" | "last_tick"> {
+  if (!snap.taken_at) return { taken_at: row.taken_at, last_tick: snap.last_tick };
+  const rowAt = Date.parse(row.taken_at);
+  if (Number.isNaN(rowAt) || rowAt <= Date.parse(snap.taken_at))
+    return { taken_at: snap.taken_at, last_tick: snap.last_tick };
+  return { taken_at: row.taken_at, last_tick: row.last_tick === undefined ? snap.last_tick : row.last_tick };
+}
+
 export function wrapSupabase(sb: SupabaseClient): RemoteClient {
   const auth = sb.auth;
   // The last body per instance ("" for the unfiltered read), refetched only when its time moves.
   const cache = new Map<string, { at: string; snap: Normalized }>();
-  const remember = (key: string, row: { data: unknown; taken_at: string }): Normalized => {
+  const remember = (key: string, row: LatestRow): Normalized => {
     const snap = assertSnapshot(row.data);
-    const out = { ...snap, taken_at: snap.taken_at || row.taken_at };
+    const out = { ...snap, ...fresher(snap, row) };
     cache.set(key, { at: row.taken_at, snap: out });
     return out;
   };
@@ -90,9 +107,8 @@ export function wrapSupabase(sb: SupabaseClient): RemoteClient {
       if (head) {
         const hit = cache.get(key);
         if (hit && hit.at === head.taken_at) return hit.snap;
-        const row = check(
-          await latestOf("data, taken_at", instance).maybeSingle<{ data: unknown; taken_at: string }>(),
-        );
+        // `*`: the `last_tick` column (PER-373) when the project has it, without failing when not.
+        const row = check(await latestOf("*", instance).maybeSingle<LatestRow>());
         if (row) return remember(key, row);
       }
       // Nothing in `snapshot_latest` yet: the newest history row, when it is a whole snapshot
