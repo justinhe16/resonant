@@ -48,6 +48,7 @@ from resonant.dashboard.snapshot import (
 )
 from resonant.redact import Redactor, redact_secrets
 from resonant.secrets import FakeKeychain, SecretStore
+from resonant.store import extensions as ext_store
 from resonant.store.claude_brain import SESSION_KV
 from resonant.store.db import kv_get, kv_set, utcnow
 
@@ -872,6 +873,101 @@ def test_the_content_hash_ignores_taken_at_and_last_tick(db: sqlite3.Connection)
     assert content_hash(a) == content_hash(json.loads(json.dumps(a)))  # key order, a round trip
     assert content_hash(a) != content_hash({**a, "paused": not a["paused"]})
     assert content_hash(a) != content_hash({**a, "version": "fedcba98"})
+
+
+MINUTELY: list[tuple[str, str, str]] = [
+    ("remind", "* * * * *", "UTC"),
+    ("mcp", "* * * * *", "UTC"),
+    ("registered_jobs", "* * * * *", "UTC"),
+    ("backup", "30 3 * * *", "UTC"),
+]
+
+
+def _dump_with_core_jobs(db: sqlite3.Connection, now: datetime) -> dict[str, Any]:
+    snap = build_snapshot(
+        db, load_settings(), started_at=T0, last_tick=now, now=now, version="abcdef12",
+        core_jobs=MINUTELY,
+    )  # fmt: skip
+    return to_remote(snap).model_dump(mode="json")
+
+
+def test_the_content_hash_ignores_minutely_job_run_times(db: sqlite3.Connection) -> None:
+    """The regression PER-373 shipped with: core jobs that run every minute (``remind``,
+    ``mcp``, ``registered_jobs``) moved ``last_run_at`` and ``next_due`` in ``core_jobs`` and
+    ``last_run_at`` on their diagram nodes on every tick, so every push went out in full."""
+    t1 = datetime(2026, 12, 20, 5, 22, 18, tzinfo=UTC)
+    t2 = t1 + timedelta(minutes=1)
+    for job in ("remind", "mcp"):
+        ext_store.record_run(db, "core", job, at=t1 - timedelta(seconds=18), outcome="ok", ok=True)
+    a = _dump_with_core_jobs(db, t1)
+    for job in ("remind", "mcp"):
+        ext_store.record_run(db, "core", job, at=t2 - timedelta(seconds=18), outcome="ok", ok=True)
+    b = _dump_with_core_jobs(db, t2)
+    # The times did move, in the job rows and on the diagram's job nodes...
+    assert [j["last_run_at"] for j in a["core_jobs"]] != [j["last_run_at"] for j in b["core_jobs"]]
+    assert [j["next_due"] for j in a["core_jobs"]] != [j["next_due"] for j in b["core_jobs"]]
+    nodes = {n["id"]: n for n in a["diagram"]["nodes"]}
+    assert (
+        nodes["job:core/remind"]["last_run_at"]
+        != next(n for n in b["diagram"]["nodes"] if n["id"] == "job:core/remind")["last_run_at"]
+    )
+    # ...and the content didn't.
+    assert content_hash(a) == content_hash(b)
+
+    # A real change still counts: a job failing (outcome and fail streak).
+    ext_store.record_run(db, "core", "mcp", at=t2, outcome="failed", ok=False)
+    assert content_hash(_dump_with_core_jobs(db, t2)) != content_hash(b)
+
+
+def test_the_content_hash_counts_a_first_run(db: sqlite3.Connection) -> None:
+    """A run time is reduced to set or not, so a job's first run is still a change."""
+    t1 = datetime(2026, 12, 20, 5, 22, 18, tzinfo=UTC)
+    a = _dump_with_core_jobs(db, t1)
+    assert all(j["last_run_at"] is None for j in a["core_jobs"])
+    ext_store.record_run(db, "core", "backup", at=t1, outcome="ok", ok=True)
+    assert content_hash(_dump_with_core_jobs(db, t1)) != content_hash(a)
+
+
+def test_the_content_hash_reduces_run_times_only_where_they_are_run_times() -> None:
+    """Jobs, registered jobs, extension jobs and panels, and diagram nodes; a key of the same
+    name anywhere else (an extension's panel data, say) still counts in full."""
+    base: dict[str, Any] = {
+        "core_jobs": [{"id": "remind", "last_run_at": "2026-12-20T05:22:00Z", "next_due": "x"}],
+        "jobs": [{"id": "J1", "last_run_at": "2026-12-20T05:22:00Z", "next_due": None}],
+        "extensions": [{
+            "name": "demo",
+            "jobs": [{"id": "poll", "last_run_at": "2026-12-20T05:22:00Z"}],
+            "panels": [{"id": "p", "last_run_at": "2026-12-20T05:22:00Z", "views": []}],
+        }],
+        "diagram": {"nodes": [{"id": "job:core/remind", "last_run_at": "2026-12-20T05:22:00Z"}]},
+        "other": {"last_run_at": "2026-12-20T05:22:00Z"},
+    }  # fmt: skip
+    moved = json.loads(json.dumps(base).replace("05:22:00Z", "05:23:00Z"))
+    moved["other"] = base["other"]
+    moved["core_jobs"][0]["next_due"] = "y"
+    assert content_hash(moved) == content_hash(base)
+    elsewhere = {**base, "other": {"last_run_at": "2026-12-20T05:23:00Z"}}
+    assert content_hash(elsewhere) != content_hash(base)
+    unset = json.loads(json.dumps(base))
+    unset["jobs"][0]["next_due"] = "2026-12-20T05:30:00Z"  # None -> set: a change
+    assert content_hash(unset) != content_hash(base)
+    # An extension's panel with new data, or a job failing, still counts.
+    for key, value in (("updated_at", "2026-12-20T05:23:00Z"), ("fail_streak", 1)):
+        changed = json.loads(json.dumps(base))
+        changed["extensions"][0]["panels"][0][key] = value
+        assert content_hash(changed) != content_hash(base), key
+    failing = json.loads(json.dumps(base))
+    failing["extensions"][0]["jobs"][0]["last_outcome"] = "failed"
+    assert content_hash(failing) != content_hash(base)
+
+
+def test_the_content_hash_takes_malformed_shapes() -> None:
+    shapes: list[dict[str, Any]] = [
+        {}, {"extensions": "x", "diagram": 5}, {"diagram": {}}, {"core_jobs": [1, None]},
+    ]  # fmt: skip
+    for data in shapes:
+        assert len(content_hash(data)) == 64
+    assert content_hash({"diagram": {}}) != content_hash({"diagram": {"nodes": None}})
 
 
 def test_full_every_s_defaults_and_bounds() -> None:
