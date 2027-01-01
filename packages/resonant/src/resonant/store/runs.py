@@ -49,7 +49,7 @@ _COLUMNS = frozenset(
         "pr_number", "pr_url", "files_changed", "flagged_paths", "summary", "failure",
         "started_at", "ended_at", "workspace", "checkout", "wait_reason", "last_note",
         "resume_prompt", "remote_url", "max_seconds", "follow_up_depth", "pr_head", "pushed",
-        "opened_prs", "swarm_id", "role", "model",
+        "opened_prs", "swarm_id", "role", "model", "tokens_cache_read", "tokens_cache_write",
     }
 )  # fmt: skip
 
@@ -156,6 +156,9 @@ class Run:
     swarm_id: str | None = None
     role: Role | None = None
     model: str | None = None
+    # PER-387 (migration 043): prompt-cache tokens read and written, beside tokens_in/out
+    tokens_cache_read: int | None = None
+    tokens_cache_write: int | None = None
 
     @property
     def on_pr(self) -> bool:
@@ -245,6 +248,8 @@ def _row(r: sqlite3.Row) -> Run:
         swarm_id=r["swarm_id"] if "swarm_id" in r.keys() else None,  # noqa: SIM118
         role=r["role"] if "role" in r.keys() else None,  # noqa: SIM118
         model=r["model"] if "model" in r.keys() else None,  # noqa: SIM118
+        tokens_cache_read=r["tokens_cache_read"] if "tokens_cache_read" in r.keys() else None,  # noqa: SIM118
+        tokens_cache_write=r["tokens_cache_write"] if "tokens_cache_write" in r.keys() else None,  # noqa: SIM118
     )
 
 

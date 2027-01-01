@@ -266,9 +266,27 @@ class LoopConfig(_Section):
     max_attempts: int = Field(default=3, ge=1)
 
 
+# PER-387: the Claude Code model aliases a worker run may be started on by default (Sonnet and
+# the largest model).
+WORKER_MODELS = ("sonnet", "opus")
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$")
+
+
 class ClaudeConfig(_Section):
     max_concurrent: int = Field(default=5, ge=1)
     reserved_oncall_slots: int = Field(default=1, ge=0)
+    # PER-387: the models a worker run may be started on (``--model``; a swarm's explorers and
+    # lead): any other is refused at start. A run given none uses the login's default. Not the
+    # brain's or the voice's sessions, which have their own (``brain.*``).
+    worker_models: list[str] = Field(default_factory=lambda: list(WORKER_MODELS), min_length=1)
+
+    @field_validator("worker_models")
+    @classmethod
+    def _model_names(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not _MODEL_NAME.match(name):
+                raise ValueError(f"claude.worker_models: {name!r} isn't a model name")
+        return v
 
     @model_validator(mode="after")
     def _reserve_fits(self) -> Self:

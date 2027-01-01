@@ -176,6 +176,7 @@ from resonant.models.bench import percentile
 from resonant.runner.claude_auth import LOGIN_HOW, login_status
 from resonant.runners.ask import AskRefused, AskRunner, AskScope, Queued
 from resonant.runners.brain import BrainRunner
+from resonant.runners.metering import USAGE_KEYS
 from resonant.runners.voice import ClaudeVoice
 from resonant.sandbox import resolve_tool
 from resonant.secrets import CLAUDE_TOKEN_REF, FakeKeychain, SecretStore
@@ -248,8 +249,7 @@ FAKE_CLAUDE = Path(__file__).resolve().parent.parent / "e2e" / "fake_claude.py"
 FAKE_TOKEN = "sk-ant-oat01-EVALFAKETOKEN0000000000"  # noqa: S105 - a fake Keychain's
 WORLD_KEYS = frozenset({"repos", "files", "runs", "notes", "reminders", "facts", "extensions"})
 LIVE_CLAUDE_LIMIT = 5  # PER-250: a live Claude run takes this many hard rows unless --limit
-USAGE_SUMS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
-              "cache_creation_input_tokens")  # fmt: skip
+USAGE_SUMS = USAGE_KEYS  # the four kinds a worker run's tokens are counted in (PER-387)
 
 
 @dataclass(frozen=True)

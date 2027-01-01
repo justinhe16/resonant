@@ -111,7 +111,7 @@ from resonant.brain.voice import (
     record_text,
     update_facts,
 )
-from resonant.config import RunnerConfig, RunnerRepo
+from resonant.config import WORKER_MODELS, RunnerConfig, RunnerRepo
 from resonant.config import resonant_home as default_resonant_home
 from resonant.extensions.notify import clean_text
 from resonant.gate import actions as action_ids
@@ -205,6 +205,7 @@ from resonant.runners.live import (
     LiveInput,
     session_url,
 )
+from resonant.runners.metering import Meter, UsageHook
 from resonant.runners.push_refusal import PushWatch
 from resonant.runners.reaper import MARKER_ENV, Target
 from resonant.runners.reports import (
@@ -279,6 +280,7 @@ from resonant.store import jobs as jobs_store
 from resonant.store import questions as questions_store
 from resonant.store import repos as repo_store
 from resonant.store import runs, system_texts
+from resonant.store import swarms as swarms_store
 from resonant.store import tasks as task_store
 from resonant.store.audit import audit
 from resonant.store.db import atomic, iso, kv_set, transaction, utcnow
@@ -1221,6 +1223,8 @@ class StreamState:
     result: dict[str, Any] | None = None  # the last one: a live session may have several
     lines: int = 0
     ended: bool = False  # Resonant ended the session after a result (RC-1)
+    # PER-387: the session's tokens, counted as they arrive (runners/metering.py)
+    meter: Meter = field(default_factory=Meter)
 
     def feed(self, raw: bytes) -> dict[str, Any] | None:
         """Keep what the runner needs from one line; the parsed message, or None."""
@@ -1378,6 +1382,8 @@ class ClaudeRunner:
         milestones_mode: milestones.Mode = "off",
         milestone_quiet_s: float = milestones.QUIET_S,
         asks: Callable[[], AskRunner | None] = lambda: None,
+        worker_models: Sequence[str] = WORKER_MODELS,
+        on_usage: UsageHook | None = None,
         board: BoardLimits | None = None,
     ) -> None:
         """``max_runs``: sessions at once (the Claude slots minus the on-call reserve).
@@ -1427,8 +1433,16 @@ class ClaudeRunner:
         PER-323: ``milestones_mode`` (``runs.milestones``) posts a run's milestones in its
         conversation (``thread``) or records them only (``off``); nothing is posted before
         the session has worked ``milestone_quiet_s``. PER-325: nor its start line: a run that
-        ends sooner says it once, in its end text."""
+        ends sooner says it once, in its end text.
+
+        PER-387: ``worker_models`` (``claude.worker_models``) are the models ``start_run``'s
+        ``model`` may name; ``on_usage`` is called with the run and the change to its token
+        totals each time a session's count changes (runners/metering.py), for the swarm
+        engine's caps. The run is as it was when the session started: the totals are in the
+        row, the hook goes by the delta."""
         self.conn = conn
+        self.worker_models = tuple(worker_models)
+        self.on_usage = on_usage
         self.milestones_mode: milestones.Mode = milestones_mode
         self.milestone_quiet_s = milestone_quiet_s
         self._loud: set[str] = set()  # codes past the quiet window: milestones post at once
@@ -1856,6 +1870,7 @@ class ClaudeRunner:
         follow_up: str | None = None,
         follow_up_depth: int = 0,
         pr: int | str | None = None,
+        model: str | None = None,
     ) -> Started | Refused:
         """:meth:`_start_run`; PER-327: a refusal that is setup only the owner can finish
         (``Refused.gap``) is said in plain words when the reply is shared (a thread, or a
@@ -1863,7 +1878,8 @@ class ClaudeRunner:
         res = await self._start_run(repo, ask, principal, merge=merge, report=report,
                                     channel_ref=channel_ref, requested_by=requested_by, job=job,
                                     announce=announce, follow_up=follow_up,
-                                    follow_up_depth=follow_up_depth, pr=pr)  # fmt: skip
+                                    follow_up_depth=follow_up_depth, pr=pr,
+                                    model=model)  # fmt: skip
         if isinstance(res, Refused) and res.gap is not None:
             text = await self.setup_text(
                 res.gap, channel_ref=channel_ref, requester=requested_by or principal
@@ -1960,6 +1976,7 @@ class ClaudeRunner:
         follow_up: str | None = None,
         follow_up_depth: int = 0,
         pr: int | str | None = None,
+        model: str | None = None,
     ) -> Started | Refused:
         """Create a run and its task. ``repo`` is free text (a name, ``owner/name``, a URL):
         the resolver turns it into a registered repo, registering one it hasn't seen. No repo
@@ -2007,7 +2024,16 @@ class ClaudeRunner:
         instead of opening a PR of its own (:meth:`_pr_refusal` says which PRs it won't take:
         a fork's, a closed or merged one, one whose head is the base). Its ``pr_number`` and
         ``pr_url`` are the PR's from the start; ``merge`` merges that PR once its required
-        checks are green, by the same trust rules."""
+        checks are green, by the same trust rules.
+
+        ``model`` (PER-387): the Claude model the run's sessions use (``--model``), one of
+        ``claude.worker_models``; any other is refused before anything is made. None: the
+        login's default. Only the swarm engine passes it (not the ``start_run`` tool)."""
+        if model is not None and model not in self.worker_models:
+            return Refused(
+                f"{clean_text(model)[:40]!r} isn't a model runs can use here. "
+                f"Pick one of: {', '.join(self.worker_models)}."
+            )
         target: tuple[str | None, int] | None = None
         if pr is not None:
             target = pr_number_of(pr)
@@ -2076,6 +2102,7 @@ class ClaudeRunner:
             # PER-364: the PR's from the start, in the same insert; its base is the run's base
             pr=None if on_pr is None else runs.PrFields(on_pr.head, on_pr.number, on_pr.url,
                                                         on_pr.base),
+            model=model,
         )  # fmt: skip
         self.reports.set_report(run.code, report)
         if job is not None:
@@ -3412,6 +3439,8 @@ class ClaudeRunner:
             "--max-turns",
             str(self.max_turns),
         ]
+        if run.model is not None:  # PER-387: checked against claude.worker_models at start
+            argv += ["--model", run.model]
         if api_billing and run.max_budget_usd is not None:  # a subscription has no dollar budget
             argv += ["--max-budget-usd", f"{run.max_budget_usd:g}"]
         return argv
@@ -3628,7 +3657,8 @@ class ClaudeRunner:
         server: WorkerServer | None,
     ) -> StepOutcome | None:
         writer = TranscriptWriter(self.transcript_dir / f"{run.code}.jsonl", w.redactor)
-        state = StreamState()
+        # PER-387: this session counts on top of the run's earlier sessions (a resume adds)
+        state = StreamState(meter=Meter.for_run(self._must_get(run.code)))
         started = time.monotonic()
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -3655,19 +3685,8 @@ class ClaudeRunner:
         disk_hit = self._disk_hit.pop(run.code, ("cap", 0))
         used = run.session_seconds + (time.monotonic() - started)
         result = state.result
-        usage: dict[str, Any] = {}
-        if result is not None and isinstance(result.get("usage"), dict):
-            usage = result["usage"]
-        cost = result.get("total_cost_usd") if result is not None else None
-        runs.update(
-            self.conn,
-            run.code,
-            session_seconds=used,
-            exit_code=proc.returncode,
-            cost_usd=float(cost) if isinstance(cost, (int, float)) else None,
-            tokens_in=_int(usage.get("input_tokens")),
-            tokens_out=_int(usage.get("output_tokens")),
-        )
+        # tokens and cost were counted from the stream and settled to each result (_meter)
+        runs.update(self.conn, run.code, session_seconds=used, exit_code=proc.returncode)
         run = self._must_get(run.code)
         if run.pgid is not None:  # the tree wouldn't die: no PR lookup under a live session
             return await self._fail(run, "the session's processes wouldn't stop", w.redactor)
@@ -3682,6 +3701,29 @@ class ClaudeRunner:
         if result is not None and (hit := usage_limit(result)) is not None:
             return self._wait_for_limit(w, run, hit)
         return await self._after_exit(w, run, proc.returncode, result, ended=state.ended)
+
+    def _meter(self, run: Run, meter: Meter, msg: dict[str, Any]) -> None:
+        """PER-387: count one assistant message or result; when the run's totals change, write
+        them (one write per response, never per stream line), add the change to the run's
+        swarm, and tell ``on_usage``."""
+        delta = meter.feed(msg)
+        if delta is None:
+            return
+        try:
+            with atomic(self.conn):
+                runs.update(self.conn, run.code, **meter.columns())
+                if run.swarm_id is not None:
+                    swarms_store.add_usage(self.conn, run.swarm_id, delta.tokens, delta.usd)
+        except sqlite3.Error:
+            # never the session's stream over a count: the row is rewritten with the totals at
+            # the next change (a swarm misses this delta)
+            log.exception("token count not saved", extra={"run": run.code})
+            return
+        if self.on_usage is not None:
+            try:
+                self.on_usage(run, delta)
+            except Exception:
+                log.exception("on_usage failed", extra={"run": run.code})
 
     def _disk_text(
         self, stop: str, limit: DiskLimit, value: int, cap: int | None = None
@@ -3757,6 +3799,8 @@ class ClaudeRunner:
                 kind = msg.get("type") if msg is not None else None
                 if kind in ("assistant", "user", "result"):
                     last_kind = kind
+                if kind in ("assistant", "result") and msg is not None:
+                    self._meter(run, state.meter, msg)
                 if kind == "assistant" and msg is not None:
                     self._detect(run, msg, seen)
                     self._track(run, tracker, msg)
@@ -5791,10 +5835,6 @@ def _summary(text: str, red: Redactor, live: Collection[str] = ()) -> str | None
     flat = clean_external(red.text(text), live=live)
     cleaned = flat if len(flat) <= SUMMARY_MAX else flat[: SUMMARY_MAX - 3].rstrip() + "..."
     return cleaned or None
-
-
-def _int(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _size(n: int) -> str:

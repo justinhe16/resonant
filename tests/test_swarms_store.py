@@ -44,16 +44,20 @@ def _run(conn: sqlite3.Connection, **kw: Any) -> runs.Run:
 
 # --- migration ---
 
+# 042's run columns, and those of the migrations after it (043: PER-387's cache tokens)
+NEW_COLS = ("swarm_id", "role", "model", "tokens_cache_read", "tokens_cache_write")
+
 
 def test_migration_042_on_a_fresh_db(tmp_path: Path) -> None:
     conn = open_db(tmp_path / "fresh.db")
-    assert schema_version(conn) == latest_version() == 42
+    assert schema_version(conn) == latest_version() >= 42
     tables = {
         r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
     assert {"swarms", "swarm_posts"} <= tables
     cols = [r["name"] for r in conn.execute("PRAGMA table_info(runs)")]
-    assert cols[-3:] == ["swarm_id", "role", "model"]
+    at = cols.index("swarm_id")
+    assert cols[at : at + 3] == ["swarm_id", "role", "model"]
     indexes = {
         r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
     }
@@ -73,12 +77,10 @@ def test_migration_042_over_a_populated_041_keeps_runs(tmp_path: Path) -> None:
     old_runs = runs.recent(conn)
     conn.close()
 
-    conn = open_db(path)  # applies 042 alone
-    assert schema_version(conn) == 42
+    conn = open_db(path)  # applies 042 (and the migrations after it)
+    assert schema_version(conn) == latest_version()
     after = [dict(r) for r in conn.execute("SELECT * FROM runs ORDER BY seq")]
-    assert [
-        {k: v for k, v in r.items() if k not in ("swarm_id", "role", "model")} for r in after
-    ] == before
+    assert [{k: v for k, v in r.items() if k not in NEW_COLS} for r in after] == before
     assert all(r["swarm_id"] is None and r["role"] is None and r["model"] is None for r in after)
     assert runs.recent(conn) == old_runs  # the new fields default to None: same Runs
     one = runs.get(conn, "R1")
