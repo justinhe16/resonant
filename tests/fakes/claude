@@ -23,6 +23,14 @@ maxbudget, preinit_hang, stubborn, cachefill, longline, leak, disk, diskgrow, di
 scratch (a run with no repo: writes notes in its cwd and reports), sticky (a scratch run that
 never exits on its own, not even when stdin closes).
 
+``--usage-turns N`` (PER-387): each turn of the work starts with N assistant responses that
+carry ``usage`` (``turn_usage(i)``, under ``message.id``; the first also as a second content
+block with the same id and usage, as the real CLI writes one message per block), before the
+scenario (so a ``hang_then_ok`` session has counted them when it hangs), and a ``result``
+reports its own turn's usage, as the real CLI does (``METERED`` after the metered responses:
+their sum plus ``EXTRA_IN`` input tokens the stream never showed; none for a later turn)
+instead of the fixed usage. ``--model`` is taken and ignored.
+
 Stream-json input (RC-1). A reader thread takes stdin lines: ``user`` messages queue up as
 turns (each noted in ``<run>/tmp/turns.json`` with the pid), and a ``control_request``
 ``remote_control`` is answered at once per ``--rc``: ``ok`` (a ``session_url`` naming the pid,
@@ -213,6 +221,8 @@ ap.add_argument("--self-op", action="append", default=[])  # resonant restart|up
 ap.add_argument("--rc", default="ok", choices=("ok", "error", "none"))
 ap.add_argument("--owner-turn")
 ap.add_argument("--linger", type=float, default=0.0)
+ap.add_argument("--model")  # PER-387: noted in argv.json like every flag
+ap.add_argument("--usage-turns", type=int, default=0)
 args = ap.parse_args()
 
 session = args.resume or args.session_id
@@ -358,7 +368,39 @@ def deliver() -> None:
         out("gh", "pr", "checks", "--watch")
 
 
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+              "cache_creation_input_tokens")  # fmt: skip
+EXTRA_IN = 5  # input tokens only the result counts (PER-387: the result is the authority)
+
+
+def turn_usage(i: int) -> dict[str, int]:
+    """The usage of the i-th (1-based) metered response of a turn."""
+    return dict(zip(USAGE_KEYS, (100 * i, 10 * i, 1000 * i, 50 * i), strict=True))
+
+
+METERED = {k: sum(turn_usage(i)[k] for i in range(1, args.usage_turns + 1)) for k in USAGE_KEYS}
+METERED["input_tokens"] += EXTRA_IN
+
+
+turn_used: dict[str, int] = dict.fromkeys(USAGE_KEYS, 0)  # this turn's, for its result
+
+
+def metered_turns() -> None:
+    global turn_used
+    if args.usage_turns:
+        turn_used = dict(METERED)
+    for i in range(1, args.usage_turns + 1):
+        msg = {"id": f"msg_{os.getpid()}_{i}", "usage": turn_usage(i)}
+        emit({"type": "assistant", "message": {**msg, "content": [
+            {"type": "text", "text": f"step {i}"}]}})  # fmt: skip
+        if i == 1:
+            emit({"type": "assistant", "message": {**msg, "content": [
+                {"type": "text", "text": "and a second block"}]}})  # fmt: skip
+
+
 def result(text: str = "Fixed it.", **extra: Any) -> None:
+    global turn_used
+    used, turn_used = turn_used, dict.fromkeys(USAGE_KEYS, 0)
     emit(
         {
             "type": "result",
@@ -367,7 +409,7 @@ def result(text: str = "Fixed it.", **extra: Any) -> None:
             "result": text,
             "session_id": session,
             "total_cost_usd": 0.0123,
-            "usage": {"input_tokens": 11, "output_tokens": 7},
+            "usage": used if args.usage_turns else {"input_tokens": 11, "output_tokens": 7},
             **extra,
         }
     )
@@ -533,6 +575,7 @@ def work(resumed: bool) -> bool:
     ended before the work (a denied check, a question with no answer yet)."""
     if not resumed and not first_steps():
         return False
+    metered_turns()
     if scenario in ("hang", "stubborn") or (scenario == "hang_then_ok" and not resumed):
         time.sleep(3600)
         sys.exit(0)

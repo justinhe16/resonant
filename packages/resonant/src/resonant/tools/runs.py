@@ -149,6 +149,7 @@ class RunnerApi(Protocol):
         follow_up: str | None = None,
         follow_up_depth: int = 0,
         pr: int | str | None = None,
+        model: str | None = None,  # PER-387: the swarm engine's; not in the tool's schema
     ) -> Started | Refused: ...
 
     def list_runs(self, limit: int = 20) -> list[Run]: ...
