@@ -1,0 +1,26 @@
+# High-risk paths for /robot-surf-fan. A PR that touches one of these is left
+# open for the owner instead of being auto-merged. This file replaces the
+# skill's built-in list (see high-risk-paths.sh --print-defaults).
+#
+# Local store migrations (packages/resonant/src/resonant/store/migrations/)
+# are deliberately NOT listed: the owner is fine with the fan merging them.
+
+# Remote Supabase (shared database, relay)
+supabase/**
+
+# Auth
+**/auth/**
+
+# Payments
+**/payments/**
+**/billing/**
+**/square/**
+
+# CI and deploy config
+.github/workflows/**
+fly*.toml
+vercel.json
+Dockerfile*
+
+# Environment files
+.env*
