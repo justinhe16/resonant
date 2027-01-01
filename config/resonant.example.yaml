@@ -123,6 +123,15 @@ pulse:
 # runs:
 #   milestones: off                     # thread | off
 
+# A research swarm's message board (PER-388: `resonant board post|read` from a member's
+# session). Defaults shown commented out:
+# swarm:
+#   board:
+#     body_max: 4000                    # characters in one post
+#     posts_per_hour: 60                # one run's posts in the last hour
+#     read_max_posts: 50                # posts in one `resonant board read`
+#     read_max_chars: 30000             # characters in one read
+
 # The brain's read tools (docs/brain-plan.md D5; read_file, list_dir, search, tail_log,
 # read_transcript) and ask_claude (D8). Defaults shown commented out:
 # brain:

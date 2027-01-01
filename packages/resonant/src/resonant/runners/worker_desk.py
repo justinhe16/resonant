@@ -46,6 +46,14 @@ checks and owner messages for running Claude workers.
   Resonant abc1234 -> def5678``) and to ``on_self_op`` (the runner reports it, by default
   texted now), before the reply; an update with nothing new is not reported.
 
+- ``board_post``/``board_read`` (PER-388): ``resonant board post|read``, the board of the
+  run's swarm (``runs.swarm_id``: never an argument, so a run can't name another swarm). A run
+  not in a swarm gets a usage error. A post is redacted and cleaned (``swarm_board``), limited
+  by ``swarm.board`` (body length; posts per run per hour, then ``EXIT_BUSY``), refused once
+  the swarm has ended, audited (``run.board_post``) and a ``board_post`` event; a ``spend``
+  post adds its amount to the swarm's ``usd_used``. A read is the posts after ``--since``,
+  oldest first, fenced as data (at most ``read_max_posts`` and ``read_max_chars``).
+
 Owner messages (``deliver_message``) are written into the live session as a user message
 (RC-1, ``live_delivery``; also an answer whose CLI call already gave up), else appended to the
 session's next CLI reply as ``Message from the owner: …``, or open its next turn.
@@ -78,6 +86,7 @@ from resonant.gate.actions import args_target as action_target
 from resonant.gate.codes import clean_external
 from resonant.gateway.channel import Channel, ChannelError
 from resonant.redact import Redactor
+from resonant.runners import swarm_board
 from resonant.runners.reports import did_of, record_did
 from resonant.runners.run_thread import send_run
 from resonant.runners.worker_cli import (
@@ -90,6 +99,9 @@ from resonant.runners.worker_cli import (
     NO_ANSWER_YET,
     Ask,
     AskDone,
+    BoardKind,
+    BoardPost,
+    BoardRead,
     Check,
     JobNote,
     Note,
@@ -103,14 +115,16 @@ from resonant.store import jobs as jobs_store
 from resonant.store import pulse as pulse_store
 from resonant.store import questions as qs
 from resonant.store import runs
+from resonant.store import swarms as swarms_store
 from resonant.store.audit import audit
-from resonant.store.db import atomic
+from resonant.store.db import atomic, utcnow
 from resonant.store.runs import Run
 from resonant.store.trust import ANY, slug
 from resonant.trust.checks import CHECK_TOOL, MAX_PENDING
 from resonant.worker_text import owner_question_text, question_timed_out_text
 
 if TYPE_CHECKING:
+    from resonant.config import SwarmBoardConfig
     from resonant.runners.worker_requests import Fulfilled
     from resonant_sdk import ToolSpec
 
@@ -179,9 +193,28 @@ MAY_HAVE_RUN = (
     "Check before asking again."
 )
 
-EventKind = Literal["question", "note", "check", "request"]
+EventKind = Literal["question", "note", "check", "request", "board_post"]
 NO_TRUST = "denied: checks aren't set up here, so don't do it."
 JOB_NOTE_NO_JOB = "This run isn't a registered job's, so there is nothing to save to."
+NOT_IN_SWARM = "Usage error: this run isn't in a swarm, so it has no board."
+SPEND_USAGE = (
+    "Usage error: a spend post starts with the estimated USD, like "
+    '`resonant board post --kind spend "0.40 for 2k embeddings"`.'
+)
+
+
+@dataclass(frozen=True)
+class BoardLimits:
+    """``swarm.board`` (PER-388), as the desk uses it."""
+
+    body_max: int = 4000
+    posts_per_hour: int = 60
+    read_max_posts: int = 50
+    read_max_chars: int = 30_000
+
+    @classmethod
+    def of(cls, cfg: SwarmBoardConfig) -> BoardLimits:
+        return cls(cfg.body_max, cfg.posts_per_hour, cfg.read_max_posts, cfg.read_max_chars)
 
 
 class TrustChecker(Protocol):
@@ -248,6 +281,7 @@ class WorkerEvent:
     at: datetime
     question_id: int | None = None
     options: tuple[str, ...] = ()
+    post_id: int | None = None  # a ``board_post``'s id on its swarm's board
 
 
 Subscriber = Callable[[WorkerEvent], Awaitable[None] | None]
@@ -334,6 +368,7 @@ class WorkerDesk:
         on_restart: Callable[[str], None] = lambda _code: None,
         on_self_op: Callable[[str, str, str], Awaitable[None]] | None = None,
         requests: GatedTools | None = None,
+        board: BoardLimits | None = None,
     ) -> None:
         """``wake(run, key)`` tells the run's task something arrived (a no-op unless it is
         waiting). ``redactor_for(code)`` knows the run's secrets; ``on_note(code)`` refreshes
@@ -341,7 +376,8 @@ class WorkerDesk:
         is the principal whose ask can include that, ``on_restart(code)`` runs just
         before a restart this run asked for, and ``on_self_op(code, op, what)`` reports one
         that went through (``what``: ``restarted Resonant (abc1234)``). ``requests`` calls
-        a worker's gated tools (PER-296; None: nothing is requestable)."""
+        a worker's gated tools (PER-296; None: nothing is requestable). ``board``: the swarm
+        board's limits (PER-388; None: the defaults)."""
         self.conn = conn
         self.channel = channel
         self.trust = trust
@@ -361,6 +397,7 @@ class WorkerDesk:
         # (run, system, action, irreversible, cost, what) -> (question id, the decision task)
         self._checks: dict[tuple[Any, ...], tuple[int, asyncio.Task[None]]] = {}
         self.requests = requests
+        self.board = board or BoardLimits()
         self._sends: set[asyncio.Task[None]] = set()  # background texts (a question timed out)
         # (run, extension, tool, args) -> (question id, the request's task: its result)
         self._requests: dict[tuple[Any, ...], tuple[int, asyncio.Task[Fulfilled | None]]] = {}
@@ -387,6 +424,10 @@ class WorkerDesk:
                 return await self._request(run, req, gone)
             case JobNote():
                 return self._job_note(run, req)
+            case BoardPost():
+                return await self._board_post(run, req)
+            case BoardRead():
+                return self._board_read(run, req)
 
     async def _self_op(self, run: Run, req: SelfOp, gone: asyncio.Future[None]) -> Reply | None:
         """``resonant restart|update``: allowed by the ask, else checked like a net-new
@@ -618,6 +659,86 @@ class WorkerDesk:
             audit(self.conn, "run.job_note", run=run.code, job=job.id, seen=len(seen),
                   note=note is not None)  # fmt: skip
         return self._reply(run.code, f"Saved for {job.id}'s next run.", EXIT_OK)
+
+    async def _board_post(self, run: Run, req: BoardPost) -> Reply:
+        """PER-388: post to the run's swarm's board (redacted, cleaned, limited)."""
+        if run.swarm_id is None:
+            return self._reply(run.code, NOT_IN_SWARM, EXIT_USAGE)
+        swarm = swarms_store.get(self.conn, run.swarm_id)
+        if swarm is None:
+            return self._reply(run.code, NOT_IN_SWARM, EXIT_USAGE)
+        if not swarm.active:
+            return self._reply(
+                run.code, f"Not posted: swarm {swarm.code} is {swarm.state}.", EXIT_USAGE
+            )
+        # Cleaned first, so a secret split by a zero-width or fullwidth character is whole
+        # again when the redactor sees it; cleaned again after (a redaction adds no fence).
+        red = self._redactor_for(run.code)
+        body = swarm_board.clean_body(red.text(swarm_board.clean_body(req.text)))
+        if not body:
+            return self._reply(run.code, "Usage error: the post is empty.", EXIT_USAGE)
+        limit = self.board.body_max
+        if len(body) > limit:
+            return self._reply(
+                run.code,
+                f"Usage error: the post is too long ({len(body)} characters, at most {limit})."
+                " Shorten it or split it.",
+                EXIT_USAGE,
+            )
+        kind = req.kind
+        usd = swarm_board.spend_usd(body) if kind == "spend" else None
+        if kind == "spend" and usd is None:
+            return self._reply(run.code, SPEND_USAGE, EXIT_USAGE)
+        if req.reply_to is not None and (
+            swarms_store.get_post(self.conn, swarm.code, req.reply_to) is None
+        ):
+            return self._reply(
+                run.code,
+                f"Usage error: there is no post {req.reply_to} on this swarm's board.",
+                EXIT_USAGE,
+            )
+        post: swarms_store.Post | None = None
+        with atomic(self.conn):
+            # The store stamps posts with its own clock, so the hour is counted on it too.
+            since = utcnow() - timedelta(hours=1)
+            recent = swarms_store.post_count(self.conn, swarm.code, run.code, since=since)
+            if recent < self.board.posts_per_hour:
+                post = swarms_store.add_post(
+                    self.conn, swarm.code, run.code, kind, body, reply_to=req.reply_to
+                )
+                if usd is not None:
+                    swarms_store.add_usage(self.conn, swarm.code, 0, usd)
+                audit(self.conn, "run.board_post", run=run.code, swarm=swarm.code,
+                      post=post.id, kind=kind, reply_to=req.reply_to, usd=usd)  # fmt: skip
+        if post is None:
+            return self._reply(
+                run.code,
+                f"Not posted: at most {self.board.posts_per_hour} posts per hour from one run."
+                " Wait, then post again (fewer, fuller posts are better).",
+                EXIT_BUSY,
+            )
+        await self.events.emit(
+            WorkerEvent("board_post", run.code, body, False, self.clock(), post_id=post.id)
+        )
+        return self._reply(run.code, f"Posted {post.id} to swarm {swarm.code}'s board.", EXIT_OK)
+
+    def _board_read(self, run: Run, req: BoardRead) -> Reply:
+        """PER-388: the run's swarm's posts after ``since``, oldest first, fenced as data."""
+        if run.swarm_id is None or swarms_store.get(self.conn, run.swarm_id) is None:
+            return self._reply(run.code, NOT_IN_SWARM, EXIT_USAGE)
+        most = self.board.read_max_posts
+        limit = most if req.limit is None else min(req.limit, most)
+        kinds: list[BoardKind] | None = None if req.kind is None else [req.kind]
+        found = swarms_store.posts(self.conn, run.swarm_id, req.since, kinds, limit + 1)
+        page = swarm_board.render(
+            found[:limit],
+            run.code,
+            more=len(found) > limit,
+            since=req.since,
+            max_posts=limit,
+            max_chars=self.board.read_max_chars,
+        )
+        return self._reply(run.code, page.text, EXIT_OK)
 
     async def _check(self, run: Run, req: Check, gone: asyncio.Future[None]) -> Reply | None:
         try:

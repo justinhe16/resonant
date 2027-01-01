@@ -50,7 +50,9 @@ ends there with ``Didn't: denied.``), ``--ask TEXT`` (with ``--options``) runs `
 picks the question, ``"text|opt,opt"``, by a key found in the prompt), and ``--wait-message S``
 calls ``resonant note`` for up to S seconds until a reply carries an owner message. Each call
 is noted in ``<run>/tmp/cli.json`` (argv, exit code, output). ``--check-flag F`` (repeatable)
-adds a flag such as ``--irreversible`` to the ``check`` call. ``--request "EXT.TOOL k=v …"``
+adds a flag such as ``--irreversible`` to the ``check`` call. ``--board-map JSON`` (PER-388)
+runs ``resonant board …`` calls (``{"<text in the prompt>": [["post", "--kind", "result",
+"…"], ["read"]]}``). ``--request "EXT.TOOL k=v …"``
 (repeatable) runs ``resonant request`` with those ``--arg`` pairs (no result yet, exit 3: the
 turn ends with ``Waiting for the approver.``; any other failure: ``Didn't: …``).
 
@@ -211,6 +213,7 @@ ap.add_argument("--urgent-note")
 ap.add_argument("--check")
 ap.add_argument("--check-flag", action="append", default=[])
 ap.add_argument("--request", action="append", default=[])  # "ext.tool k=v ..." (PER-296)
+ap.add_argument("--board-map")  # PER-388: JSON {"<text in the prompt>": [["post", ...], ...]}
 ap.add_argument("--job-note")  # PER-302: `resonant job-note '<json>'` after the requests
 ap.add_argument("--guard-probe")
 ap.add_argument("--wait-message", type=float, default=0.0)
@@ -531,6 +534,12 @@ def first_steps() -> bool:
             return False
     if args.job_note:
         cli("job-note", args.job_note)
+    if args.board_map:  # PER-388: `resonant board ...` calls, picked by the prompt
+        for needle, calls in json.loads(args.board_map).items():
+            if needle in prompt:
+                for argv in calls:
+                    cli("board", *argv)
+                break
     if args.wait_message:
         end = time.time() + args.wait_message
         while time.time() < end:
