@@ -521,7 +521,8 @@ async def test_help_lists_the_registry_for_the_owner(fast_router: Router) -> Non
         "/run [<repo>] <ask> [--merge]: have Claude work on a repo and open a PR, or on "
         "anything with no repo\n"
         "/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]: "
-        "start a research swarm: Claude workers on one goal until a cap\n"
+        "start a research swarm: Claude workers on one goal until a cap; on|off|status: allow "
+        "swarms, pause them, or show them\n"
         "/runs [R3|G3]: Claude runs, active first; a code shows one (G3: a swarm and its runs)\n"
         "/cancel <R3|G3>: stop a run and discard its work (G3: a swarm and all its runs)\n"
         "/continue <R3>: pick up a run the time or disk limit stopped, from its kept work\n"
@@ -555,7 +556,8 @@ async def test_help_lists_the_registry_for_the_owner(fast_router: Router) -> Non
             "/restart ollama|resonant: restart the model server or Resonant itself\n"
             "/update: pull Resonant from GitHub and restart\n"
             "/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]: "
-            "start a research swarm: Claude workers on one goal until a cap",
+            "start a research swarm: Claude workers on one goal until a cap; on|off|status: allow "
+            "swarms, pause them, or show them",
         ),
         (
             "/help autonomy",

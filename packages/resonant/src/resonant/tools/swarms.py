@@ -17,6 +17,11 @@ time: it is built after the tools are registered) and return code-built ``text``
   tokens.``).
 - ``list_swarms{code?}``: active swarms first, or one with its members (status, tokens).
 - ``cancel_swarm{code}``: cancels the swarm and every member.
+- ``set_swarm_allowed{allowed}`` (L2, PER-391): the allow-swarm switch (``swarm/switch.py``),
+  for "pause the swarms" and "swarms are ok again"; ``/swarm on|off`` reach it typed. Off
+  pauses every running swarm and holds new ones; on resumes them with the budget they had
+  left. Owner only (``principals.ADMIN_TOOLS``: an approver may neither request nor approve
+  it). ``/swarm status`` is ``list_swarms``, whose text starts with the switch's line.
 """
 
 from __future__ import annotations
@@ -127,7 +132,27 @@ CANCEL_SWARM = ToolSpec(
     timeout_s=60.0,
     approval_summary="cancel {code}",
 )
-SPECS: tuple[ToolSpec, ...] = (START_SWARM, LIST_SWARMS, CANCEL_SWARM)
+SET_SWARM_ALLOWED = ToolSpec(
+    name="set_swarm_allowed",
+    description=(
+        "Turn swarm research on or off. Off (allowed: false) pauses every running research "
+        "swarm (its workers stop after their current step and keep their work) and holds new "
+        "ones, so the owner's Claude usage is free for their own work; on (allowed: true) "
+        "resumes them with the budget they had left. For 'pause the swarms', 'I need my "
+        "Claude usage', 'swarms are ok again'."
+    ),
+    args_schema={
+        "type": "object",
+        "properties": {"allowed": {"type": "boolean"}},
+        "required": ["allowed"],
+        "additionalProperties": False,
+    },
+    effect=Effect.WRITE,
+    level=Level.L2,
+    timeout_s=60.0,
+    approval_summary="turn swarm research on or off",  # + (allowed=true|false)
+)
+SPECS: tuple[ToolSpec, ...] = (START_SWARM, LIST_SWARMS, CANCEL_SWARM, SET_SWARM_ALLOWED)
 
 
 # --- what a swarm looks like -------------------------------------------------------------
@@ -319,7 +344,12 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
         out = [swarm_json(s, swarms_store.members(ctx.conn, s.code)) for s in shown]
         lines = [swarm_text(s, swarms_store.members(ctx.conn, s.code), full=False) for s in shown]
         text = "\n".join(lines) or "No swarms yet."
-        return {"swarms": out, "count": len(out), "text": text}
+        found = engine()
+        if found is None:
+            return {"swarms": out, "count": len(out), "text": text}
+        # PER-391: ``/swarm status``: the switch first
+        return {"swarms": out, "count": len(out), "allowed": found.allowed(),
+                "text": f"{found.switch_line()}\n{text}"}  # fmt: skip
 
     async def _cancel_swarm(args: dict[str, Any]) -> dict[str, Any]:
         if unknown := set(args) - {"code"}:
@@ -329,7 +359,27 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
             raise ToolFailed("cancel_swarm: code must be a swarm code like G3")
         return await cancel(ctx, code)
 
+    async def _set_swarm_allowed(
+        args: dict[str, Any], call: CallContext | None = None
+    ) -> dict[str, Any]:
+        if unknown := set(args) - {"allowed"}:
+            raise ToolFailed(f"set_swarm_allowed: unknown arguments: {sorted(unknown)}")
+        allowed = args.get("allowed")
+        if not isinstance(allowed, bool):
+            raise ToolFailed("set_swarm_allowed: allowed is true or false")
+        owner = ctx.principals.owner
+        task = task_store.get_task(ctx.conn, call.task_id) if call is not None else None
+        if task is not None and task.principal != owner:  # the gate's ADMIN_TOOLS too
+            raise ToolFailed("set_swarm_allowed: only the owner turns swarm research on or off")
+        found = engine()
+        if found is None:
+            return {"allowed": False, "changed": False, "swarms": [], "text": missing()}
+        res = await found.set_allowed(allowed, by=owner, via="text")
+        return {"allowed": res.allowed, "changed": res.changed, "swarms": res.swarms,
+                "text": res.text}  # fmt: skip
+
     return {
+        SET_SWARM_ALLOWED.name: cast(ToolHandler, WithContext(_set_swarm_allowed)),
         START_SWARM.name: cast(ToolHandler, WithContext(_start_swarm)),
         LIST_SWARMS.name: _list_swarms,
         CANCEL_SWARM.name: _cancel_swarm,

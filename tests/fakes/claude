@@ -226,6 +226,9 @@ ap.add_argument("--owner-turn")
 ap.add_argument("--linger", type=float, default=0.0)
 ap.add_argument("--model")  # PER-387: noted in argv.json like every flag
 ap.add_argument("--usage-turns", type=int, default=0)
+# PER-391: a first session's long tool call: tool_use, this many seconds, then its tool_result
+# (notes tool-start and tool-end in tmp)
+ap.add_argument("--tool-sleep", type=float, default=0.0)
 args = ap.parse_args()
 
 session = args.resume or args.session_id
@@ -496,6 +499,14 @@ for n, command in enumerate(args.bash):
                                    "input": {"command": command}}]}})
     emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tid,
                                                   "content": "ok"}]}})
+if args.tool_sleep and not args.resume:
+    emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_long",
+          "name": "Bash", "input": {"command": "make experiment"}}]}})  # fmt: skip
+    note("tool-start", "1")
+    time.sleep(args.tool_sleep)
+    note("tool-end", "1")
+    emit({"type": "user", "message": {"content": [{"type": "tool_result",
+          "tool_use_id": "toolu_long", "content": "done"}]}})  # fmt: skip
 
 
 

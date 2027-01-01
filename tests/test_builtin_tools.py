@@ -71,6 +71,7 @@ NAMES = {
     "start_swarm",  # PER-390
     "list_swarms",
     "cancel_swarm",
+    "set_swarm_allowed",  # PER-391
     "answer_worker",
     "message_worker",
     "run_activity",
@@ -122,6 +123,7 @@ WRITES = {
     "cancel_run": Level.L3,
     "start_swarm": Level.L3,  # PER-390: one decision per swarm
     "cancel_swarm": Level.L3,
+    "set_swarm_allowed": Level.L2,  # PER-391: chat asks a plain yes
     "continue_run": Level.L3,
     "merge_run": Level.L2,
     "answer_worker": Level.L3,

@@ -122,6 +122,14 @@ def start_line(code: str, agents: int, arch: str, caps: str, note: str | None = 
     return f"{line} /runs {code} to check, /cancel {code} to stop."
 
 
+def queued_line(code: str, agents: int, arch: str, caps: str) -> str:
+    """PER-391: a swarm asked for while the switch is off: ``G4 is queued; swarm research is
+    off. …``"""
+    what = f"{agents} agent{'' if agents == 1 else 's'} · {arch} · until {caps}"
+    return (f"{code} is queued; swarm research is off ({what}). /swarm on starts it, "
+            f"/cancel {code} drops it.")  # fmt: skip
+
+
 STOP_WORDS = {
     "time": "its time ran out",
     "until": "it reached its end time",

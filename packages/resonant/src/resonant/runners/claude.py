@@ -1349,6 +1349,23 @@ class SwarmHooks(Protocol):
     async def on_member_end(self, run: Run) -> None: ...
 
 
+def _track_tools(open_tools: set[str], msg: Mapping[str, Any]) -> None:
+    """PER-391: a stream line's tool calls (``tool_use``: asked) and their answers
+    (``tool_result``: done), kept in ``open_tools`` by id."""
+    inner = msg.get("message")
+    content = cast(Mapping[str, Any], inner).get("content") if isinstance(inner, Mapping) else None
+    if not isinstance(content, list):
+        return
+    for block in cast(list[Any], content):
+        if not isinstance(block, Mapping):
+            continue
+        b = cast(Mapping[str, Any], block)
+        if b.get("type") == "tool_use" and isinstance(b.get("id"), str):
+            open_tools.add(b["id"])
+        elif b.get("type") == "tool_result" and isinstance(b.get("tool_use_id"), str):
+            open_tools.discard(b["tool_use_id"])
+
+
 def swarm_branch(swarm_id: str, code: str) -> str:
     """A swarm member's own branch in the research repo: ``swarm/G3/R12``."""
     return f"swarm/{swarm_id.upper()}/{code.upper()}"
@@ -3810,8 +3827,11 @@ class ClaudeRunner:
             raise _Cancelled
         if stop == "timeout":
             return await self._timed_out(run, w)
-        if stop == "parked" and (wake := self._parked_until(run)) is not None:
-            return self._park(w, run, wake)  # PER-390: resumed with its session after the reset
+        if stop == "parked":
+            # PER-390: resumed with its session after the reset. PER-391: also when the park
+            # was lifted while the session was stopping (the switch off then on): due now,
+            # never taken for a session that ended by itself
+            return self._park(w, run, self._parked_until(run) or self.clock())
         if stop in ("disk", "cache"):
             why, which = self._disk_text(stop, *disk_hit, cap=self._disk_cap(w.task))
             text = f"{why} ({which}; work kept: /runs {run.code})"
@@ -3887,6 +3907,9 @@ class ClaudeRunner:
         turns: set[asyncio.Task[None]] = set()
         last_line = time.monotonic()
         last_kind: str | None = None  # the last turn line: assistant, user or result
+        # PER-391: tool calls asked for and not yet answered; a parked member's session is
+        # stopped only when there is none (between steps, never mid-command)
+        open_tools: set[str] = set()
         remote: asyncio.Task[None] | None = None
 
         async def feed() -> None:
@@ -3918,6 +3941,8 @@ class ClaudeRunner:
                 kind = msg.get("type") if msg is not None else None
                 if kind in ("assistant", "user", "result"):
                     last_kind = kind
+                if kind in ("assistant", "user") and msg is not None and run.swarm_id is not None:
+                    _track_tools(open_tools, msg)
                 if kind in ("assistant", "result") and msg is not None:
                     self._meter(run, state.meter, msg)
                 if kind == "assistant" and msg is not None:
@@ -4020,8 +4045,10 @@ class ClaudeRunner:
                         stop = "cancelled"
                     elif used >= run.max_seconds:
                         stop = "timeout"
-                    elif self._parked_until(run) is not None:
-                        stop = "parked"  # PER-390: its swarm waits for a usage reset
+                    elif not open_tools and self._parked_until(run) is not None:
+                        # PER-390: its swarm waits for a usage reset; PER-391: or the switch is
+                        # off. Only between tool calls: a long command finishes first
+                        stop = "parked"
                 if stop is not None:
                     break
                 if closed.is_set() and cast(str | None, last_kind) == "result":  # set by the pump

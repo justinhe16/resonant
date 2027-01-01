@@ -646,6 +646,7 @@ def build_stack(
         ),
         create_task=loop.create_task,
         cancel_task=loop.cancel,
+        wake_task=loop.wake,  # PER-391: the switch turned on wakes parked members at once
         timezone=settings.timezone,
     )
     claude.swarm = swarms

@@ -126,8 +126,10 @@ pulse:
 # Research swarms (PER-390: `start_swarm`, `/swarm <goal> [agents=N] [for=4h] [until=08:00]
 # [tokens=400M] [usd=10]`) and their message board (PER-388: `resonant board post|read` from
 # a member's session). Members always run under the thin guard, need runner/claude_token and
-# a passing `resonant sandbox check`, and push only to the research repo. Defaults shown
-# commented out:
+# a passing `resonant sandbox check`, and push only to the research repo. PER-391: a swarm also
+# needs the owner's allow-swarm switch on (`/swarm on`; off by default, kept across restarts):
+# `/swarm off` pauses every running swarm (members stop after their current step) and queues
+# new ones, `/swarm on` resumes them, `/swarm status` shows them. Defaults shown commented out:
 # swarm:
 #   enabled: false                      # true to allow swarms; off, start_swarm says how
 #   default_arch: lead                  # lead | board | independent | tournament (only

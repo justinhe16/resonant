@@ -399,6 +399,14 @@ def swarm_args_of(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
     return args
 
 
+def swarm_on_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
+    return {"allowed": True}
+
+
+def swarm_off_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
+    return {"allowed": False}
+
+
 def run_code_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
     """``/cancel <code>``, ``/continue <code>`` and ``/merge <code>``."""
     return {"code": _run_code(rest)}
@@ -420,6 +428,9 @@ class Sub:
     # (last word, tool): when the sub's text ends with that word, that tool runs instead
     # (``/repo ci blog merge`` is ``merge_ci_pr``). The word is code's, like ``word``.
     alt: tuple[str, str] | None = None
+    # PER-391: the sub only when it is the whole text (``/swarm on``); with more after it the
+    # command's own parser gets everything (``/swarm on caching strategies`` is a goal)
+    alone: bool = False
 
     def tool_for(self, rest: str) -> str | None:
         words = rest.split()
@@ -464,7 +475,7 @@ class Command:
             parts = rest.split(maxsplit=1)
             first = _word(parts[0]) if parts else ""
             for sub in self.subs:
-                if first == sub.word:
+                if first == sub.word and not (sub.alone and len(parts) == 2):
                     sub_rest = parts[1] if len(parts) == 2 else ""
                     try:
                         args = sub.parse(sub_rest, ctx)
@@ -686,15 +697,23 @@ COMMANDS: tuple[Command, ...] = (
         owner_only=True,
         staff=True,
     ),
+    # PER-391: ``on``, ``off`` and ``status`` are the allow-swarm switch only as the whole text;
+    # ``/swarm on caching strategies`` or ``/swarm status pages for X`` start a swarm on that goal
     Command(
         "/swarm",
         "/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]",
-        "start a research swarm: Claude workers on one goal until a cap",
+        "start a research swarm: Claude workers on one goal until a cap; on|off|status: "
+        "allow swarms, pause them, or show them",
         "run_project",
         tool="start_swarm",
         parse=swarm_args_of,
         owner_only=True,
         staff=True,
+        subs=(
+            Sub("on", "set_swarm_allowed", swarm_on_args, usage="/swarm on", alone=True),
+            Sub("off", "set_swarm_allowed", swarm_off_args, usage="/swarm off", alone=True),
+            Sub("status", "list_swarms", usage="/swarm status", alone=True),
+        ),
     ),
     Command(
         "/runs",

@@ -22,6 +22,24 @@ end line; its members say nothing.
 
 Plan state (the angles and each member's angle) is in kv ``swarm.plan:<code>``, so it
 survives a restart; failures are counted from the members' rows, never stored.
+
+The allow-swarm switch (PER-391, ``swarm/switch.py``): a swarm runs only while
+``swarm.enabled`` and kv ``swarm_allowed`` are both true (:meth:`allowed`). :meth:`set_allowed`
+flips it. Off: every ``running`` swarm moves to ``paused`` with ``pause_reason='switch_off'``;
+its members stop after their current step (``parked`` answers for them too; the runner stops a
+session only between tool calls, so a long command finishes first) and keep their sessions, so
+they resume with ``--resume``; queued members wait (``admit``); a pending swarm isn't launched
+(no planner call) and a new one is made pending ("G4 is queued; swarm research is off").
+Active time stops counting while paused; ``stop_at`` is wall clock and doesn't: a swarm whose
+end passed while the switch was off concludes when it is turned back on. On: paused swarms
+resume in start order (their waiting members' tasks are woken) within the member slots, and
+pending swarms launch.
+
+Paused for both reasons: the row holds one ``pause_reason``, so the switch wins it
+(``switch_off`` while the switch is off) and the usage reset stays in the plan's ``wake``. Each
+tick reconciles the row with both: the swarm resumes only when the switch is on and ``wake``
+has passed (``usage_reset`` while only the reset is left). The kill switch (``paused``) still
+wins over all of this: the runner holds every run while it is engaged.
 """
 
 from __future__ import annotations
@@ -62,7 +80,7 @@ from resonant.store.audit import audit
 from resonant.store.db import atomic, kv_get, kv_set, utcnow
 from resonant.store.runs import Run
 from resonant.store.swarms import Swarm
-from resonant.swarm import archs, caps, prompts
+from resonant.swarm import archs, caps, prompts, switch
 from resonant.swarm import args as swarm_args
 from resonant.swarm.archs import MemberSpec, SwarmView
 from resonant.swarm.archs.independent import MAX_FAILS, failed
@@ -87,6 +105,9 @@ ENABLE_HOW = (
     "and restart Resonant."
 )
 NOT_RUNNING = "The Claude runner isn't running, so swarms can't start."
+# PER-391: how long a member held by the switch waits before it asks again (turning the switch
+# on wakes it at once, ``set_allowed``)
+HOLD_S = 300.0
 
 
 @dataclass(frozen=True)
@@ -98,6 +119,17 @@ class SwarmStarted:
 @dataclass(frozen=True)
 class SwarmRefused:
     reason: str
+
+
+@dataclass(frozen=True)
+class SwitchResult:
+    """PER-391: what :meth:`SwarmEngine.set_allowed` did: the switch now, whether it moved,
+    the swarms it paused or resumed, and the one-line reply."""
+
+    allowed: bool
+    changed: bool
+    swarms: list[str]
+    text: str
 
 
 @dataclass
@@ -157,6 +189,7 @@ class SwarmEngine:
         planner: Planner,
         create_task: Callable[[NewTask], str],
         cancel_task: Callable[[str], bool] | None = None,
+        wake_task: Callable[[str], bool] | None = None,
         timezone: str = "UTC",
         clock: Callable[[], datetime] = utcnow,
         tick_s: float | None = None,
@@ -168,6 +201,7 @@ class SwarmEngine:
         self.planner = planner
         self._create_task = create_task
         self._cancel_task = cancel_task
+        self._wake_task = wake_task  # PER-391: ``Loop.wake``
         self.tz = ZoneInfo(timezone)
         self.clock = clock
         self.tick_s = tick_s if tick_s is not None else cfg.tick_s
@@ -188,6 +222,10 @@ class SwarmEngine:
         """Members that may work at once over every swarm (``caps.member_slots``)."""
         runner = self._runner()
         return caps.member_slots(self.cfg.max_slots, runner.max_runs if runner else 0)
+
+    def allowed(self) -> bool:
+        """PER-391: swarms may run: ``swarm.enabled`` and the switch (kv ``swarm_allowed``)."""
+        return self.cfg.enabled and switch.is_allowed(self.conn)
 
     async def start(
         self,
@@ -288,6 +326,8 @@ class SwarmEngine:
                                  swarm.max_usd, self.tz)  # fmt: skip
         if note is not None:  # the configured default isn't available yet: said in the log
             log.info("swarm arch fallback", extra={"swarm": swarm.code, "why": note})
+        if not self.allowed():  # PER-391: made pending; it launches when the switch is on
+            return SwarmStarted(swarm.code, prompts.queued_line(swarm.code, n, chosen, text))
         return SwarmStarted(swarm.code, prompts.start_line(swarm.code, n, chosen, text))
 
     # -- the loop runner ---------------------------------------------------------------------
@@ -297,7 +337,7 @@ class SwarmEngine:
         swarm = swarms_store.get(self.conn, code) if isinstance(code, str) else None
         if swarm is None:
             return Fail("swarm not found")
-        if swarm.state == "pending":
+        if swarm.state == "pending" and self.allowed():  # PER-391: held while the switch is off
             await self._launch(swarm)
         await self.tick(swarm.code)
         await self._sweep(swarm.code)
@@ -346,12 +386,20 @@ class SwarmEngine:
             now = self.clock()
             self._accrue(swarm, now)
             swarm = self._get(code)
-            if swarm.state == "paused":
+            allowed = self.allowed()
+            if swarm.state == "running" and not allowed:  # PER-391: the switch is off
+                self._hold(swarm)
+                swarm = self._get(code)
+            elif swarm.state == "paused":
                 wake = _at(self._load(code).wake)
-                if wake is None or now >= wake:
+                if allowed and (wake is None or now >= wake):
                     self._resume(code)
-                    swarm = self._get(code)
-            if swarm.state in ("running", "paused"):  # a paused swarm still passes its end
+                else:  # PER-391: the switch names the pause while it is off
+                    self._set_pause(swarm, "usage_reset" if allowed else "switch_off")
+                swarm = self._get(code)
+            # a swarm parked for a usage reset still passes its end; one the switch holds
+            # concludes once the switch is back on (PER-391)
+            if swarm.state == "running" or (swarm.state == "paused" and allowed):
                 used = caps.spent(swarm, swarms_store.members(self.conn, code))
                 cap = caps.hit(swarm, used, now)
                 if cap is not None:
@@ -388,6 +436,8 @@ class SwarmEngine:
         if self._task_cancelled(swarm):
             self._spawn(self.cancel(swarm.code))
             return "stop"
+        if not self.allowed():  # PER-391: held until the switch is on (which wakes it)
+            return self.clock() + timedelta(seconds=HOLD_S)
         if swarm.state == "paused":
             wake = _at(self._load(swarm.code).wake)  # fresh, not the live sessions' cache
             if wake is not None and wake > self.clock():
@@ -406,6 +456,8 @@ class SwarmEngine:
             return None
         code = run.swarm_id.upper()
         self._check_task_soon(code)
+        if not self.allowed():  # PER-391: the switch is off: stop after the current step
+            return self.clock() + timedelta(seconds=HOLD_S)
         wake = self._parked.get(code)
         if wake is None:
             swarm = swarms_store.get(self.conn, code)
@@ -432,8 +484,9 @@ class SwarmEngine:
         plan.wake = wake.isoformat()
         self._save(swarm.code, plan)
         self._parked[swarm.code] = wake
+        reason = "usage_reset" if self.allowed() else "switch_off"  # PER-391: the switch wins
         with atomic(self.conn):
-            swarms_store.set_state(self.conn, swarm.code, "paused", pause_reason="usage_reset")
+            swarms_store.set_state(self.conn, swarm.code, "paused", pause_reason=reason)
             audit(self.conn, "swarm.paused", swarm=swarm.code, run=run.code,
                   wake=wake.isoformat())  # fmt: skip
 
@@ -443,6 +496,88 @@ class SwarmEngine:
         ends inside the engine's own locked call."""
         if run.swarm_id is not None:
             self._spawn(self.tick(run.swarm_id))
+
+    # -- the switch (PER-391) ----------------------------------------------------------------
+
+    async def set_allowed(self, allowed: bool, *, by: str, via: switch.Via) -> SwitchResult:
+        """Turn swarm research on or off (``/swarm on|off``, ``set_swarm_allowed``, the
+        dashboard's ``POST /api/swarm/allowed``): the flag, then every active swarm, oldest
+        first. Off pauses the running ones; on resumes the paused ones (a usage reset still
+        pending keeps one parked) and wakes the pending ones' tasks so they launch now."""
+        changed = switch.set_allowed(self.conn, allowed, actor=by, via=via)
+        moved: list[str] = []
+        started: list[str] = []
+        for s in swarms_store.list_active(self.conn):
+            if allowed:
+                await self.tick(s.code)
+                after = swarms_store.get(self.conn, s.code)
+                if s.state == "pending":
+                    started.append(s.code)
+                elif s.state == "paused" and after is not None and after.state != "paused":
+                    moved.append(s.code)
+                if s.task_id is not None and self._wake_task is not None:
+                    self._wake_task(s.task_id)  # its next step now: a pending one launches
+                continue
+            async with self._lock(s.code):
+                cur = swarms_store.get(self.conn, s.code)
+                if cur is None:
+                    continue
+                if cur.state == "running":
+                    self._hold(cur)
+                    moved.append(cur.code)
+                elif cur.state == "paused":
+                    self._set_pause(cur, "switch_off")
+        text = self._switch_text(allowed, changed, moved, started)
+        return SwitchResult(allowed, changed, [*moved, *started], text)
+
+    def _switch_text(
+        self, allowed: bool, changed: bool, moved: Sequence[str], started: Sequence[str] = ()
+    ) -> str:
+        codes = ", ".join(moved)
+        if not allowed:
+            head = "Swarm research is off." if changed else "Swarm research was already off."
+            if moved:
+                head += (f" Paused {codes}: each member stops after its current step and"
+                         " resumes from there.")  # fmt: skip
+            return head + " /swarm on to allow swarms again."
+        head = "Swarm research is on." if changed else "Swarm research was already on."
+        if not self.cfg.enabled:
+            head += " Swarms are still off in the config: " + ENABLE_HOW
+        else:
+            if moved:
+                head += f" Resuming {codes}."
+            if started:
+                head += f" Starting {', '.join(started)}."
+        if self._paused():
+            head += " Resonant is paused: nothing runs until /resume."
+        return head
+
+    def switch_line(self) -> str:
+        """``/swarm status``'s first line: the switch and the member slots in use."""
+        working = sum(
+            1
+            for s in swarms_store.list_active(self.conn)
+            for m in swarms_store.members(self.conn, s.code)
+            if m.status == "running"
+        )
+        if not self.cfg.enabled:
+            state = "Swarms are off in the config (swarm.enabled)"
+        else:
+            state = f"Swarm research is {'on' if switch.is_allowed(self.conn) else 'off'}"
+        return f"{state} · {working} of {self.member_slots()} member slots in use."
+
+    def _hold(self, swarm: Swarm) -> None:
+        """PER-391: a running swarm paused by the switch: its time counted up to now, then no
+        more. Its members stop after their current step (``parked``)."""
+        self._accrue(swarm, self.clock())
+        with atomic(self.conn):
+            if swarms_store.set_state(self.conn, swarm.code, "paused", pause_reason="switch_off"):
+                audit(self.conn, "swarm.paused", swarm=swarm.code, reason="switch_off")
+
+    def _set_pause(self, swarm: Swarm, reason: swarms_store.PauseReason) -> None:
+        if swarm.state == "paused" and swarm.pause_reason != reason:
+            with atomic(self.conn):
+                swarms_store.set_state(self.conn, swarm.code, "paused", pause_reason=reason)
 
     # -- stopping ----------------------------------------------------------------------------
 
@@ -657,6 +792,17 @@ class SwarmEngine:
             kv_set(self.conn, PLAN_KV + code, plan.json())
             swarms_store.set_state(self.conn, code, "running")
             audit(self.conn, "swarm.resumed", swarm=code)
+        self._wake_members(code)
+
+    def _wake_members(self, code: str) -> None:
+        """PER-391: the members parked while the swarm was paused take their next step now
+        (each asks ``admit`` again), not at their own wake time."""
+        if self._wake_task is None:
+            return
+        for m in swarms_store.members(self.conn, code):
+            task = task_store.get_task(self.conn, m.task_id) if m.active and m.task_id else None
+            if task is not None and task.status == "waiting" and task.wait_reason == "usage_reset":
+                self._wake_task(task.id)
 
     def _waiting_swarms(self) -> set[str]:
         rows = self.conn.execute(

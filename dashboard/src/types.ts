@@ -660,6 +660,53 @@ export interface Snapshot {
   channels?: Channels | null;
   /** PER-315: credential expiries, soonest first (at most 16); absent when none is known */
   secrets?: SecretExpiry[];
+  /** PER-391: research swarms and the allow-swarm switch; absent from a daemon before it */
+  swarm?: SwarmBlock | null;
+}
+
+/** PER-391: one run of a research swarm. */
+export interface SwarmMember {
+  code: string;
+  role: "explorer" | "lead" | "sublead" | "verifier" | "synthesis" | null;
+  model: string | null;
+  status: string;
+  tokens: number;
+}
+
+/** PER-391: one post on a swarm's board (a member's words: outside text). */
+export interface SwarmPost {
+  kind: "exploring" | "building" | "result" | "critique" | "proposal" | "assumption" | "spend";
+  author: string;
+  body: string;
+  at: string;
+}
+
+/** PER-391: one research swarm, its caps and what it has used. */
+export interface SwarmItem {
+  code: string;
+  goal: string;
+  arch: "lead" | "board" | "independent" | "tournament";
+  state: "pending" | "running" | "paused" | "concluding" | "done" | "cancelled" | "failed";
+  pause_reason: "switch_off" | "usage_reset" | null;
+  stop_reason: string | null;
+  tokens_used: number;
+  max_tokens: number | null;
+  usd_used: number;
+  max_usd: number | null;
+  active_seconds: number;
+  max_seconds: number | null;
+  stop_at: string | null;
+  members: SwarmMember[];
+  last_posts: SwarmPost[];
+  outside: string[];
+}
+
+/** PER-391: the config switch, the owner's allow-swarm switch, the member slots, the swarms. */
+export interface SwarmBlock {
+  enabled: boolean;
+  allowed: boolean;
+  slots: Slots;
+  swarms: SwarmItem[];
 }
 
 /** PER-315: one Keychain ref's expiry. The ref name and dates only, never a value. */

@@ -14,6 +14,7 @@ from test_runner_claude import until
 
 from resonant.gateway.imessage.fixtures import FakeChatDB
 from resonant.store import swarms as swarms_store
+from resonant.store.db import kv_set
 
 
 @pytest.fixture
@@ -40,6 +41,7 @@ async def test_swarm_command_starts_g1_with_three_explorers_and_one_start_line(
     swarm_env(monkeypatch)
     w = make_world(tmp_path, resonant_home, chat, monkeypatch, scenario="hang")
     async with running(w):
+        kv_set(w.conn, "swarm_allowed", True)  # PER-391: the owner's switch (off by default)
         reply = await w.say("/swarm compare three approaches to X agents=3 for=30m")
         assert reply == (
             "On it: G1 · 3 agents · independent · until 30m, 400M tokens or $10. "
@@ -73,6 +75,7 @@ async def test_plain_words_start_a_swarm_through_the_brain(
     swarm_env(monkeypatch)
     w = make_world(tmp_path, resonant_home, chat, monkeypatch, scenario="hang")
     async with running(w):
+        kv_set(w.conn, "swarm_allowed", True)  # PER-391: the owner's switch (off by default)
         w.claude(
             calls=[{"name": "start_swarm",
                     "args": {"goal": "explore Y", "agents": 5, "until": "08:00"}}],
@@ -99,3 +102,39 @@ async def test_swarms_off_say_how_to_turn_them_on(
         reply = await w.say("/swarm explore Y")
         assert "swarm.enabled: true" in reply
         assert swarms_store.list_active(w.conn) == []
+
+
+def working(w: World, n: int) -> bool:
+    return sum(r.status == "running" for r in swarms_store.members(w.conn, "G1")) == n
+
+
+async def test_swarm_off_status_and_on_by_text(
+    tmp_path: Path, resonant_home: Path, chat: FakeChatDB, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PER-391: the owner's switch over the fast path: off pauses G1, status shows it, on
+    resumes it; each change audited as typed text."""
+    swarm_env(monkeypatch)
+    w = make_world(tmp_path, resonant_home, chat, monkeypatch, scenario="hang")
+    async with running(w):
+        await w.say("/swarm on")
+        await w.say("/swarm explore Y agents=2")
+        await until(lambda: working(w, 2), 30, "two explorers working")
+        off = await w.say("/swarm off")
+        assert off.startswith("Swarm research is off. Paused G1: each member stops")
+        await until(
+            lambda: all(r.status == "waiting" for r in swarms_store.members(w.conn, "G1")),
+            30,
+            "both explorers parked",
+        )
+        status = await w.say("/swarm status")
+        lines = status.split("\n")
+        assert lines[0] == "Swarm research is off · 0 of 2 member slots in use."
+        assert lines[1].startswith("G1 · paused · independent")
+        on = await w.say("/swarm on")
+        assert on == "Swarm research is on. Resuming G1."
+        await until(lambda: working(w, 2), 30, "both explorers working again")
+        await w.say("/cancel G1")
+        rows = w.conn.execute(
+            "SELECT detail FROM audit_log WHERE action = 'swarm.switch' ORDER BY id"
+        ).fetchall()
+        assert len(rows) == 3 and all('"via": "text"' in r["detail"] for r in rows)

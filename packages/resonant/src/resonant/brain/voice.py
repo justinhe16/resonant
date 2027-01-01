@@ -122,6 +122,7 @@ OUTCOME_VERBS: dict[Outcome, frozenset[str]] = {
 CALL_TOOLS = (
     "start_run", "list_runs", "run_activity", "cancel_run", "merge_run", "answer_worker",
     "message_worker", "continue_run", "start_swarm", "list_swarms", "cancel_swarm",
+    "set_swarm_allowed",
 )  # fmt: skip
 ASK_MAX = 300
 TITLE_MAX = 160

@@ -59,8 +59,9 @@ CLAUDE_GRANT = "claude"
 # may neither request nor approve them. ``/update``, ``/ext`` and ``/pulse``'s tools, and the
 # brain shell (it could edit principals or reach secrets).
 ADMIN_TOOLS: frozenset[str] = frozenset(
-    {"update_resonant", "mute_extension", "list_extensions", "pulse_preview", "shell", "shell_read"}
-)
+    {"update_resonant", "mute_extension", "list_extensions", "pulse_preview", "shell", "shell_read",
+     "set_swarm_allowed"}  # PER-391: the owner's own Claude usage
+)  # fmt: skip
 # PER-294, PER-318: trust rules stay instance-wide and only the owner changes them: no one else
 # (an approver included) requests or approves these builtins, whatever their grants say.
 TRUST_TOOLS: frozenset[str] = frozenset(

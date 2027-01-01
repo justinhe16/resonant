@@ -289,6 +289,15 @@ def posts(
     return [_post(r) for r in conn.execute(sql, params)]
 
 
+def latest_posts(conn: sqlite3.Connection, code: str, n: int) -> list[Post]:
+    """PER-391: the swarm's last ``n`` posts, oldest of them first (the dashboard's)."""
+    rows = conn.execute(
+        "SELECT * FROM swarm_posts WHERE swarm_code = ? ORDER BY id DESC LIMIT ?",
+        (code.upper(), max(0, n)),
+    ).fetchall()
+    return [_post(r) for r in reversed(rows)]
+
+
 def get_post(conn: sqlite3.Connection, code: str, post_id: int) -> Post | None:
     """Post ``post_id`` if it is on swarm ``code``'s board (PER-388: a reply never points at
     another swarm's post)."""

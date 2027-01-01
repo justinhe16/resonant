@@ -148,6 +148,15 @@ class Loop:
         self._wakeup.set()
         return task_id
 
+    def wake(self, task_id: str) -> bool:
+        """PER-391: a waiting task runs its next step now instead of at its ``wake_at`` (the
+        swarm switch turned back on). False when it isn't waiting."""
+        with transaction(self.conn):
+            ok = repo.set_status(self.conn, task_id, "queued", expect=("waiting",))
+        if ok:
+            self._wakeup.set()
+        return ok
+
     def cancel(self, task_id: str) -> bool:
         with transaction(self.conn):
             ok = repo.set_status(

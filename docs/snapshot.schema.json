@@ -3839,6 +3839,310 @@
       "title": "StatusWidget",
       "type": "object"
     },
+    "SwarmBlock": {
+      "additionalProperties": false,
+      "description": "PER-391: research swarms: the config switch (``swarm.enabled``), the owner's\nallow-swarm switch (kv ``swarm_allowed``; a swarm runs only when both are on), the member\nslots over every swarm, and the swarms (active first).",
+      "properties": {
+        "allowed": {
+          "title": "Allowed",
+          "type": "boolean"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "slots": {
+          "$ref": "#/$defs/Slots"
+        },
+        "swarms": {
+          "items": {
+            "$ref": "#/$defs/SwarmItem"
+          },
+          "title": "Swarms",
+          "type": "array"
+        }
+      },
+      "required": [
+        "enabled",
+        "allowed",
+        "slots"
+      ],
+      "title": "SwarmBlock",
+      "type": "object"
+    },
+    "SwarmItem": {
+      "additionalProperties": false,
+      "description": "PER-391: one research swarm, its caps and what it has used. ``outside`` lists\n``last_posts`` when it has any (its members wrote them).",
+      "properties": {
+        "active_seconds": {
+          "title": "Active Seconds",
+          "type": "number"
+        },
+        "arch": {
+          "enum": [
+            "lead",
+            "board",
+            "independent",
+            "tournament"
+          ],
+          "title": "Arch",
+          "type": "string"
+        },
+        "code": {
+          "maxLength": 16,
+          "title": "Code",
+          "type": "string"
+        },
+        "goal": {
+          "maxLength": 300,
+          "title": "Goal",
+          "type": "string"
+        },
+        "last_posts": {
+          "items": {
+            "$ref": "#/$defs/SwarmPost"
+          },
+          "title": "Last Posts",
+          "type": "array"
+        },
+        "max_seconds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Seconds"
+        },
+        "max_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Tokens"
+        },
+        "max_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Usd"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/SwarmMember"
+          },
+          "title": "Members",
+          "type": "array"
+        },
+        "outside": {
+          "items": {
+            "pattern": "^[a-z][a-z_]{0,31}$",
+            "type": "string"
+          },
+          "title": "Outside",
+          "type": "array"
+        },
+        "pause_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "switch_off",
+                "usage_reset"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Pause Reason"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "running",
+            "paused",
+            "concluding",
+            "done",
+            "cancelled",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "stop_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stop At"
+        },
+        "stop_reason": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Stop Reason"
+        },
+        "tokens_used": {
+          "title": "Tokens Used",
+          "type": "integer"
+        },
+        "usd_used": {
+          "title": "Usd Used",
+          "type": "number"
+        }
+      },
+      "required": [
+        "code",
+        "goal",
+        "arch",
+        "state",
+        "pause_reason",
+        "stop_reason",
+        "tokens_used",
+        "max_tokens",
+        "usd_used",
+        "max_usd",
+        "active_seconds",
+        "max_seconds",
+        "stop_at"
+      ],
+      "title": "SwarmItem",
+      "type": "object"
+    },
+    "SwarmMember": {
+      "additionalProperties": false,
+      "description": "PER-391: one run of a swarm (its tokens: all four kinds).",
+      "properties": {
+        "code": {
+          "maxLength": 16,
+          "title": "Code",
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Model"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "enum": [
+                "explorer",
+                "lead",
+                "sublead",
+                "verifier",
+                "synthesis"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Role"
+        },
+        "status": {
+          "enum": [
+            "queued",
+            "running",
+            "waiting",
+            "ready",
+            "merged",
+            "failed",
+            "cancelled",
+            "no_changes",
+            "done"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tokens": {
+          "title": "Tokens",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "role",
+        "model",
+        "status",
+        "tokens"
+      ],
+      "title": "SwarmMember",
+      "type": "object"
+    },
+    "SwarmPost": {
+      "additionalProperties": false,
+      "description": "PER-391: one post on a swarm's board (``swarm_posts``): a member's words.",
+      "properties": {
+        "at": {
+          "format": "date-time",
+          "title": "At",
+          "type": "string"
+        },
+        "author": {
+          "maxLength": 16,
+          "title": "Author",
+          "type": "string"
+        },
+        "body": {
+          "maxLength": 300,
+          "title": "Body",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "exploring",
+            "building",
+            "result",
+            "critique",
+            "proposal",
+            "assumption",
+            "spend"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "author",
+        "body",
+        "at"
+      ],
+      "title": "SwarmPost",
+      "type": "object"
+    },
     "TableColumn": {
       "additionalProperties": false,
       "properties": {
@@ -4485,6 +4789,17 @@
       "format": "date-time",
       "title": "Started At",
       "type": "string"
+    },
+    "swarm": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SwarmBlock"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "taken_at": {
       "format": "date-time",
