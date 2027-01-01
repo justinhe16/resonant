@@ -621,6 +621,7 @@ def build_stack(
         milestones_mode=settings.runs.milestones_for(settings.channels),
         # PER-354: a run's follow-up is one brain ask when it ends (the ask runner is below)
         asks=lambda: _ask_runner(components),
+        worker_models=settings.claude.worker_models,  # PER-387: what start_run's model may be
     )
     components.runners[claude.name] = claude
     loop.runners[claude.name] = claude

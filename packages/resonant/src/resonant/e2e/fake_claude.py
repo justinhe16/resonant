@@ -40,7 +40,11 @@ primer), else the top-level plan. Extra plan keys: ``"crash":
 "once"|"always"`` exits mid-turn after the calls (``once``: only the first time, kept in the
 notes), ``"delay": <s>`` waits before answering, ``"hang": true`` never answers, and
 ``"limit": <epoch or null>`` answers with a usage limit error. A success ``result`` carries a
-fixed ``usage`` and ``duration_ms`` (``USAGE``).
+fixed ``usage`` and ``duration_ms`` (``USAGE``). PER-387: a plan's ``"turn_usage": [{usage},
+...]`` first writes one ``assistant`` message per item, each with its own ``message.id`` and
+that ``usage`` (as the real CLI reports each API response), and then the ``result``s of the
+process report its running totals (the sum of every item so far, the four ``USAGE_KEYS``)
+instead of ``USAGE``.
 
 **Continuations** (PER-321): a message carrying ``CONTINUED`` (Resonant feeding a decided
 approval back, ``runners/continuation.py``) takes the next plan of the top-level
@@ -79,6 +83,9 @@ CONTINUED = "Carry on with the request now:"
 CONTINUED_DEFAULT: dict[str, Any] = {"answer": ""}
 # A success ``result`` reports usage as the real CLI does (PER-250: the live eval reads it).
 USAGE: dict[str, Any] = {"usage": {"input_tokens": 1200, "output_tokens": 80}, "duration_ms": 40}
+# PER-387: what a ``turn_usage`` item may count (runners/metering.py USAGE_KEYS; stdlib only here)
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+              "cache_creation_input_tokens")  # fmt: skip
 
 
 class Mcp:
@@ -135,6 +142,7 @@ class Fake:
         self.listed: list[dict[str, Any]] = []
         self.n = 0
         self.served = 0  # continuation messages answered (without --notes)
+        self.metered: dict[str, int] | None = None  # PER-387: the process's turn_usage totals
         for path in list(a.mcp_config or []):
             config = json.loads(Path(path).read_text())
             for name, spec in cast(dict[str, Any], config.get("mcpServers") or {}).items():
@@ -176,6 +184,23 @@ class Fake:
              "tools": [*self.tools, *extra_tools],
              "mcp_servers": [{"name": n, "status": "connected"} for n in self.servers],
              "permissionMode": "dontAsk"})  # fmt: skip
+
+    def meter(self, plan: dict[str, Any]) -> None:
+        """The plan's ``turn_usage``: one assistant message per response, added to the totals."""
+        for usage in cast(list[dict[str, Any]], plan.get("turn_usage") or []):
+            self.n += 1
+            out({"type": "assistant", "message": {"id": f"msg_{self.n}", "usage": usage,
+                 "content": [{"type": "text", "text": f"step {self.n}"}]}})  # fmt: skip
+            totals: dict[str, int] = self.metered or {k: 0 for k in USAGE_KEYS}
+            for key in USAGE_KEYS:
+                totals[key] += int(usage.get(key) or 0)
+            self.metered = totals
+
+    def usage(self) -> dict[str, Any]:
+        """A success result's usage: the metered totals, else the fixed ``USAGE``."""
+        if self.metered is None:
+            return USAGE
+        return {**USAGE, "usage": dict(self.metered)}
 
     def use(self, name: str, args: dict[str, Any]) -> str:
         self.n += 1
@@ -327,6 +352,7 @@ class Fake:
         plan = self.plan(prompt)
         listed = cast(list[Any], plan.get("init_tools") or [])
         self.init("fake-brain", [str(t) for t in listed])
+        self.meter(plan)
         results = self.act(plan)
         self.shell(plan, results)
         self.close()
@@ -344,7 +370,7 @@ class Fake:
             return 1
         out({"type": "result", "subtype": "success", "is_error": False,
              "result": self.answer(plan, results, prompt=prompt), "num_turns": 1 + len(results),
-             "total_cost_usd": 0.0, **USAGE})  # fmt: skip
+             "total_cost_usd": 0.0, **self.usage()})  # fmt: skip
         return 0
 
     # -- a session (BR-11) --
@@ -382,6 +408,7 @@ class Fake:
                 history.write_text(json.dumps(messages))
             self.init(sid)
             plan = self.plan(text.splitlines()[-1] if text else "", text)  # the owner's text
+            self.meter(plan)
             results = self.act(plan)
             self.shell(plan, results)
             self.notes(prompt=text, results=results, session_id=sid, resumed=bool(a.resume),
@@ -402,7 +429,7 @@ class Fake:
             answer = self.answer(plan, results, prev=prev, n=str(len(messages)))
             out({"type": "result", "subtype": "success", "is_error": False, "result": answer,
                  "session_id": sid, "num_turns": 1 + len(results),
-                 "total_cost_usd": 0.0, **USAGE})  # fmt: skip
+                 "total_cost_usd": 0.0, **self.usage()})  # fmt: skip
         self.close()
         return 0
 
