@@ -1436,7 +1436,8 @@ class ClaudeRunner:
         PER-387: ``worker_models`` (``claude.worker_models``) are the models ``start_run``'s
         ``model`` may name; ``on_usage`` is called with the run and the change to its token
         totals each time a session's count changes (runners/metering.py), for the swarm
-        engine's caps."""
+        engine's caps. The run is as it was when the session started: the totals are in the
+        row, the hook goes by the delta."""
         self.conn = conn
         self.worker_models = tuple(worker_models)
         self.on_usage = on_usage
@@ -3705,10 +3706,16 @@ class ClaudeRunner:
         delta = meter.feed(msg)
         if delta is None:
             return
-        with atomic(self.conn):
-            runs.update(self.conn, run.code, **meter.columns())
-            if run.swarm_id is not None:
-                swarms_store.add_usage(self.conn, run.swarm_id, delta.tokens, delta.usd)
+        try:
+            with atomic(self.conn):
+                runs.update(self.conn, run.code, **meter.columns())
+                if run.swarm_id is not None:
+                    swarms_store.add_usage(self.conn, run.swarm_id, delta.tokens, delta.usd)
+        except sqlite3.Error:
+            # never the session's stream over a count: the row is rewritten with the totals at
+            # the next change (a swarm misses this delta)
+            log.exception("token count not saved", extra={"run": run.code})
+            return
         if self.on_usage is not None:
             try:
                 self.on_usage(run, delta)

@@ -7,10 +7,14 @@ the runner counts a run's tokens from the session's stream as they arrive:
   message per content block, each repeating the response's usage under the same
   ``message.id``, so usage is kept per id (the last one seen wins) and summed over the ids:
   a response is counted once, however many blocks it has.
-- A ``result`` is the authority: its ``usage`` and ``total_cost_usd`` are the process's totals
-  so far (the runner has always kept the last ``result`` of a session as its usage). At each
-  one the live count is settled to it, so nothing is counted twice and a live count that was
-  off is corrected.
+- A ``result`` is the authority for its turn. Its ``usage`` is that turn's (real transcripts:
+  one ``result`` per turn of a live session, each with only its own turn's tokens, while the
+  live messages' ``output_tokens`` are streaming snapshots that undercount and their cache
+  counts overcount), so at each ``result`` the live count since the last one is replaced by
+  it: the session is the sum of its turns' results plus what was counted live since the last.
+  An error result never lowers a turn below its live count (a limit hit may report less than
+  the work done), and one with no ``usage`` keeps the live count. ``total_cost_usd`` is the
+  process's running total, so the session's cost is the last one reported.
 - A run's totals are summed over its sessions: a session starts from what the run row already
   holds (``Meter.for_run``: earlier sessions, a ``--resume`` after a limit, a continue or a
   restart) and only adds to it. A session that dies before its ``result`` leaves what was
@@ -100,7 +104,7 @@ class Meter:
     def __init__(self, base: Usage = _ZERO, *, priced: bool = False) -> None:
         self.base = base
         self.priced = priced  # a cost is known (the run had one, or a result gave one)
-        self._settled = _ZERO  # the process's totals as of its last result
+        self._settled = _ZERO  # the turns settled by a result (their usage), and the cost
         self._pending: dict[str, Usage] = {}  # assistant responses since then, by message id
         self._unnamed = 0
 
@@ -111,7 +115,10 @@ class Meter:
     @property
     def session(self) -> Usage:
         """This session's count so far."""
-        total = self._settled
+        return self._settled + self._live()
+
+    def _live(self) -> Usage:
+        total = _ZERO
         for usage in self._pending.values():
             total += usage
         return total
@@ -140,11 +147,12 @@ class Meter:
         elif kind == "result":
             usage = _mapping(msg.get("usage"))
             cost = _dollars(msg.get("total_cost_usd"))
-            if usage is None and cost is None:
-                return None  # an error result with nothing to settle to: keep the live count
-            if usage is not None:
-                self._settled = Usage.of(usage, self._settled.usd)
-                self._pending.clear()
+            live = self._live()
+            turn = live if usage is None else Usage.of(usage)
+            if usage is not None and msg.get("is_error") is True:
+                turn = _at_least(turn, live)
+            self._settled += turn  # a turn's own usd is 0: the cost is set below
+            self._pending.clear()
             if cost is not None:
                 self.priced = True
                 self._settled = replace(self._settled, usd=cost)
@@ -163,6 +171,12 @@ class Meter:
             "tokens_cache_write": t.cache_write,
             "cost_usd": t.usd if self.priced else None,
         }
+
+
+def _at_least(a: Usage, b: Usage) -> Usage:
+    """Each kind the larger of the two."""
+    return Usage(max(a.tokens_in, b.tokens_in), max(a.tokens_out, b.tokens_out),
+                 max(a.cache_read, b.cache_read), max(a.cache_write, b.cache_write))  # fmt: skip
 
 
 def _mapping(value: object) -> Mapping[str, Any] | None:

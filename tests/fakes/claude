@@ -26,9 +26,10 @@ never exits on its own, not even when stdin closes).
 ``--usage-turns N`` (PER-387): each turn of the work starts with N assistant responses that
 carry ``usage`` (``turn_usage(i)``, under ``message.id``; the first also as a second content
 block with the same id and usage, as the real CLI writes one message per block), before the
-scenario (so a ``hang_then_ok`` session has counted them when it hangs), and the ``result``s
-report the process's totals (``METERED``: their sum, plus ``EXTRA_IN`` input tokens the stream
-never showed) instead of the fixed usage. ``--model`` is taken and ignored.
+scenario (so a ``hang_then_ok`` session has counted them when it hangs), and a ``result``
+reports its own turn's usage, as the real CLI does (``METERED`` after the metered responses:
+their sum plus ``EXTRA_IN`` input tokens the stream never showed; none for a later turn)
+instead of the fixed usage. ``--model`` is taken and ignored.
 
 Stream-json input (RC-1). A reader thread takes stdin lines: ``user`` messages queue up as
 turns (each noted in ``<run>/tmp/turns.json`` with the pid), and a ``control_request``
@@ -381,7 +382,13 @@ METERED = {k: sum(turn_usage(i)[k] for i in range(1, args.usage_turns + 1)) for 
 METERED["input_tokens"] += EXTRA_IN
 
 
+turn_used: dict[str, int] = dict.fromkeys(USAGE_KEYS, 0)  # this turn's, for its result
+
+
 def metered_turns() -> None:
+    global turn_used
+    if args.usage_turns:
+        turn_used = dict(METERED)
     for i in range(1, args.usage_turns + 1):
         msg = {"id": f"msg_{os.getpid()}_{i}", "usage": turn_usage(i)}
         emit({"type": "assistant", "message": {**msg, "content": [
@@ -392,6 +399,8 @@ def metered_turns() -> None:
 
 
 def result(text: str = "Fixed it.", **extra: Any) -> None:
+    global turn_used
+    used, turn_used = turn_used, dict.fromkeys(USAGE_KEYS, 0)
     emit(
         {
             "type": "result",
@@ -400,7 +409,7 @@ def result(text: str = "Fixed it.", **extra: Any) -> None:
             "result": text,
             "session_id": session,
             "total_cost_usd": 0.0123,
-            "usage": METERED if args.usage_turns else {"input_tokens": 11, "output_tokens": 7},
+            "usage": used if args.usage_turns else {"input_tokens": 11, "output_tokens": 7},
             **extra,
         }
     )

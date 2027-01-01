@@ -201,21 +201,27 @@ def test_meter_counts_each_response_once_and_settles_to_results() -> None:
     assert m.feed(_assistant(None, cache_read_input_tokens=7)) == Usage(0, 0, 7)
     assert m.feed(_assistant(None, cache_read_input_tokens=7)) == Usage(0, 0, 7)  # no id: each
     assert m.total == Usage(11, 4, 15, 1, 0.5)
-    # the result is the authority, below the live count too
+    # a result is the authority for its turn: it replaces the turn's live count
     result = {
         "type": "result",
         "total_cost_usd": 0.25,
-        "usage": {"input_tokens": 9, "output_tokens": 3, "cache_read_input_tokens": 14},
+        "usage": {"input_tokens": 9, "output_tokens": 30, "cache_read_input_tokens": 14},
     }
-    assert m.feed(result) == Usage(-1, 0, 0, 0, 0.25)  # fmt: skip
-    assert m.total == Usage(10, 4, 15, 1, 0.75)
-    assert m.feed(result) is None  # the same totals again: nothing to add
-    # the next turn adds on top; an error result without usage keeps the live count
+    assert m.feed(result) == Usage(-1, 27, 0, 0, 0.25)
+    assert m.total == Usage(10, 31, 15, 1, 0.75)
+    # the next turn's result adds its own turn (a result's usage is its turn's, not a total)
     assert m.feed(_assistant("b", output_tokens=5)) == Usage(0, 5)
-    assert m.feed({"type": "result", "subtype": "error_during_execution"}) is None
-    assert m.session == Usage(9, 8, 14, 0, 0.25)
-    assert m.columns() == {"tokens_in": 10, "tokens_out": 9, "tokens_cache_read": 15,
+    zeroed = {"type": "result", "is_error": True, "subtype": "error_during_execution",
+              "usage": {"input_tokens": 0, "output_tokens": 0}}  # fmt: skip
+    assert m.feed(zeroed) is None  # an error result never lowers the turn's live count
+    assert m.feed(_assistant("c", input_tokens=3)) == Usage(3)
+    assert m.feed({"type": "result", "subtype": "error_during_execution"}) is None  # kept
+    assert m.feed({"type": "result", "usage": {"input_tokens": 4}}) == Usage(4)  # adds, no loss
+    assert m.session == Usage(16, 35, 14, 0, 0.25)
+    assert m.columns() == {"tokens_in": 17, "tokens_out": 36, "tokens_cache_read": 15,
                            "tokens_cache_write": 1, "cost_usd": 0.75}  # fmt: skip
+    # the cost is the process's running total: the last one reported
+    assert m.feed({"type": "result", "total_cost_usd": 0.4}) == Usage(usd=0.4 - 0.25)
 
 
 def test_meter_ignores_what_carries_no_usage() -> None:
@@ -267,9 +273,7 @@ def test_the_e2e_fake_reports_each_turns_usage_and_running_totals(tmp_path: Path
         if meter.feed(msg) is not None:
             rising.append(meter.total.tokens)
     results = [m for m in msgs if m["type"] == "result"]
-    assert [r["usage"]["input_tokens"] for r in results] == [30, 60]  # the process's totals
+    assert [r["usage"]["input_tokens"] for r in results] == [30, 30]  # each its own turn's
     assert rising == [111, 140, 251, 280]  # each response counted as it came; results agree
-    last = results[-1]["usage"]
-    assert meter.total == Usage(last["input_tokens"], last["output_tokens"],
-                                last["cache_read_input_tokens"],
-                                last["cache_creation_input_tokens"])  # fmt: skip
+    summed = [sum(r["usage"].get(k, 0) for r in results) for k in USAGE_KEYS]
+    assert meter.total == Usage(*summed)  # the session: the sum of its turns' results

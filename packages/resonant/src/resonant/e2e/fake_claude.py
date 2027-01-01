@@ -42,9 +42,9 @@ notes), ``"delay": <s>`` waits before answering, ``"hang": true`` never answers,
 ``"limit": <epoch or null>`` answers with a usage limit error. A success ``result`` carries a
 fixed ``usage`` and ``duration_ms`` (``USAGE``). PER-387: a plan's ``"turn_usage": [{usage},
 ...]`` first writes one ``assistant`` message per item, each with its own ``message.id`` and
-that ``usage`` (as the real CLI reports each API response), and then the ``result``s of the
-process report its running totals (the sum of every item so far, the four ``USAGE_KEYS``)
-instead of ``USAGE``.
+that ``usage`` (as the real CLI reports each API response), and that turn's ``result``
+reports their sum (the four ``USAGE_KEYS``: a result's usage is its own turn's, as in the
+real CLI) instead of ``USAGE``.
 
 **Continuations** (PER-321): a message carrying ``CONTINUED`` (Resonant feeding a decided
 approval back, ``runners/continuation.py``) takes the next plan of the top-level
@@ -142,7 +142,7 @@ class Fake:
         self.listed: list[dict[str, Any]] = []
         self.n = 0
         self.served = 0  # continuation messages answered (without --notes)
-        self.metered: dict[str, int] | None = None  # PER-387: the process's turn_usage totals
+        self.metered: dict[str, int] | None = None  # PER-387: this turn's turn_usage sum
         for path in list(a.mcp_config or []):
             config = json.loads(Path(path).read_text())
             for name, spec in cast(dict[str, Any], config.get("mcpServers") or {}).items():
@@ -186,7 +186,8 @@ class Fake:
              "permissionMode": "dontAsk"})  # fmt: skip
 
     def meter(self, plan: dict[str, Any]) -> None:
-        """The plan's ``turn_usage``: one assistant message per response, added to the totals."""
+        """The plan's ``turn_usage``: one assistant message per response, summed for the turn."""
+        self.metered = None
         for usage in cast(list[dict[str, Any]], plan.get("turn_usage") or []):
             self.n += 1
             out({"type": "assistant", "message": {"id": f"msg_{self.n}", "usage": usage,
