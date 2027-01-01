@@ -123,9 +123,29 @@ pulse:
 # runs:
 #   milestones: off                     # thread | off
 
-# A research swarm's message board (PER-388: `resonant board post|read` from a member's
-# session). Defaults shown commented out:
+# Research swarms (PER-390: `start_swarm`, `/swarm <goal> [agents=N] [for=4h] [until=08:00]
+# [tokens=400M] [usd=10]`) and their message board (PER-388: `resonant board post|read` from
+# a member's session). Members always run under the thin guard, need runner/claude_token and
+# a passing `resonant sandbox check`, and push only to the research repo. Defaults shown
+# commented out:
 # swarm:
+#   enabled: false                      # true to allow swarms; off, start_swarm says how
+#   default_arch: lead                  # lead | board | independent | tournament (only
+#                                       #   independent so far; lead falls back to it)
+#   default_agents: 4
+#   default_minutes: 240                # only when neither for= nor until= is given
+#   default_tokens: 400000000
+#   default_usd: 10
+#   max_agents: 20                      # hard ceiling (at most 20)
+#   max_slots: 20                       # members working at once, over every swarm; never
+#                                       #   more than claude.max_concurrent - reserved_oncall_slots - 2
+#   explorer_model: sonnet              # one of claude.worker_models
+#   lead_model: opus                    # splits the goal into angles (one one-shot)
+#   guard: thin                         # the only value: members are always thin-guarded
+#   repo: research                      # the registered repo members push swarm/<G>/<R> to
+#   api_key_secret: null                # a Keychain name; its value is SWARM_API_KEY in
+#                                       #   member sessions only
+#   tick_s: 30                          # how often caps and resets are checked
 #   board:
 #     body_max: 4000                    # characters in one post
 #     posts_per_hour: 60                # one run's posts in the last hour

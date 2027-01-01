@@ -600,9 +600,9 @@ def test_command_parsing() -> None:
         ("/run", "Usage: /run [<repo>] <ask> [--merge]"),
         ("/run acme", "say what to do. Usage: /run [<repo>] <ask> [--merge]"),
         ("/run ../x: do it", "that's not a repo name. Usage: /run [<repo>] <ask> [--merge]"),
-        ("/cancel", "say which run, like R3. Usage: /cancel <R3>"),
+        ("/cancel", "say which run, like R3. Usage: /cancel <R3|G3>"),
         ("/merge A7", "that's not a run code like R3. Usage: /merge <R3>"),
-        ("/runs now", "that's not a run code like R3. Usage: /runs [R3]"),
+        ("/runs now", "that's not a run code like R3. Usage: /runs [R3|G3]"),
     ):
         assert parse(text).reply == hint
 

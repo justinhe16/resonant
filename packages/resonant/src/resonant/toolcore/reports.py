@@ -212,6 +212,8 @@ REPORTS: dict[str, Callable[[dict[str, Any]], str | None]] = {
     "update_resonant": _updated,
     "mute_extension": _muted,
     "start_run": _run_text,
+    "start_swarm": _run_text,  # PER-390: the swarm's start line, or why not
+    "cancel_swarm": _run_text,
     "cancel_run": _run_text,
     "continue_run": _run_text,
     "merge_run": _run_text,

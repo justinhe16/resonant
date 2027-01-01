@@ -68,6 +68,9 @@ NAMES = {
     "cancel_run",
     "continue_run",
     "merge_run",
+    "start_swarm",  # PER-390
+    "list_swarms",
+    "cancel_swarm",
     "answer_worker",
     "message_worker",
     "run_activity",
@@ -117,6 +120,8 @@ WRITES = {
     "mute_extension": Level.L3,
     "start_run": Level.L3,
     "cancel_run": Level.L3,
+    "start_swarm": Level.L3,  # PER-390: one decision per swarm
+    "cancel_swarm": Level.L3,
     "continue_run": Level.L3,
     "merge_run": Level.L2,
     "answer_worker": Level.L3,

@@ -190,6 +190,11 @@ BUILTIN_PROMPTS = {
         "if clean)? [X6] yes / no",
     ),
     "cancel_run": ({"code": "R4"}, "OK to cancel R4? [X6] yes / no"),
+    "start_swarm": (
+        {"goal": "compare three parsers", "agents": 3, "for_minutes": 30},
+        'OK to start a swarm: "compare three parsers" with 3 agents for 30m? [X6] yes / no',
+    ),
+    "cancel_swarm": ({"code": "G4"}, "OK to cancel G4? [X6] yes / no"),
     "continue_run": ({"code": "R4"}, "OK to continue R4? [X6] yes / no"),
     "answer_worker": (
         {"code": "R4", "text": "use main"},

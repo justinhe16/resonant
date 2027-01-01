@@ -152,6 +152,8 @@ from resonant.runners.worker_requests import WorkerRequests
 from resonant.secret_expiry import SecretsHealth
 from resonant.secrets import SecretStore
 from resonant.store.db import utcnow
+from resonant.swarm.engine import SwarmEngine
+from resonant.swarm.planner import ClaudePlanner
 from resonant.toolcore import ToolCore
 from resonant.tools.ops import Ops
 from resonant.trust.checks import TrustChecks
@@ -623,9 +625,33 @@ def build_stack(
         asks=lambda: _ask_runner(components),
         worker_models=settings.claude.worker_models,  # PER-387: what start_run's model may be
         board=BoardLimits.of(settings.swarm.board),  # PER-388: the swarm board's limits
+        swarm_key_secret=settings.swarm.api_key_secret,  # PER-390: member sessions only
     )
     components.runners[claude.name] = claude
     loop.runners[claude.name] = claude
+    # PER-390: research swarms. The engine is a loop runner (one task per swarm, ticked) and
+    # the runner's hooks for its members; tools find it at call time like the runner.
+    swarms = SwarmEngine(
+        conn,
+        cfg=settings.swarm,
+        runner=lambda: cast("ClaudeRunner | None", components.runners.get("claude")),
+        channel=channel,
+        planner=ClaudePlanner(
+            conn,
+            secrets=components.executor.secrets or SecretStore(service=settings.keychain_service),
+            cwd=settings.home / "swarm-plan",
+            guard=settings.runner.guard,
+            timezone=settings.timezone,
+            claude_config_dir=settings.runner.claude_config_dir,
+        ),
+        create_task=loop.create_task,
+        cancel_task=loop.cancel,
+        timezone=settings.timezone,
+    )
+    claude.swarm = swarms
+    claude.on_usage = swarms.on_usage
+    components.runners[swarms.name] = swarms
+    loop.runners[swarms.name] = swarms
 
     # ask_claude (BR-5): a read-only Claude session per question, apart from the worker slots
     asks = AskRunner(

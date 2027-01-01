@@ -180,6 +180,8 @@ TAINT_LIFTABLE_BUILTINS: frozenset[str] = frozenset(
         "start_run",
         "cancel_run",
         "continue_run",
+        "start_swarm",  # PER-390: one decision per swarm, bounded by its caps
+        "cancel_swarm",
         "merge_run",
         "answer_worker",
         "message_worker",

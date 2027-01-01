@@ -41,11 +41,14 @@ from resonant.router.intents import ExtensionCatalog, IntentLabel, extension_int
 from resonant.store.db import utcnow
 from resonant.store.trust import TOOL_PREFIX
 from resonant.store.trust import slug as trust_slug
+from resonant.swarm import args as swarm_args
+from resonant.swarm.prompts import GOAL_MAX
 from resonant.tools.notes import TEXT_MAX as NOTE_TEXT_MAX
 from resonant.tools.ops import LOGS_MAX
 from resonant.tools.registry import ToolRegistry
 from resonant.tools.reminders import TEXT_MAX as REMINDER_TEXT_MAX
 from resonant.tools.runs import ASK_MAX, RUN_CODE
+from resonant.tools.swarms import SWARM_CODE
 from resonant.tools.when import WhenError, split_when, zone
 from resonant_sdk import ToolSpec
 from resonant_sdk.manifest import SLUG
@@ -333,9 +336,67 @@ def allow_rule_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any
     return {"scope": scope, "action": action}
 
 
+def _run_or_swarm_code(rest: str) -> str:
+    """A run code (``R3``) or, PER-390, a swarm code (``G3``)."""
+    m = SWARM_CODE.fullmatch(_word(rest))
+    return f"G{int(m.group(1))}" if m else _run_code(rest)
+
+
 def runs_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
-    """``/runs [code]``."""
-    return {"code": _run_code(rest)} if _word(rest) else {}
+    """``/runs [code]``; PER-390: ``/runs G3`` shows a swarm and its members."""
+    return {"code": _run_or_swarm_code(rest)} if _word(rest) else {}
+
+
+def cancel_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
+    """``/cancel <R3>``; PER-390: ``/cancel G3`` cancels a swarm and every member."""
+    return {"code": _run_or_swarm_code(rest)}
+
+
+# PER-390: ``/swarm`` options, each a ``key=value`` word anywhere in the text
+_SWARM_OPT = re.compile(r"(arch|agents|for|until|tokens|usd)=(\S+)", re.IGNORECASE)
+
+
+def swarm_args_of(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
+    """``/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]``.
+
+    The options are ``key=value`` words anywhere in the text; the rest is the goal. Values
+    are checked here (a bad one gets the usage line); the ceilings (``agents`` over
+    ``swarm.max_agents``) are the tool's to say. ``until`` goes to the tool as typed: it
+    resolves the time in the owner's timezone."""
+    goal: list[str] = []
+    args: dict[str, Any] = {}
+    for word in rest.split():
+        m = _SWARM_OPT.fullmatch(word)
+        if m is None:
+            goal.append(word)
+            continue
+        key, value = m.group(1).lower(), m.group(2)
+        if ("for_minutes" if key == "for" else key) in args:
+            raise UsageError(f"{key}= is given twice")
+        try:
+            if key == "arch":
+                if value.lower() not in ("lead", "board", "independent", "tournament"):
+                    raise ValueError("arch is lead, board, independent or tournament")
+                args["arch"] = value.lower()
+            elif key == "agents":
+                if not value.isdigit() or int(value) < 1:
+                    raise ValueError("agents is a number like 4")
+                args["agents"] = int(value)
+            elif key == "for":
+                args["for_minutes"] = swarm_args.minutes(value)
+            elif key == "until":
+                args["until"] = value
+            elif key == "tokens":
+                args["tokens"] = swarm_args.tokens(value)
+            else:
+                args["usd"] = swarm_args.usd(value)
+        except ValueError as e:
+            raise UsageError(str(e)) from None
+    text = " ".join(goal)
+    if not text:
+        raise UsageError("say what the swarm should work on")
+    args["goal"] = _text(text, GOAL_MAX)
+    return args
 
 
 def run_code_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
@@ -626,9 +687,19 @@ COMMANDS: tuple[Command, ...] = (
         staff=True,
     ),
     Command(
+        "/swarm",
+        "/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]",
+        "start a research swarm: Claude workers on one goal until a cap",
+        "run_project",
+        tool="start_swarm",
+        parse=swarm_args_of,
+        owner_only=True,
+        staff=True,
+    ),
+    Command(
         "/runs",
-        "/runs [R3]",
-        "Claude runs, active first; a code shows one",
+        "/runs [R3|G3]",
+        "Claude runs, active first; a code shows one (G3: a swarm and its runs)",
         "run_project",
         tool="list_runs",
         parse=runs_args,
@@ -637,11 +708,11 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command(
         "/cancel",
-        "/cancel <R3>",
-        "stop a run and discard its work",
+        "/cancel <R3|G3>",
+        "stop a run and discard its work (G3: a swarm and all its runs)",
         "run_project",
         tool="cancel_run",
-        parse=run_code_args,
+        parse=cancel_args,
         owner_only=True,
         staff=True,
     ),

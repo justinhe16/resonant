@@ -91,6 +91,9 @@ from resonant.store import repos as repos_store
 from resonant.store import runs as runs_store
 from resonant.store import tasks as task_store
 from resonant.tools.base import BuiltinContext
+from resonant.tools.swarms import cancel as cancel_swarm
+from resonant.tools.swarms import list_one as list_swarm
+from resonant.tools.swarms import swarm_code
 from resonant.trust import merge_decision
 from resonant_sdk import Effect, Level, ToolSpec
 
@@ -189,6 +192,15 @@ def _code_schema() -> dict[str, Any]:
     return {"type": "string", "pattern": "^[Rr][0-9]{1,9}$", "description": "run code like R3"}
 
 
+def _run_or_swarm_schema() -> dict[str, Any]:
+    """PER-390: ``list_runs`` and ``cancel_run`` also take a swarm code (``/runs G3``)."""
+    return {
+        "type": "string",
+        "pattern": "^[RrGg][0-9]{1,9}$",
+        "description": "run code like R3, or swarm code like G3",
+    }
+
+
 START_RUN = ToolSpec(
     name="start_run",
     description=(
@@ -262,11 +274,11 @@ LIST_RUNS = ToolSpec(
     description=(
         "Claude runs, active ones first: code, name (code and repo), status, ask and PR; "
         "known: true means the owner was already told how it ended. "
-        "Give `code` for one run. Read only."
+        "Give `code` for one run (or a swarm code like G3 for a swarm's runs). Read only."
     ),
     args_schema={
         "type": "object",
-        "properties": {"code": _code_schema()},
+        "properties": {"code": _run_or_swarm_schema()},
         "additionalProperties": False,
     },
     effect=Effect.READ,
@@ -295,10 +307,13 @@ RUN_ACTIVITY = ToolSpec(
 )
 CANCEL_RUN = ToolSpec(
     name="cancel_run",
-    description="Stop a Claude run that is queued, running or waiting, and discard its work.",
+    description=(
+        "Stop a Claude run that is queued, running or waiting, and discard its work. A swarm "
+        "code (G3) stops the swarm and all its runs."
+    ),
     args_schema={
         "type": "object",
-        "properties": {"code": _code_schema()},
+        "properties": {"code": _run_or_swarm_schema()},
         "required": ["code"],
         "additionalProperties": False,
     },
@@ -656,6 +671,8 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
             raise ToolFailed(f"list_runs: unknown arguments: {sorted(unknown)}")
         code = None
         if args.get("code") is not None:
+            if (group := swarm_code(args["code"])) is not None:
+                return list_swarm(ctx.conn, group)  # PER-390: /runs G3, the swarm's members
             code = _code(args["code"])
             if code is None:
                 raise ToolFailed("list_runs: code must be a run code like R3")
@@ -717,6 +734,8 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
         return {"found": True, **found}
 
     async def _cancel_run(args: dict[str, Any], call: CallContext | None = None) -> dict[str, Any]:
+        if set(args) <= {"code"} and (group := swarm_code(args.get("code"))) is not None:
+            return await cancel_swarm(ctx, group)  # PER-390: /cancel G3, every member
         code = _need_code("cancel_run", args)
         claude = runner()
         if claude is None:
@@ -833,16 +852,16 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
     return {
         ANSWER_WORKER.name: _answer_worker,
         MESSAGE_WORKER.name: _message_worker,
-        START_RUN.name: cast(ToolHandler, _WithContext(_start_run)),
+        START_RUN.name: cast(ToolHandler, WithContext(_start_run)),
         LIST_RUNS.name: _list_runs,
         RUN_ACTIVITY.name: _run_activity,
-        CANCEL_RUN.name: cast(ToolHandler, _WithContext(_cancel_run)),
-        CONTINUE_RUN.name: cast(ToolHandler, _WithContext(_continue_run)),
-        MERGE_RUN.name: cast(ToolHandler, _WithContext(_merge_run)),
+        CANCEL_RUN.name: cast(ToolHandler, WithContext(_cancel_run)),
+        CONTINUE_RUN.name: cast(ToolHandler, WithContext(_continue_run)),
+        MERGE_RUN.name: cast(ToolHandler, WithContext(_merge_run)),
     }
 
 
-class _WithContext(ContextHandler):
+class WithContext(ContextHandler):
     """A builtin handler that reads the executor's ``CallContext`` (``unattended``); called
     with args alone (a test, a direct call) it gets None."""
 

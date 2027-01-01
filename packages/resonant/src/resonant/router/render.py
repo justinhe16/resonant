@@ -306,12 +306,15 @@ def render_runs(d: dict[str, Any]) -> str:
     """``/runs``: one line per run (active first), or one run in full (``/runs R3``). With no
     runs it says so, or why the runner can't start any. What workers can't do yet (RX-1's
     ``limits``: no push without the GitHub App, …) follows as notes, not blockers."""
+    if isinstance(d.get("swarm"), dict) and isinstance(d.get("text"), str):
+        return str(d["text"])  # PER-390: /runs G3, the swarm and its members (code-built)
     runs = [r for r in (as_dict(x) for x in as_list(d.get("runs"))) if r]
     limits = [str(x) for x in as_list(d.get("limits")) if isinstance(x, str) and x]
     if not runs:
         code = d.get("code")
         if isinstance(code, str):
-            return f"No run {code}."
+            text = d.get("text")
+            return text if isinstance(text, str) else f"No run {code}."
         setup = d.get("setup")
         head = setup if isinstance(setup, str) and setup else "No runs yet."
         return "\n".join([head, *limits])

@@ -134,7 +134,7 @@ APPROVER_SOURCE = killswitch.APPROVER_SOURCE  # kv ``paused_by``: ``approver:<na
 # PER-293: plain words an approver may use for the instance-only pause (owners use /kill).
 APPROVER_KEYWORDS: dict[str, str] = {"pause": "/kill", "resume": "/resume"}
 # PER-293: the builtins only the owner and approvers may ask for (start_work_reply).
-START_WORK_TOOLS = frozenset({"start_run", "merge_run"})
+START_WORK_TOOLS = frozenset({"start_run", "merge_run", "start_swarm"})
 FILE_TICKET = "file_ticket"  # an extension tool a member may be offered instead
 UNKNOWN_COMMAND_REPLY = commands.unknown_reply(None)
 PAUSED_REPLY = "Paused: nothing runs until /resume."

@@ -94,7 +94,7 @@ from collections.abc import (
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
 import psutil
@@ -284,7 +284,8 @@ from resonant.store import swarms as swarms_store
 from resonant.store import tasks as task_store
 from resonant.store.audit import audit
 from resonant.store.db import atomic, iso, kv_set, transaction, utcnow
-from resonant.store.runs import Run
+from resonant.store.runs import Role, Run
+from resonant.swarm import prompts as swarm_prompts
 from resonant.trust import merge_decision
 from resonant_sdk import Event
 
@@ -1321,10 +1322,36 @@ class _Work:
     local: str | None = None  # RX-1: why the run can't push (a ``NO_PUSH_LONG`` key)
     # PER-291: runner.session_env as read for this step (values redacted like the secrets)
     scoped: ScopedEnv = field(default_factory=ScopedEnv, repr=False)
+    swarm_key: str | None = field(default=None, repr=False)  # PER-390: a member's swarm key
 
 
 Wrap = Callable[[Sequence[str], SandboxParams], Sequence[str]]
 SelfCheck = Callable[[SandboxParams], tuple[bool, str]]
+
+# PER-390: a swarm member's admission (``SwarmHooks.admit``): start working, wait for a member
+# slot, stop (its swarm ended), or park until this time (its swarm waits for a usage reset)
+Admission = Literal["go", "busy", "stop"] | datetime
+SWARM_KEY_ENV = "SWARM_API_KEY"  # the swarm-only API key, in member sessions only
+SWARM_ENDED = "its swarm ended"
+
+
+class SwarmHooks(Protocol):
+    """PER-390: what the runner asks of the swarm engine (``swarm/engine.py``) for a run with
+    ``swarm_id``. Set after both are built (``wiring``); None: no swarm engine, and a member
+    runs like any run."""
+
+    def admit(self, run: Run, working: Mapping[str, str]) -> Admission: ...
+
+    def parked(self, run: Run) -> datetime | None: ...
+
+    def on_member_limit(self, run: Run, wake: datetime) -> None: ...
+
+    async def on_member_end(self, run: Run) -> None: ...
+
+
+def swarm_branch(swarm_id: str, code: str) -> str:
+    """A swarm member's own branch in the research repo: ``swarm/G3/R12``."""
+    return f"swarm/{swarm_id.upper()}/{code.upper()}"
 
 
 class ClaudeRunner:
@@ -1385,6 +1412,7 @@ class ClaudeRunner:
         worker_models: Sequence[str] = WORKER_MODELS,
         on_usage: UsageHook | None = None,
         board: BoardLimits | None = None,
+        swarm_key_secret: str | None = None,
     ) -> None:
         """``max_runs``: sessions at once (the Claude slots minus the on-call reserve).
         ``github`` builds the resolver's GitHub client from the secrets (tests pass a fake; by
@@ -1439,8 +1467,18 @@ class ClaudeRunner:
         ``model`` may name; ``on_usage`` is called with the run and the change to its token
         totals each time a session's count changes (runners/metering.py), for the swarm
         engine's caps. The run is as it was when the session started: the totals are in the
-        row, the hook goes by the delta."""
+        row, the hook goes by the delta.
+
+        PER-390: ``swarm`` (set after the engine is built) admits, parks and hears of the end
+        of each swarm member (a run with ``swarm_id``). A member always runs under the thin
+        guard, gets no ``runner.session_env`` and no owner login, gets the swarm-only key
+        (``swarm_key_secret``, a Keychain name) as ``SWARM_API_KEY``, works on its own branch
+        (``swarm_branch``), pushes it and opens no PR, and never texts anyone: no start line,
+        milestones, notes, digest line or end text (its swarm says it once)."""
         self.conn = conn
+        self.swarm: SwarmHooks | None = None
+        self.swarm_key_secret = swarm_key_secret
+        self._member_of: dict[str, str] = {}  # PER-390: working members -> their swarm
         self.worker_models = tuple(worker_models)
         self.on_usage = on_usage
         self.milestones_mode: milestones.Mode = milestones_mode
@@ -1558,6 +1596,13 @@ class ClaudeRunner:
     def guard(self) -> str:
         """``runner.guard``: ``off`` (the default) or ``thin``."""
         return self.cfg.guard
+
+    def _guard_for(self, code: str) -> str:
+        """The guard run ``code`` works under: ``thin`` for a swarm member (PER-390: members
+        read the open web with ``bypassPermissions``; the thin guard and their narrow
+        credentials are the wall), else ``runner.guard``."""
+        run = runs.get(self.conn, code)
+        return "thin" if run is not None and run.swarm_id is not None else self.guard
 
     def _claude_argv(self) -> list[str] | None:
         """The ``claude`` a session runs (the test seam, or the install), or None."""
@@ -1871,6 +1916,9 @@ class ClaudeRunner:
         follow_up_depth: int = 0,
         pr: int | str | None = None,
         model: str | None = None,
+        swarm_id: str | None = None,
+        role: Role | None = None,
+        max_seconds: int | None = None,
     ) -> Started | Refused:
         """:meth:`_start_run`; PER-327: a refusal that is setup only the owner can finish
         (``Refused.gap``) is said in plain words when the reply is shared (a thread, or a
@@ -1879,7 +1927,8 @@ class ClaudeRunner:
                                     channel_ref=channel_ref, requested_by=requested_by, job=job,
                                     announce=announce, follow_up=follow_up,
                                     follow_up_depth=follow_up_depth, pr=pr,
-                                    model=model)  # fmt: skip
+                                    model=model, swarm_id=swarm_id, role=role,
+                                    max_seconds=max_seconds)  # fmt: skip
         if isinstance(res, Refused) and res.gap is not None:
             text = await self.setup_text(
                 res.gap, channel_ref=channel_ref, requester=requested_by or principal
@@ -1977,6 +2026,9 @@ class ClaudeRunner:
         follow_up_depth: int = 0,
         pr: int | str | None = None,
         model: str | None = None,
+        swarm_id: str | None = None,
+        role: Role | None = None,
+        max_seconds: int | None = None,
     ) -> Started | Refused:
         """Create a run and its task. ``repo`` is free text (a name, ``owner/name``, a URL):
         the resolver turns it into a registered repo, registering one it hasn't seen. No repo
@@ -2028,7 +2080,11 @@ class ClaudeRunner:
 
         ``model`` (PER-387): the Claude model the run's sessions use (``--model``), one of
         ``claude.worker_models``; any other is refused before anything is made. None: the
-        login's default. Only the swarm engine passes it (not the ``start_run`` tool)."""
+        login's default. Only the swarm engine passes it (not the ``start_run`` tool).
+
+        ``swarm_id``, ``role`` and ``max_seconds`` (PER-390): the swarm engine's, for a member
+        (its swarm, its role, and its session time: the swarm's remaining time, not
+        ``runner.max_minutes``). Not in the tool's schema either."""
         if model is not None and model not in self.worker_models:
             return Refused(
                 f"{clean_text(model)[:40]!r} isn't a model runs can use here. "
@@ -2093,7 +2149,7 @@ class ClaudeRunner:
             ask=ask,
             principal=principal,
             session_id=str(uuid.uuid4()),
-            max_seconds=self.max_session_s,
+            max_seconds=max_seconds or self.max_session_s,
             max_budget_usd=self.cfg.max_budget_usd,
             channel_ref=channel_ref,
             requested_by=None if requested_by == principal else requested_by,
@@ -2103,6 +2159,8 @@ class ClaudeRunner:
             pr=None if on_pr is None else runs.PrFields(on_pr.head, on_pr.number, on_pr.url,
                                                         on_pr.base),
             model=model,
+            swarm_id=swarm_id,
+            role=role,
         )  # fmt: skip
         self.reports.set_report(run.code, report)
         if job is not None:
@@ -2584,7 +2642,12 @@ class ClaudeRunner:
         return run_thread(self.conn, run)
 
     async def _send_run(self, run: Run, text: str, *, dedupe_key: str | None) -> MessageRef:
-        """PER-294: one of the run's texts, to its thread and requester (``send_run``)."""
+        """PER-294: one of the run's texts, to its thread and requester (``send_run``).
+        PER-390: never a swarm member's (whatever the path: a side effect, Remote Control, a
+        late report): its swarm's lines are the only ones, so it is dropped and logged."""
+        if run.swarm_id is not None:
+            log.info("swarm member text dropped", extra={"run": run.code})
+            return MessageRef(self.channel.name, "")
         return await send_run(self.channel, self.conn, run, text, dedupe_key=dedupe_key)
 
     def _watch_merge(self, run: Run, *, unattended: bool = False) -> None:
@@ -2765,8 +2828,8 @@ class ClaudeRunner:
         if event.kind != "note":
             return
         run = runs.get(self.conn, event.run_code)
-        if run is None or run.status != "running":
-            return
+        if run is None or run.status != "running" or run.swarm_id is not None:
+            return  # PER-390: a member's notes are never texted (its swarm's end line has them)
         kind = "urgent" if event.urgent else "note"
         level = self.reports.level(run, kind)
         self.reports.audit_report(run, kind, level)
@@ -2846,8 +2909,8 @@ class ClaudeRunner:
         kind holds it, or the run already used its immediate texts this hour."""
         try:
             run = runs.get(self.conn, code)
-            if run is None or run.status != "running":
-                return
+            if run is None or run.status != "running" or run.swarm_id is not None:
+                return  # PER-390: a member's side effects stay on its list, never texted
             item = self.reports.running(run, _bucket(run.session_seconds))
             if not effect.high or effect.kind in HELD_KINDS:  # a merge: said in the end text
                 return
@@ -2932,6 +2995,8 @@ class ClaudeRunner:
         code = run.code
         if self.milestones_mode != "thread" or run.task_id is None or not todo:
             return
+        if run.swarm_id is not None:  # PER-390: a member's milestones are recorded, not posted
+            return
         try:
             if self._paused():
                 return
@@ -2999,6 +3064,19 @@ class ClaudeRunner:
             return self._defer(task, "paused")
         if len(self._working) >= self.max_runs:
             return self._defer(task, "busy")  # waits without holding a Claude slot
+        if run.swarm_id is not None and self.swarm is not None:
+            # PER-390: members have their own counter on top (swarm/caps.py), and wait while
+            # their swarm is parked for a usage reset
+            admitted = self.swarm.admit(run, dict(self._member_of))
+            if admitted == "busy":
+                return self._defer(task, "busy")
+            if admitted == "stop":
+                if self._cancel(run, SWARM_ENDED, task=False):
+                    await self._finish_cancelled(run.code, send=False)
+                return await self._conclude(self._must_get(run.code))
+            if isinstance(admitted, datetime):
+                return Wait("usage_reset", dict(task.checkpoint), admitted)
+            self._member_of[run.code] = run.swarm_id
         self._working.add(run.code)  # nothing awaited since the check
         try:
             if task.checkpoint.get("announce") is True:
@@ -3011,6 +3089,17 @@ class ClaudeRunner:
             raise
         finally:
             self._working.discard(run.code)
+            self._member_of.pop(run.code, None)
+
+    def step_limit_s(self, task: Task) -> float | None:
+        """PER-390: a swarm member's step may run its own session time (the swarm's remaining
+        time, which can be longer than ``runner.max_minutes``) plus the slack; None for any
+        other run (``max_step_s``). The loop asks before each step."""
+        code = task.checkpoint.get("run")
+        run = runs.get(self.conn, code) if isinstance(code, str) else None
+        if run is None or run.swarm_id is None:
+            return None
+        return max(float(run.max_seconds) + STEP_SLACK_S, self.max_step_s or 0.0)
 
     def _quiet_over(self, code: str) -> None:
         """PER-323/325: run ``code``'s session has worked the quiet window: its start line (if
@@ -3131,7 +3220,12 @@ class ClaudeRunner:
             secrets = await load_runner_secrets(self.secrets, claude=False)
         except SecretError as e:
             return await self._fail(run, f"the runner isn't set up ({e})", Redactor())
-        login = not (secrets.claude_token or secrets.anthropic_key) and await self.login_ok()
+        member = run.swarm_id is not None  # PER-390: thin guard, so never the owner's login
+        login = (
+            not member
+            and not (secrets.claude_token or secrets.anthropic_key)
+            and await self.login_ok()
+        )
         if auth_source(secrets, login_ok=login) is None and run.step in ("prepare", "session"):
             # no token, no key and no working login: nothing could start a session
             why = "no Claude token, API key or working claude login"
@@ -3140,10 +3234,14 @@ class ClaudeRunner:
         if not (isinstance(local, str) and local in NO_PUSH_LONG) or run.scratch:
             local = None
         scoped = ScopedEnv()
-        if self.cfg.session_env:  # PER-291: read at run start; a missing one isn't fatal
+        # PER-291: read at run start; a missing one isn't fatal. PER-390: never a member's (the
+        # research token and the swarm key are the only credentials it gets)
+        if self.cfg.session_env and not member:
             scoped = await load_session_env(self.secrets, self.cfg.session_env)
-        w = _Work(task, ctx, secrets, Redactor([*secrets.values(), *scoped.secrets()]), local,
-                  scoped)  # fmt: skip
+        swarm_key = await self._swarm_key() if member else None
+        w = _Work(task, ctx, secrets,
+                  Redactor([*secrets.values(), *scoped.secrets(), *filter(None, [swarm_key])]),
+                  local, scoped, swarm_key)  # fmt: skip
         try:
             if run.status == "waiting" and run.wait_reason == "question":
                 self.desk.time_out_due(run.code)
@@ -3170,6 +3268,11 @@ class ClaudeRunner:
                 outcome = await self._session(w, run, p)
                 if outcome is not None:
                     return outcome
+                run = self._must_get(run.code)
+            if run.swarm_id is not None and run.step in ("harvest", "publish"):
+                # PER-390: a member pushes its branch and opens no PR: its end is its swarm's
+                if not runs.finish(self.conn, run.code, "done", step="reply"):
+                    raise _Cancelled
                 run = self._must_get(run.code)
             if run.scratch and run.step == "harvest":
                 run = await self._collect_scratch(w, run)  # PER-366
@@ -3237,7 +3340,11 @@ class ClaudeRunner:
                 p = await self.workspace.prepare(
                     run.code, run.repo, run.ask, github_token=token, fork=fork,
                     pr_head=run.pr_head, pr_base=run.base_branch if run.on_pr else None,
+                    branch=None if run.swarm_id is None else swarm_branch(run.swarm_id, run.code),
                 )  # fmt: skip
+            if run.swarm_id is not None:  # PER-390: the swarm's folder, where it writes
+                where = p.workspace / self._swarm_folder(run)
+                await asyncio.to_thread(where.mkdir, parents=True, exist_ok=True)
         runs.update(
             self.conn,
             run.code,
@@ -3309,7 +3416,7 @@ class ClaudeRunner:
         writes = [p.workspace]
         if p.checkout is not None:
             writes.append(p.checkout / ".git")
-        thin = self.guard == "thin"
+        thin = self._guard_for(p.code) == "thin"
         # With the guard off nothing is protected (the daemon's own checkout may be the
         # repo, GD-1); the params then only lay out the run dir, its bin/ and the caches.
         return SandboxParams(
@@ -3353,7 +3460,8 @@ class ClaudeRunner:
         the exclude file."""
         token = None if secrets is None else secrets.claude_token
         key = None if secrets is None or token else secrets.anthropic_key
-        if self.guard == "thin":
+        guard = self._guard_for(p.code)
+        if guard == "thin":
             env = scratch_env(params, path_dirs=params.path_dirs, claude_token=token,
                               anthropic_key=key)  # fmt: skip
         else:
@@ -3363,7 +3471,7 @@ class ClaudeRunner:
         # PER-291: a stray real `resonant` call targets this instance, never another one
         env[inst.HOME_ENV] = str(self.resonant_home)
         env[inst.INSTANCE_ENV] = self.instance
-        if self.guard == "off" and self.cfg.claude_config_dir is not None:
+        if guard == "off" and self.cfg.claude_config_dir is not None:
             # this instance's own skills and settings, none of the owner's (thin has its own)
             env["CLAUDE_CONFIG_DIR"] = str(self.cfg.claude_config_dir)
         if scoped is not None:
@@ -3401,6 +3509,7 @@ class ClaudeRunner:
         instructions: Instructions | None = None,
     ) -> list[str]:
         head = list(self._claude_cmd or [str(params.run_dir / "bin" / "claude")])
+        member = run.swarm_id is not None
         argv = [
             *head,
             "-p",
@@ -3418,7 +3527,7 @@ class ClaudeRunner:
             "--permission-mode",
             "bypassPermissions",
         ]
-        if self.guard == "thin":
+        if self._guard_for(run.code) == "thin":
             # Project settings only and no MCP servers, and Claude Code's own sandbox off:
             # Seatbelt can't nest inside ours. With the guard off (GD-1) the owner's setup
             # loads as at the keyboard: user, project and local settings, ~/.claude skills,
@@ -3433,8 +3542,9 @@ class ClaudeRunner:
         argv += [
             "--append-system-prompt",
             self._prompt(run, p, local=local)
-            + WORKER_PROMPT
-            + (RESTART_PROMPT if self.desk.self_ops is not None else "")
+            # PER-390: a member never asks the owner (its prompt says so instead of asking)
+            + (swarm_prompts.SWARM_PROMPT if member else WORKER_PROMPT)
+            + (RESTART_PROMPT if self.desk.self_ops is not None and not member else "")
             + (instructions.suffix() if instructions is not None else ""),
             "--max-turns",
             str(self.max_turns),
@@ -3461,6 +3571,10 @@ class ClaudeRunner:
                 return SCRATCH_REVIEW_PROMPT.format(repos=_repo_list(repos))
             return SCRATCH_PROMPT
         repo = self._repo_of(run)
+        if run.swarm_id is not None:  # PER-390: its branch and the swarm's folder, no PR
+            return swarm_prompts.MEMBER_PROMPT.format(
+                repo=repo.slug, branch=p.branch, base=p.base_branch, folder=self._swarm_folder(run)
+            )
         own = ""
         if (
             self.guard == "off"
@@ -3518,7 +3632,7 @@ class ClaudeRunner:
             return await self._timed_out(run, w)
         params = self._params(p)
         ok, detail = True, ""
-        if self.guard == "thin":  # the guard is checked before each session it wraps
+        if self._guard_for(run.code) == "thin":  # checked before each session it wraps
             try:
                 ok, detail = await asyncio.to_thread(self._self_check, params)
             except SandboxError as e:
@@ -3553,10 +3667,12 @@ class ClaudeRunner:
         argv = self._argv(run, p, params, api_billing=bool(w.secrets.anthropic_key),
                           local=w.local, instructions=instructions)  # fmt: skip
         self._note_scoped(run, w.scoped)
-        if self.guard == "thin":
+        if self._guard_for(run.code) == "thin":
             argv = list(self._wrap(argv, params))
         env = self._env(params, run.session_id, w.secrets, p, local=w.local is not None,
                         scoped=w.scoped)  # fmt: skip
+        if w.swarm_key is not None:  # PER-390: the swarm-only key, in member sessions only
+            env[SWARM_KEY_ENV] = w.swarm_key
         prompt = self._turn_prompt(run, local=w.local is not None)
         server = await self._open_ctl(run, w)
         try:
@@ -3694,6 +3810,8 @@ class ClaudeRunner:
             raise _Cancelled
         if stop == "timeout":
             return await self._timed_out(run, w)
+        if stop == "parked" and (wake := self._parked_until(run)) is not None:
+            return self._park(w, run, wake)  # PER-390: resumed with its session after the reset
         if stop in ("disk", "cache"):
             why, which = self._disk_text(stop, *disk_hit, cap=self._disk_cap(w.task))
             text = f"{why} ({which}; work kept: /runs {run.code})"
@@ -3775,7 +3893,8 @@ class ClaudeRunner:
             nonlocal remote
             ask = None
             async with live.lock:
-                if self.cfg.remote_control == "on":  # first, as the CLI expects it
+                # first, as the CLI expects it; PER-390: never for a swarm member
+                if self.cfg.remote_control == "on" and run.swarm_id is None:
                     live.remote = True
                     ask = await live.control({"subtype": "remote_control", "enabled": True})
                 if not await live.write_user(prompt):
@@ -3901,6 +4020,8 @@ class ClaudeRunner:
                         stop = "cancelled"
                     elif used >= run.max_seconds:
                         stop = "timeout"
+                    elif self._parked_until(run) is not None:
+                        stop = "parked"  # PER-390: its swarm waits for a usage reset
                 if stop is not None:
                     break
                 if closed.is_set() and cast(str | None, last_kind) == "result":  # set by the pump
@@ -4140,12 +4261,32 @@ class ClaudeRunner:
         )
 
     def _wait_for_limit(self, w: _Work, run: Run, hit: LimitHit) -> StepOutcome:
-        now = self.clock()
-        wake = wake_time(hit, now)
-        runs.update(self.conn, run.code, status="waiting", waiting_since=now,
+        wake = wake_time(hit, self.clock())
+        if run.swarm_id is not None and self.swarm is not None:
+            # PER-390: one member's limit parks its whole swarm until the reset
+            try:
+                self.swarm.on_member_limit(run, wake)
+            except Exception:
+                log.exception("swarm limit hook failed", extra={"run": run.code})
+        return self._park(w, run, wake)
+
+    def _park(self, w: _Work, run: Run, wake: datetime) -> StepOutcome:
+        """The run waits for a usage reset until ``wake`` (its slot freed, the wait counted
+        apart from its session time) and resumes its session then."""
+        runs.update(self.conn, run.code, status="waiting", waiting_since=self.clock(),
                     wait_reason="usage_reset")  # fmt: skip
         self._pulse_open(self._must_get(run.code), "waiting")
         return Wait("usage_reset", dict(w.task.checkpoint), wake)
+
+    def _parked_until(self, run: Run) -> datetime | None:
+        """PER-390: until when a member's swarm is parked for a usage reset, else None."""
+        if run.swarm_id is None or self.swarm is None:
+            return None
+        try:
+            return self.swarm.parked(run)
+        except Exception:
+            log.exception("swarm park check failed", extra={"run": run.code})
+            return None
 
     def _wait_for_answer(
         self, w: _Work, run: Run, summary: str | None, until: datetime
@@ -5193,6 +5334,11 @@ class ClaudeRunner:
         else:
             await self._deprovision(run.code)
             await self._end_cli(run.code)
+        if run.swarm_id is not None:  # PER-390: no text of its own; its swarm goes on or ends
+            await self._member_ended(run)
+            if run.status == "failed":
+                return Fail(run.failure or "failed")
+            return Done({"run": run.code, "status": run.status})
         try:
             said = await self._send_reply(run, watching=watching, note=note)
         except ChannelError as e:
@@ -5535,7 +5681,9 @@ class ClaudeRunner:
                 await _finish_thread(delete_run_dir, self.cfg.work_dir, code)
             await self._remove_workspace(run)
             self._pulse_clear(run)
-            if send:
+            if send and run.swarm_id is not None:  # PER-390: no text; its swarm hears of it
+                await self._member_ended(self._must_get(code))
+            elif send:
                 await self._check_scratch_late(run)  # PER-366: before the end text
                 self._scratch_checked.discard(code)
                 with contextlib.suppress(ChannelError):
@@ -5639,7 +5787,9 @@ class ClaudeRunner:
         for run in ended:
             current = self._must_get(run.code)
             try:
-                if current.status == "failed":  # no step will conclude it: report it here
+                if current.swarm_id is not None:  # PER-390: no text; its swarm hears of it
+                    await self._member_ended(current)
+                elif current.status == "failed":  # no step will conclude it: report it here
                     with contextlib.suppress(ChannelError):
                         await self._send_reply(current)
                 else:
@@ -5759,8 +5909,72 @@ class ClaudeRunner:
 
     def _pulse_open(self, run: Run, bucket: str | None = None) -> None:
         """The ``normal`` pulse item while a run goes: mentioned by the next hourly pulse
-        (``runners/reports.py``), with the worker's latest note."""
+        (``runners/reports.py``), with the worker's latest note. PER-390: never a swarm
+        member's (it isn't the owner's news; its swarm is)."""
+        if run.swarm_id is not None:
+            return
         self.reports.running(run, bucket or _bucket(run.session_seconds))
+
+    async def _member_ended(self, run: Run) -> None:
+        """PER-390: tell the swarm engine a member ended. Never raises."""
+        if self.swarm is None:
+            return
+        try:
+            await self.swarm.on_member_end(run)
+        except Exception:
+            log.exception("swarm end hook failed", extra={"run": run.code})
+
+    def _swarm_folder(self, run: Run) -> str:
+        """PER-390: the member's swarm's folder in the research repo (``swarms/<slug>/``)."""
+        swarm = swarms_store.get(self.conn, run.swarm_id) if run.swarm_id else None
+        return swarm_prompts.folder(swarm.slug if swarm is not None else "unknown")
+
+    async def _swarm_key(self) -> str | None:
+        """PER-390: the swarm-only API key (``swarm.api_key_secret``), or None."""
+        if self.swarm_key_secret is None:
+            return None
+        try:
+            return await self.secrets.get(self.swarm_key_secret)
+        except SecretError:
+            log.warning("swarm key not readable", extra={"ref": self.swarm_key_secret})
+            return None
+
+    async def swarm_ready(self) -> str | None:
+        """PER-390: why swarm members can't start on this machine, in one line, or None.
+        Members run under the thin guard whatever ``runner.guard`` says, so they need a
+        Claude token or API key (the thin guard can't use the owner's login) and a passing
+        sandbox check (``resonant sandbox check``)."""
+        if (text := await self.setup_missing()) is not None:
+            return text
+        try:
+            secrets = await load_runner_secrets(self.secrets, claude=False)
+        except SecretError as e:
+            return f"The runner isn't set up ({e})."
+        if not (secrets.claude_token or secrets.anthropic_key):
+            return (
+                "Swarm members run under the thin guard, which can't use your claude login: "
+                "set runner/claude_token first (resonant secret set runner/claude_token)."
+            )
+        probe = self.cfg.work_dir / "swarm-check"
+        p = Prepared("swarm-check", "", probe, probe / "work")
+        params = replace(
+            self._params(p),
+            home=Path.home(),
+            deny_exec=default_deny_exec(),
+            deny_read=tuple(self.cfg.deny_read),
+            protect=None,
+        )
+        try:
+            await asyncio.to_thread(p.workspace.mkdir, parents=True, exist_ok=True)
+            ok, detail = await asyncio.to_thread(self._self_check, params)
+        except (SandboxError, OSError) as e:
+            ok, detail = False, str(e)
+        if not ok:
+            return (
+                f"Swarm members need the thin guard, and the sandbox check failed here "
+                f"({_clip(detail, 160)}). See resonant sandbox check."
+            )
+        return None
 
     def _pulse_clear(self, run: Run) -> None:
         """Clear the item silently: the owner got a direct reply (a cancel)."""

@@ -56,9 +56,7 @@ PRINCIPALS = Principals(
 CORE = [s for s in BUILTIN_SPECS if s.name in ("list_runs", "remember", "system_status")]
 # The stable prefix with CORE and no facts. Changing BRAIN_SYSTEM or the prefix layout changes
 # this on purpose: update it in the same change.
-PINNED_PREFIX_HASH = (
-    "cf0c3d3a4bb428c1"  # PER-359: BRAIN_SYSTEM's extension example made generic (one noun)
-)
+PINNED_PREFIX_HASH = "127ecce81a600804"  # PER-390: list_runs also takes a swarm code (G3)
 
 
 @pytest.fixture

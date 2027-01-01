@@ -46,6 +46,11 @@ checks and owner messages for running Claude workers.
   Resonant abc1234 -> def5678``) and to ``on_self_op`` (the runner reports it, by default
   texted now), before the reply; an update with nothing new is not reported.
 
+- PER-390: a swarm member (a run with ``swarm_id``) never reaches the owner
+  (``_swarm_reply``, ``swarm/autonomy.py``): its ``ask`` returns the autonomy instruction at
+  once, a ``check`` is ok or denied at once by the swarm's allow-list, a ``request``, a
+  ``restart`` and an ``update`` are denied at once. No question, approval or text is made.
+
 - ``board_post``/``board_read`` (PER-388): ``resonant board post|read``, the board of the
   run's swarm (``runs.swarm_id``: never an argument, so a run can't name another swarm). A run
   not in a swarm gets a usage error. A post is redacted and cleaned (``swarm_board``), limited
@@ -120,6 +125,7 @@ from resonant.store.audit import audit
 from resonant.store.db import atomic, utcnow
 from resonant.store.runs import Run
 from resonant.store.trust import ANY, slug
+from resonant.swarm import autonomy
 from resonant.trust.checks import CHECK_TOOL, MAX_PENDING
 from resonant.worker_text import owner_question_text, question_timed_out_text
 
@@ -409,6 +415,8 @@ class WorkerDesk:
         run = runs.get(self.conn, code)
         if run is None or not run.active:
             return Reply(RUN_OVER, EXIT_UNREACHABLE)
+        if run.swarm_id is not None and (reply := self._swarm_reply(run, req)) is not None:
+            return reply  # PER-390: a swarm member never reaches the owner
         match req:
             case Ask():
                 return await self._ask(run, req, gone)
@@ -428,6 +436,34 @@ class WorkerDesk:
                 return await self._board_post(run, req)
             case BoardRead():
                 return self._board_read(run, req)
+
+    def _swarm_reply(self, run: Run, req: Request) -> Reply | None:
+        """PER-390: a swarm member's ``ask``, ``check``, ``request``, ``restart`` and
+        ``update``, answered at once from the swarm's rules (``swarm/autonomy.py``): nothing is
+        texted, no question or approval is made, and each is audited. None for the rest
+        (notes, the board), which go on as for any run."""
+        match req:
+            case Ask():
+                what, text, rc = "ask", autonomy.ASK_REPLY, EXIT_OK
+            case Check():
+                try:
+                    system, action = slug(req.system), slug(req.action)
+                except ValueError as e:
+                    return Reply(f"Usage error: --system/--action: {e}.", EXIT_USAGE)
+                ok = autonomy.allowed(system, action, irreversible=req.irreversible)
+                what = f"check {system}:{action}"
+                text, rc = (autonomy.CHECK_OK, EXIT_OK) if ok else (autonomy.CHECK_DENIED,
+                                                                    EXIT_DENIED)  # fmt: skip
+            case ToolRequest():
+                what, text, rc = f"request {req.name}", autonomy.REQUEST_DENIED, EXIT_DENIED
+            case SelfOp():
+                what, text, rc = req.op, autonomy.SELF_OP_DENIED, EXIT_DENIED
+            case _:
+                return None
+        with atomic(self.conn):
+            audit(self.conn, "run.swarm_autonomy", run=run.code, swarm=run.swarm_id, what=what,
+                  ok=rc == EXIT_OK)  # fmt: skip
+        return self._reply(run.code, text, rc)
 
     async def _self_op(self, run: Run, req: SelfOp, gone: asyncio.Future[None]) -> Reply | None:
         """``resonant restart|update``: allowed by the ask, else checked like a net-new

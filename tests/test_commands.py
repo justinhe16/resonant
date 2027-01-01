@@ -391,6 +391,7 @@ def test_owner_only_commands() -> None:
         "/logs",
         "/approvals",
         "/run",
+        "/swarm",
         "/runs",
         "/cancel",
         "/continue",
