@@ -480,6 +480,7 @@ import os
 import select
 import socket
 import sys
+import time
 
 CTL = @CTL@
 WAIT_S = @WAIT_S@
@@ -490,14 +491,27 @@ STDIN_MAX = @STDIN_MAX@
 
 
 def stdin_text():
-    """The post's text from stdin (a heredoc or a pipe), or None: nothing there."""
+    """The post's text from stdin (a heredoc or a pipe), or None: nothing there. Reads until
+    EOF, at most STDIN_MAX + 1 bytes and STDIN_WAIT_S seconds in all, so an open pipe that
+    never closes can't hang the shim."""
     try:
         if sys.stdin is None or sys.stdin.isatty():
             return None
-        ready, _, _ = select.select([sys.stdin], [], [], STDIN_WAIT_S)
-        if not ready:
-            return None
-        return sys.stdin.read(STDIN_MAX + 1)
+        fd = sys.stdin.fileno()
+        deadline = time.monotonic() + STDIN_WAIT_S
+        data = b""
+        while len(data) <= STDIN_MAX:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                break
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+        return data.decode("utf-8", errors="replace")
     except (OSError, ValueError):
         return None
 

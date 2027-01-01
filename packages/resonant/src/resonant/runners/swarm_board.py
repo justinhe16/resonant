@@ -34,7 +34,8 @@ def clean_body(text: str) -> str:
     """``text`` as the board stores it: NFKC (so fullwidth brackets become ASCII ones),
     newlines kept, tabs as spaces, every other control or format character (escapes, zero
     widths, bidi overrides) dropped, a run of three or more angle brackets (or look-alikes)
-    cut to two, at most one blank line in a row, trimmed. Run the redactor before this."""
+    cut to two, at most one blank line in a row, trimmed. The desk redacts the cleaned text
+    (so a secret split by a zero-width character is caught) and cleans it once more."""
     norm = unicodedata.normalize("NFKC", text).replace("\r\n", "\n").replace("\r", "\n")
     kept: list[str] = []
     for ch in norm:

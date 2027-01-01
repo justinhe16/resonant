@@ -671,7 +671,10 @@ class WorkerDesk:
             return self._reply(
                 run.code, f"Not posted: swarm {swarm.code} is {swarm.state}.", EXIT_USAGE
             )
-        body = swarm_board.clean_body(self._redactor_for(run.code).text(req.text))
+        # Cleaned first, so a secret split by a zero-width or fullwidth character is whole
+        # again when the redactor sees it; cleaned again after (a redaction adds no fence).
+        red = self._redactor_for(run.code)
+        body = swarm_board.clean_body(red.text(swarm_board.clean_body(req.text)))
         if not body:
             return self._reply(run.code, "Usage error: the post is empty.", EXIT_USAGE)
         limit = self.board.body_max

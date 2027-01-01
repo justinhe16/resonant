@@ -525,6 +525,14 @@ class SwarmBoardConfig(_Section):
     read_max_posts: int = Field(default=50, ge=1, le=500)  # posts in one ``read``
     read_max_chars: int = Field(default=30_000, ge=1000, le=500_000)  # one ``read``'s text
 
+    @model_validator(mode="after")
+    def _a_post_fits_a_read(self) -> Self:
+        # a read always shows at least one post: the largest one, with its fences, the header
+        # and the last line, must fit in read_max_chars
+        if self.read_max_chars < self.body_max + 1000:
+            raise ValueError("swarm.board.read_max_chars must be at least body_max + 1000")
+        return self
+
 
 class SwarmConfig(_Section):
     """Research swarms (epic PER-384)."""

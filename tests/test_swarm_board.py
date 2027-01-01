@@ -471,3 +471,40 @@ async def test_a_read_at_the_default_limits_stays_under_30000_characters(rig: Ri
     page = await rig.read(members[0])
     assert len(page.text) <= 30_000 and 1 <= len(bodies(page.text)) < 20
     assert "There are more" in page.text
+
+
+async def test_a_secret_split_by_a_zero_width_character_is_still_redacted(rig: Rig) -> None:
+    code = rig.run(rig.swarm())
+    split = SECRET[:4] + "​" + SECRET[4:]
+    fullwidth = "".join(chr(ord(c) + 0xFEE0) if "a" <= c <= "z" else c for c in SECRET)
+    for text in (f"key {split} here", f"key {fullwidth} here"):
+        assert (await rig.post(code, text)).exit == EXIT_OK
+    for post in swarms.posts(rig.db, rig.run_swarm(code)):
+        assert SECRET not in post.body, post.body
+
+
+def test_the_read_budget_must_fit_the_largest_post() -> None:
+    with pytest.raises(ValueError, match="read_max_chars"):
+        SwarmBoardConfig(body_max=16_000, read_max_chars=10_000)
+    assert SwarmBoardConfig(body_max=4000, read_max_chars=5000).read_max_chars == 5000
+
+
+async def test_the_shim_does_not_hang_on_a_pipe_that_stays_open(tmp_path: Path) -> None:
+    ctl = worker_cli.make_ctl_dir(tmp_path / "w", "R1")
+    worker_cli.write_token(ctl)
+    shim = worker_cli.write_shim(tmp_path / "bin", ctl, 5.0, sys.executable)
+
+    def run() -> int:
+        proc = subprocess.Popen([str(shim), "board", "post", "--kind", "result"],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)  # fmt: skip
+        assert proc.stdin is not None
+        proc.stdin.write(b"partial")
+        proc.stdin.flush()  # and never closed while the shim runs
+        try:
+            return proc.wait(timeout=25)
+        finally:
+            proc.stdin.close()
+            proc.kill()
+
+    # no socket here: it read what came within its wait, then tried to send it (exit 4)
+    assert await asyncio.to_thread(run) == 4
