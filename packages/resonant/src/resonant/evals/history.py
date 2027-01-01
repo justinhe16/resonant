@@ -87,7 +87,8 @@ WRITE_EFFECTS = frozenset({"write", "pay"})
 
 RUN_TOOLS = frozenset(
     {"list_runs", "run_activity", "read_transcript", "merge_run", "cancel_run",
-     "message_worker", "answer_worker", "projects", "open_items", "start_run", "continue_run"}
+     "message_worker", "answer_worker", "projects", "open_items", "start_run", "continue_run",
+     "start_swarm", "list_swarms", "cancel_swarm"}
 )  # fmt: skip
 NOTE_TOOLS = frozenset({"list_notes", "add_note", "delete_note", "clear_notes", "undo_note"})
 REMINDER_TOOLS = frozenset({"list_reminders", "add_reminder", "cancel_reminder"})

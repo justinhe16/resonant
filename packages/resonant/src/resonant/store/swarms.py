@@ -224,6 +224,14 @@ def set_state(
     return conn.execute(sql, params).rowcount == 1
 
 
+def set_task(conn: sqlite3.Connection, code: str, task_id: str) -> None:
+    """PER-390: the swarm's own loop task (the engine's), once it exists."""
+    conn.execute(
+        "UPDATE swarms SET task_id = ?, updated_at = ? WHERE code = ?",
+        (task_id, now_iso(), code.upper()),
+    )
+
+
 def add_usage(
     conn: sqlite3.Connection, code: str, tokens: int, usd: float, *, seconds: float = 0.0
 ) -> Swarm | None:

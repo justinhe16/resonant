@@ -121,7 +121,7 @@ OUTCOME_VERBS: dict[Outcome, frozenset[str]] = {
 # Resonant's run tools: a reply that is the text of a call to one is never sent.
 CALL_TOOLS = (
     "start_run", "list_runs", "run_activity", "cancel_run", "merge_run", "answer_worker",
-    "message_worker", "continue_run",
+    "message_worker", "continue_run", "start_swarm", "list_swarms", "cancel_swarm",
 )  # fmt: skip
 ASK_MAX = 300
 TITLE_MAX = 160

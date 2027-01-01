@@ -552,10 +552,58 @@ class SwarmBoardConfig(_Section):
         return self
 
 
+SwarmArch = Literal["lead", "board", "independent", "tournament"]
+SWARM_AGENTS_MAX = 20  # PER-390: the hard ceiling on a swarm's agents (and member slots)
+# the Keychain name of a swarm-only API key (letters, digits, ``/._-``: like ``runner/...``)
+_SECRET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9/._-]{0,99}$")
+
+
 class SwarmConfig(_Section):
-    """Research swarms (epic PER-384)."""
+    """Research swarms (epic PER-384). PER-390: ``start_swarm`` and ``/swarm`` start a group
+    of Claude workers with one goal and shared caps (``swarm/engine.py``); these are its
+    switch, the defaults of an ask that leaves a cap out, and the ceilings."""
 
     board: SwarmBoardConfig = Field(default_factory=SwarmBoardConfig)
+    enabled: bool = False  # off: start_swarm answers started: false and how to turn it on
+    # ``lead`` falls back to ``independent`` until the architectures ticket lands
+    default_arch: SwarmArch = "lead"
+    default_agents: int = Field(default=4, ge=1, le=SWARM_AGENTS_MAX)
+    default_minutes: int = Field(default=240, ge=1, le=7 * 24 * 60)
+    default_tokens: int = Field(default=400_000_000, ge=1)
+    default_usd: float = Field(default=10.0, gt=0)
+    max_agents: int = Field(default=SWARM_AGENTS_MAX, ge=1, le=SWARM_AGENTS_MAX)
+    # members working at once, over every swarm; never more than the Claude slots minus the
+    # on-call reserve minus 2 (two worker slots always stay free for normal runs)
+    max_slots: int = Field(default=SWARM_AGENTS_MAX, ge=1, le=SWARM_AGENTS_MAX)
+    explorer_model: str = "sonnet"  # one of claude.worker_models
+    lead_model: str = "opus"  # the one-shot that splits the goal into angles
+    # members always run under the thin guard, whatever runner.guard says
+    guard: Literal["thin"] = "thin"
+    repo: str = "research"  # the registered repo members push their branches to
+    # the Keychain name of the swarm-only API key, exported to member sessions only (as
+    # SWARM_API_KEY); None: members get none
+    api_key_secret: str | None = None
+    tick_s: float = Field(default=30.0, gt=0, le=600)  # how often caps and resets are checked
+
+    @field_validator("explorer_model", "lead_model")
+    @classmethod
+    def _swarm_model(cls, v: str) -> str:
+        if not _MODEL_NAME.match(v):
+            raise ValueError(f"swarm model {v!r} isn't a model name")
+        return v
+
+    @field_validator("api_key_secret")
+    @classmethod
+    def _secret_name(cls, v: str | None) -> str | None:
+        if v is not None and not _SECRET_NAME.match(v):
+            raise ValueError(f"swarm.api_key_secret: {v!r} isn't a Keychain name")
+        return v
+
+    @model_validator(mode="after")
+    def _defaults_fit(self) -> Self:
+        if self.default_agents > self.max_agents:
+            raise ValueError("swarm.default_agents must be at most swarm.max_agents")
+        return self
 
 
 class WatchersConfig(_Section):

@@ -1,0 +1,722 @@
+"""The swarm engine (PER-390): one decision starts a group of Claude workers with a shared
+goal and shared caps, runs them without asking the owner anything, and stops them at the
+first cap.
+
+A swarm is a row (``store/swarms.py``) and one loop task (kind ``swarm``, this runner), whose
+step ticks it every ``swarm.tick_s``: the task is what a daemon restart resumes, with the
+budget the row kept. Its members are normal runs (``ClaudeRunner.start_run`` with
+``swarm_id``, ``role="explorer"``, the explorer model, ``repo=swarm.repo``, on branch
+``swarm/<G>/<R>`` and the swarm's remaining time as their ``max_seconds``). The runner calls
+back (``runners.claude.SwarmHooks``): :meth:`admit` before a member's step, :meth:`parked`
+while one works, :meth:`on_member_limit` when one hits a usage limit, :meth:`on_member_end`
+when one ends; and :meth:`on_usage` with every token delta (``ClaudeRunner.on_usage``).
+
+Lifecycle: ``pending`` (made; its first step asks the lead model for the angles and starts the
+members), ``running``, ``paused`` (``usage_reset``: a member hit a usage limit; every member
+parks, frees its slot, and resumes after the reset), ``concluding`` (a cap was hit:
+``stop_reason`` names it and the members are stopped the way ``cancel_run`` stops a run, with
+reason ``swarm cap``), then ``done`` once no member is active: one code-built end line (until
+the synthesis ticket). ``cancelled`` by :meth:`cancel` (``/cancel G3``, ``cancel_swarm``, or
+its task cancelled). The swarm says two things: its start line (the tool's reply) and its
+end line; its members say nothing.
+
+Plan state (the angles and each member's angle) is in kv ``swarm.plan:<code>``, so it
+survives a restart; failures are counted from the members' rows, never stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+import time
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, cast
+from zoneinfo import ZoneInfo
+
+from resonant import killswitch
+from resonant.config import SwarmConfig
+from resonant.gateway.channel import Channel, ChannelError, thread_of
+from resonant.loop.types import (
+    PRIORITY_OWNER,
+    Done,
+    Fail,
+    NewTask,
+    StepContext,
+    StepOutcome,
+    Task,
+    Wait,
+)
+from resonant.runner.workspace import slugify
+from resonant.runners import status
+from resonant.runners.claude import Cancelled, Started
+from resonant.runners.metering import Usage
+from resonant.store import repos as repo_store
+from resonant.store import runs as runs_store
+from resonant.store import swarms as swarms_store
+from resonant.store import tasks as task_store
+from resonant.store.audit import audit
+from resonant.store.db import atomic, kv_get, kv_set, utcnow
+from resonant.store.runs import Run
+from resonant.store.swarms import Swarm
+from resonant.swarm import archs, caps, prompts
+from resonant.swarm import args as swarm_args
+from resonant.swarm.archs import MemberSpec, SwarmView
+from resonant.swarm.archs.independent import MAX_FAILS, failed
+from resonant.swarm.planner import Planner, fallback_angles
+from resonant_sdk import Event
+
+if TYPE_CHECKING:
+    from resonant.runners.claude import Admission, ClaudeRunner
+
+log = logging.getLogger(__name__)
+
+NAME = "swarm"
+TASK_KIND = "swarm"
+PLAN_KV = "swarm.plan:"  # + code -> {angles, angle_of, dropped, last_tick, wake}
+CAP_REASON = "swarm cap"  # a member stopped by its swarm's cap (cancel_run's reason)
+CANCEL_REASON = "swarm cancelled"
+TASK_CHECK_S = 5.0  # a live member looks at its swarm's task this often
+MAX_STEP_S = 600.0  # the first step asks the planner and starts every member
+MEMBERS_PER_AGENT = 10  # a swarm starts at most this many runs per agent in all
+ENABLE_HOW = (
+    "Swarms are off here. To turn them on, set swarm.enabled: true in ~/.resonant/config.yaml "
+    "and restart Resonant."
+)
+NOT_RUNNING = "The Claude runner isn't running, so swarms can't start."
+
+
+@dataclass(frozen=True)
+class SwarmStarted:
+    code: str
+    text: str
+
+
+@dataclass(frozen=True)
+class SwarmRefused:
+    reason: str
+
+
+@dataclass
+class _Plan:
+    angles: list[str] = field(default_factory=list[str])
+    angle_of: dict[str, int] = field(default_factory=dict[str, int])
+    dropped: list[int] = field(default_factory=list[int])
+    last_tick: str | None = None
+    wake: str | None = None
+
+    @classmethod
+    def of(cls, raw: Any) -> _Plan:
+        if not isinstance(raw, dict):
+            return cls()
+        d = cast(dict[str, Any], raw)
+        angles = [a for a in cast(list[Any], d.get("angles") or []) if isinstance(a, str)]
+        raw_of = cast(dict[str, Any], d.get("angle_of") or {})
+        angle_of = {k: v for k, v in raw_of.items() if isinstance(v, int)}
+        dropped = [i for i in cast(list[Any], d.get("dropped") or []) if isinstance(i, int)]
+        tick, wake = d.get("last_tick"), d.get("wake")
+        return cls(angles, angle_of, dropped, tick if isinstance(tick, str) else None,
+                   wake if isinstance(wake, str) else None)  # fmt: skip
+
+    def json(self) -> dict[str, Any]:
+        return {"angles": self.angles, "angle_of": self.angle_of, "dropped": self.dropped,
+                "last_tick": self.last_tick, "wake": self.wake}  # fmt: skip
+
+
+def _at(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+class SwarmEngine:
+    """The swarm loop runner and the runner's ``SwarmHooks`` (module docstring).
+
+    ``runner`` finds the Claude runner at call time (it is built after the tools, like the
+    tools find it through ``components.runners``). ``planner`` splits a goal into angles
+    (``swarm/planner.py``; tests pass a fake). ``create_task`` and ``cancel_task`` are the
+    loop's (``Loop.create_task``, ``Loop.cancel``)."""
+
+    name = NAME
+    uses_claude_slot = False
+    max_step_s: float | None = MAX_STEP_S
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        cfg: SwarmConfig,
+        runner: Callable[[], ClaudeRunner | None],
+        channel: Channel,
+        planner: Planner,
+        create_task: Callable[[NewTask], str],
+        cancel_task: Callable[[str], bool] | None = None,
+        timezone: str = "UTC",
+        clock: Callable[[], datetime] = utcnow,
+        tick_s: float | None = None,
+    ) -> None:
+        self.conn = conn
+        self.cfg = cfg
+        self._runner = runner
+        self.channel = channel
+        self.planner = planner
+        self._create_task = create_task
+        self._cancel_task = cancel_task
+        self.tz = ZoneInfo(timezone)
+        self.clock = clock
+        self.tick_s = tick_s if tick_s is not None else cfg.tick_s
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._parked: dict[str, datetime] = {}  # swarm -> until when it waits for a reset
+        self._stopping: set[str] = set()  # swarms with a stop in flight (from on_usage)
+        self._task_checked: dict[str, float] = {}  # swarm -> when its task was last looked at
+        self._background: set[asyncio.Task[Any]] = set()
+
+    # -- starting ----------------------------------------------------------------------------
+
+    def until_of(self, text: str) -> datetime:
+        """``until`` in UTC: ``HH:MM`` local (earlier than now: tomorrow) or an ISO time;
+        ``ValueError`` with a short reason otherwise."""
+        return swarm_args.until(text, self.clock(), self.tz)
+
+    def member_slots(self) -> int:
+        """Members that may work at once over every swarm (``caps.member_slots``)."""
+        runner = self._runner()
+        return caps.member_slots(self.cfg.max_slots, runner.max_runs if runner else 0)
+
+    async def start(
+        self,
+        goal: str,
+        principal: str,
+        *,
+        arch: str | None = None,
+        agents: int | None = None,
+        for_minutes: int | None = None,
+        until: datetime | None = None,
+        tokens: int | None = None,
+        usd: float | None = None,
+        score_cmd: str | None = None,
+        channel_ref: Mapping[str, Any] | None = None,
+    ) -> SwarmStarted | SwarmRefused:
+        """Make a swarm and its task, or say why not in one line. Omitted caps take the
+        configured defaults (the time default only when neither ``for_minutes`` nor ``until``
+        is given). ``until`` is UTC. One decision: the members it starts are the engine's, not
+        side effects of the asking task."""
+        goal = " ".join(goal.split())
+        if not self.cfg.enabled:
+            return SwarmRefused(ENABLE_HOW)
+        if not goal:
+            return SwarmRefused("What should the swarm work on? Give it a goal.")
+        if len(goal) > prompts.GOAL_MAX:
+            return SwarmRefused(f"That goal is too long (at most {prompts.GOAL_MAX} characters).")
+        chosen, note = archs.resolve(arch or self.cfg.default_arch, asked=arch is not None)
+        if archs.get(chosen) is None:
+            return SwarmRefused(archs.NOT_AVAILABLE.format(arch=chosen))
+        n = agents if agents is not None else self.cfg.default_agents
+        if n > self.cfg.max_agents:
+            return SwarmRefused(
+                f"At most {self.cfg.max_agents} agents in a swarm (swarm.max_agents); "
+                f"you asked for {n}."
+            )
+        if n < 1:
+            return SwarmRefused("A swarm needs at least 1 agent.")
+        runner = self._runner()
+        if runner is None:
+            return SwarmRefused(NOT_RUNNING)
+        if self._paused():
+            return SwarmRefused("Resonant is paused. /resume first.")
+        if self.member_slots() < 1:
+            return SwarmRefused(
+                "No worker slots are left for swarm members: they never take the last "
+                f"{caps.FREE_FOR_RUNS} (raise claude.max_concurrent)."
+            )
+        for model in (self.cfg.explorer_model, self.cfg.lead_model):
+            if model not in runner.worker_models:
+                return SwarmRefused(
+                    f"The swarm's model {model!r} isn't in claude.worker_models "
+                    f"({', '.join(runner.worker_models)})."
+                )
+        if repo_store.find(self.conn, self.cfg.repo) is None:
+            return SwarmRefused(
+                f"The research repo {self.cfg.repo!r} isn't registered: add it with "
+                f"/repo add <owner/name> as {self.cfg.repo}."
+            )
+        if (why := await runner.swarm_ready()) is not None:
+            return SwarmRefused(why)
+        minutes = for_minutes
+        if minutes is None and until is None:
+            minutes = self.cfg.default_minutes
+        now = self.clock()
+        slug = f"{now.astimezone(self.tz).date().isoformat()}-{slugify(goal)}"
+        swarm = swarms_store.create(
+            self.conn,
+            principal=principal,
+            goal=goal,
+            arch=cast(swarms_store.Arch, chosen),
+            max_agents=n,
+            slug=slug,
+            max_seconds=None if minutes is None else minutes * 60,
+            stop_at=until,
+            max_tokens=tokens if tokens is not None else self.cfg.default_tokens,
+            max_usd=usd if usd is not None else self.cfg.default_usd,
+            explorer_model=self.cfg.explorer_model,
+            lead_model=self.cfg.lead_model,
+            score_cmd=score_cmd,
+            channel_ref=channel_ref,
+        )
+        spec = NewTask(
+            kind=TASK_KIND,
+            runner=NAME,
+            priority=PRIORITY_OWNER,
+            principal=principal,
+            channel_ref=None if channel_ref is None else dict(channel_ref),
+            checkpoint={"swarm": swarm.code},
+            title=f"swarm {swarm.code}",
+        )
+        task_id = self._create_task(spec)
+        with atomic(self.conn):
+            swarms_store.set_task(self.conn, swarm.code, task_id)
+            audit(self.conn, "swarm.start", swarm=swarm.code, task_id=task_id, agents=n,
+                  arch=chosen, requested_by=principal)  # fmt: skip
+        self._save(swarm.code, _Plan(last_tick=now.isoformat()))
+        text = prompts.caps_text(swarm.max_seconds, swarm.stop_at, swarm.max_tokens,
+                                 swarm.max_usd, self.tz)  # fmt: skip
+        if note is not None:  # the configured default isn't available yet: said in the log
+            log.info("swarm arch fallback", extra={"swarm": swarm.code, "why": note})
+        return SwarmStarted(swarm.code, prompts.start_line(swarm.code, n, chosen, text))
+
+    # -- the loop runner ---------------------------------------------------------------------
+
+    async def step(self, task: Task, events: list[Event], ctx: StepContext) -> StepOutcome:
+        code = task.checkpoint.get("swarm")
+        swarm = swarms_store.get(self.conn, code) if isinstance(code, str) else None
+        if swarm is None:
+            return Fail("swarm not found")
+        if swarm.state == "pending":
+            await self._launch(swarm)
+        await self.tick(swarm.code)
+        await self._sweep(swarm.code)
+        now = swarms_store.get(self.conn, swarm.code)
+        if now is None or not now.active:
+            return Done({"swarm": swarm.code, "state": None if now is None else now.state})
+        return Wait("resource", dict(task.checkpoint),
+                    self.clock() + timedelta(seconds=self.tick_s))  # fmt: skip
+
+    async def _launch(self, swarm: Swarm) -> None:
+        """The first step: the angles (one lead one-shot; the fallback on any trouble), then
+        the architecture's first members."""
+        async with self._lock(swarm.code):
+            swarm = self._get(swarm.code)
+            if swarm.state != "pending":
+                return
+            angles = await self.planner.angles(swarm.goal, swarm.max_agents, swarm.lead_model)
+            if not angles:
+                angles = fallback_angles(swarm.max_agents)
+            plan = self._load(swarm.code)
+            plan.angles = angles[: swarm.max_agents]
+            plan.last_tick = self.clock().isoformat()
+            self._save(swarm.code, plan)
+            with atomic(self.conn):
+                swarms_store.set_state(self.conn, swarm.code, "running")
+            arch = archs.get(swarm.arch)
+            assert arch is not None  # refused at start
+            started, why = 0, None
+            for spec in arch.plan_initial(self._view(self._get(swarm.code))):
+                code, refused = await self._start_member(self._get(swarm.code), spec)
+                started += code is not None
+                why = why or refused
+            if not started:
+                await self._end(swarm.code, "failed", why or "no member could start")
+
+    async def tick(self, code: str) -> None:
+        """Count the active time, resume after a usage reset, stop at a cap, start the
+        members an architecture asks for, and finish a concluding swarm. Idempotent."""
+        async with self._lock(code):
+            swarm = swarms_store.get(self.conn, code)
+            if swarm is None or not swarm.active or swarm.state == "pending":
+                return
+            if self._task_cancelled(swarm):
+                await self._cancel_locked(swarm, by=None)
+                return
+            now = self.clock()
+            self._accrue(swarm, now)
+            swarm = self._get(code)
+            if swarm.state == "paused":
+                wake = _at(self._load(code).wake)
+                if wake is None or now >= wake:
+                    self._resume(code)
+                    swarm = self._get(code)
+            if swarm.state == "running":
+                used = caps.spent(swarm, swarms_store.members(self.conn, code))
+                cap = caps.hit(swarm, used, now)
+                if cap is not None:
+                    await self._stop_locked(swarm, cap)
+                else:
+                    await self._refill(swarm)
+            await self._maybe_finish(code)
+
+    # -- hooks from the runner ---------------------------------------------------------------
+
+    def on_usage(self, run: Run, delta: Usage) -> None:
+        """A member's token count changed (``ClaudeRunner.on_usage``): stop its swarm at once
+        when that reached a cap (the stop runs in the background)."""
+        if run.swarm_id is None:
+            return
+        swarm = swarms_store.get(self.conn, run.swarm_id)
+        if swarm is None or swarm.state != "running" or swarm.code in self._stopping:
+            return
+        extra = self._unaccrued(swarm, self.clock())
+        used = caps.spent(swarm, swarms_store.members(self.conn, swarm.code), extra)
+        cap = caps.hit(swarm, used, self.clock())
+        if cap is None and not self._task_cancelled(swarm):
+            return
+        self._stopping.add(swarm.code)
+        self._spawn(self._stop(swarm.code, cap))
+
+    def admit(self, run: Run, working: Mapping[str, str]) -> Admission:
+        """Whether a member's step may start now (``runners.claude.SwarmHooks``)."""
+        assert run.swarm_id is not None
+        swarm = swarms_store.get(self.conn, run.swarm_id)
+        if swarm is None or not swarm.active or swarm.state == "concluding":
+            return "stop"
+        if self._task_cancelled(swarm):
+            self._spawn(self.cancel(swarm.code))
+            return "stop"
+        if swarm.state == "paused":
+            wake = _at(self._load(swarm.code).wake)  # fresh, not the live sessions' cache
+            if wake is not None and wake > self.clock():
+                self._parked[swarm.code] = wake
+                return wake
+            self._parked.pop(swarm.code, None)  # due: this member goes, the tick resumes it
+        counts = Counter(s for c, s in working.items() if c != run.code)
+        waiting = self._waiting_swarms()
+        return "go" if caps.admit(swarm.code, counts, waiting, self.member_slots()) else "busy"
+
+    def parked(self, run: Run) -> datetime | None:
+        """Until when the member's swarm waits for a usage reset, else None. Asked while
+        a member's session works (every poll): it also notices, now and then, that the
+        swarm's task was cancelled."""
+        if run.swarm_id is None:
+            return None
+        code = run.swarm_id.upper()
+        self._check_task_soon(code)
+        wake = self._parked.get(code)
+        if wake is None:
+            swarm = swarms_store.get(self.conn, code)
+            if swarm is None or swarm.state != "paused":
+                return None
+            wake = _at(self._load(code).wake)
+            if wake is None:
+                return None
+            self._parked[code] = wake
+        return wake if wake > self.clock() else None
+
+    def on_member_limit(self, run: Run, wake: datetime) -> None:
+        """A member hit a usage limit: the whole swarm parks until ``wake`` (the latest of
+        its members' resets); its active time stops counting."""
+        assert run.swarm_id is not None
+        swarm = swarms_store.get(self.conn, run.swarm_id)
+        if swarm is None or swarm.state not in ("running", "paused"):
+            return
+        self._accrue(swarm, self.clock())
+        plan = self._load(swarm.code)
+        old = _at(plan.wake)
+        if swarm.state == "paused" and old is not None and old >= wake:
+            return
+        plan.wake = wake.isoformat()
+        self._save(swarm.code, plan)
+        self._parked[swarm.code] = wake
+        with atomic(self.conn):
+            swarms_store.set_state(self.conn, swarm.code, "paused", pause_reason="usage_reset")
+            audit(self.conn, "swarm.paused", swarm=swarm.code, run=run.code,
+                  wake=wake.isoformat())  # fmt: skip
+
+    async def on_member_end(self, run: Run) -> None:
+        """A member ended: the architecture may start its next member (while caps remain), a
+        concluding swarm may finish. In the background: a member the engine itself stopped
+        ends inside the engine's own locked call."""
+        if run.swarm_id is not None:
+            self._spawn(self.tick(run.swarm_id))
+
+    # -- stopping ----------------------------------------------------------------------------
+
+    async def cancel(self, code: str, *, by: str | None = None) -> str:
+        """Cancel a swarm and every member (``/cancel G3``): the reply, in one line."""
+        code = code.upper()
+        async with self._lock(code):
+            swarm = swarms_store.get(self.conn, code)
+            if swarm is None:
+                return f"No swarm {code}."
+            if not swarm.active:
+                return f"{code} isn't running ({swarm.state})."
+            n = await self._cancel_locked(swarm, by=by)
+        return f"Cancelled {code}: stopped {n} member{'' if n == 1 else 's'}."
+
+    async def _cancel_locked(self, swarm: Swarm, *, by: str | None) -> int:
+        reason = CANCEL_REASON if by is None else status.cancelled_reason(by)
+        with atomic(self.conn):
+            swarms_store.set_state(self.conn, swarm.code, "cancelled", stop_reason="cancelled")
+            audit(self.conn, "swarm.cancelled", swarm=swarm.code, by=by)
+        n = await self._stop_members(swarm.code, reason)
+        task = task_store.get_task(self.conn, swarm.task_id) if swarm.task_id else None
+        if task is not None and task.status in ("queued", "waiting") and self._cancel_task:
+            self._cancel_task(task.id)  # never its running step: that is this call's caller
+        self._parked.pop(swarm.code, None)
+        return n
+
+    async def _stop(self, code: str, cap: caps.Cap | None) -> None:
+        try:
+            async with self._lock(code):
+                swarm = swarms_store.get(self.conn, code)
+                if swarm is None or swarm.state != "running":
+                    return
+                if cap is None:  # its task was cancelled
+                    await self._cancel_locked(swarm, by=None)
+                    return
+                await self._stop_locked(swarm, cap)
+                await self._maybe_finish(code)
+        finally:
+            self._stopping.discard(code)
+
+    async def _stop_locked(self, swarm: Swarm, why: str) -> None:
+        """The first cap (or the architecture's end): concluding, and every member stopped
+        at its next step the way ``cancel_run`` stops a run."""
+        with atomic(self.conn):
+            if not swarms_store.set_state(self.conn, swarm.code, "concluding", stop_reason=why):
+                return
+            audit(self.conn, "swarm.cap", swarm=swarm.code, cap=why)
+        await self._stop_members(swarm.code, CAP_REASON)
+
+    async def _stop_members(self, code: str, reason: str) -> int:
+        runner = self._runner()
+        n = 0
+        for m in swarms_store.members(self.conn, code):
+            if not m.active:
+                continue
+            if runner is None:
+                runs_store.cancel(self.conn, m.code, reason)
+                n += 1
+                continue
+            res = await runner.cancel_run(m.code, reason=reason)
+            n += isinstance(res, Cancelled)
+        return n
+
+    async def _maybe_finish(self, code: str) -> None:
+        """A concluding swarm with no active member is done: its one end line."""
+        swarm = swarms_store.get(self.conn, code)
+        if swarm is None or swarm.state != "concluding":
+            return
+        members = swarms_store.members(self.conn, code)
+        if any(m.active for m in members):
+            return
+        await self._end(code, "done", swarm.stop_reason)
+
+    async def _end(self, code: str, state: Literal["done", "failed"], why: str | None) -> None:
+        swarm = self._get(code)
+        members = swarms_store.members(self.conn, code)
+        used = caps.spent(swarm, members)
+        plan = self._load(code)
+        notes: list[tuple[str, str | None]] = []
+        for i in range(len(plan.angles)):
+            mine = [m for m in members if plan.angle_of.get(m.code) == i]
+            if mine:
+                notes.append((mine[-1].code, mine[-1].last_note or mine[-1].summary))
+        with atomic(self.conn):
+            swarms_store.set_state(self.conn, code, state, stop_reason=why)
+            audit(self.conn, f"swarm.{state}", swarm=code, reason=why, members=len(members),
+                  tokens=used.tokens)  # fmt: skip
+        self._parked.pop(code, None)
+        if state == "failed":
+            text = f"{code} couldn't start: {prompts.clip(why or 'no member started', 200)}."
+        else:
+            text = prompts.end_line(code, why, len(members), used.tokens, used.usd,
+                                    used.seconds, notes)  # fmt: skip
+        thread = thread_of(swarm.channel_ref, to=swarm.principal)
+        try:
+            await self.channel.send(swarm.principal, text, thread=thread,
+                                    dedupe_key=f"swarm:{code}:end")  # fmt: skip
+        except ChannelError as e:
+            log.warning("swarm end line not sent", extra={"swarm": code,
+                                                          "error": type(e).__name__})  # fmt: skip
+
+    # -- members -----------------------------------------------------------------------------
+
+    async def _refill(self, swarm: Swarm) -> None:
+        """Start what the architecture asks for, for each angle whose members all ended (the
+        run's end hook, or a restart that missed it)."""
+        arch = archs.get(swarm.arch)
+        if arch is None:
+            return
+        plan = self._load(swarm.code)
+        members = swarms_store.members(self.conn, swarm.code)
+        if len(members) >= MEMBERS_PER_AGENT * swarm.max_agents:
+            if not any(m.active for m in members):
+                await self._stop_locked(swarm, "finished")
+            return
+        view = self._view(swarm, members, plan)
+        for angle in range(len(plan.angles)):
+            if view.active_on(angle) or angle in plan.dropped:
+                continue
+            mine = [m for m in members if plan.angle_of.get(m.code) == angle]
+            if not mine:
+                continue
+            specs = arch.on_member_end(view, mine[-1])
+            if not specs and failed(mine[-1]) and view.fails.get(angle, 0) >= MAX_FAILS:
+                plan = self._load(swarm.code)
+                plan.dropped.append(angle)
+                self._save(swarm.code, plan)
+                with atomic(self.conn):
+                    audit(self.conn, "swarm.angle_dropped", swarm=swarm.code, angle=angle,
+                          run=mine[-1].code)  # fmt: skip
+            for spec in specs:
+                await self._start_member(self._get(swarm.code), spec)
+        if arch.is_finished(self._view(self._get(swarm.code))) and not any(
+            m.active for m in swarms_store.members(self.conn, swarm.code)
+        ):
+            await self._stop_locked(self._get(swarm.code), "finished")
+
+    async def _start_member(self, swarm: Swarm, spec: MemberSpec) -> tuple[str | None, str | None]:
+        """Start one member: its run code, or why not (None and None: no time left)."""
+        runner = self._runner()
+        if runner is None:
+            return None, NOT_RUNNING
+        members = swarms_store.members(self.conn, swarm.code)
+        left = caps.remaining_s(swarm, caps.spent(swarm, members), self.clock())
+        if left is not None and left < caps.MIN_MEMBER_S:
+            return None, None
+        res = await runner.start_run(
+            self.cfg.repo,
+            spec.ask,
+            swarm.principal,
+            report="digest",
+            swarm_id=swarm.code,
+            role=spec.role,
+            model=swarm.explorer_model,
+            max_seconds=left,
+        )
+        if not isinstance(res, Started):
+            log.warning("swarm member not started", extra={"swarm": swarm.code,
+                                                           "why": res.reason})  # fmt: skip
+            return None, res.reason
+        code = res.code
+        plan = self._load(swarm.code)
+        plan.angle_of[code] = spec.angle
+        self._save(swarm.code, plan)
+        with atomic(self.conn):
+            audit(self.conn, "swarm.member", swarm=swarm.code, run=code, angle=spec.angle,
+                  replaces=spec.replaces)  # fmt: skip
+        return code, None
+
+    # -- helpers -----------------------------------------------------------------------------
+
+    def _view(
+        self, swarm: Swarm, members: Sequence[Run] | None = None, plan: _Plan | None = None
+    ) -> SwarmView:
+        plan = plan or self._load(swarm.code)
+        if members is None:
+            members = swarms_store.members(self.conn, swarm.code)
+        fails = Counter(plan.angle_of[m.code] for m in members
+                        if m.code in plan.angle_of and failed(m))  # fmt: skip
+        return SwarmView(swarm, tuple(plan.angles), tuple(members), dict(plan.angle_of),
+                         dict(fails), can_continue=swarm.state == "running")  # fmt: skip
+
+    def _unaccrued(self, swarm: Swarm, now: datetime) -> float:
+        """Active seconds since the last count: at most two ticks (a daemon that was down, or
+        a swarm that was paused, doesn't count that time)."""
+        if swarm.state != "running":
+            return 0.0
+        last = _at(self._load(swarm.code).last_tick)
+        if last is None:
+            return 0.0
+        return min(max(0.0, (now - last).total_seconds()), 2 * self.tick_s)
+
+    def _accrue(self, swarm: Swarm, now: datetime) -> None:
+        extra = self._unaccrued(swarm, now)
+        plan = self._load(swarm.code)
+        plan.last_tick = now.isoformat()
+        with atomic(self.conn):
+            if extra > 0:
+                swarms_store.add_usage(self.conn, swarm.code, 0, 0.0, seconds=extra)
+            kv_set(self.conn, PLAN_KV + swarm.code, plan.json())
+
+    def _resume(self, code: str) -> None:
+        plan = self._load(code)
+        plan.wake = None
+        plan.last_tick = self.clock().isoformat()
+        self._parked.pop(code, None)
+        with atomic(self.conn):
+            kv_set(self.conn, PLAN_KV + code, plan.json())
+            swarms_store.set_state(self.conn, code, "running")
+            audit(self.conn, "swarm.resumed", swarm=code)
+
+    def _waiting_swarms(self) -> set[str]:
+        rows = self.conn.execute(
+            "SELECT DISTINCT swarm_id FROM runs WHERE swarm_id IS NOT NULL AND status = 'queued'"
+        ).fetchall()
+        return {str(r["swarm_id"]) for r in rows}
+
+    def _check_task_soon(self, code: str) -> None:
+        """At most every ``TASK_CHECK_S``: a swarm whose task was cancelled is cancelled."""
+        now = time.monotonic()
+        if now - self._task_checked.get(code, 0.0) < TASK_CHECK_S:
+            return
+        self._task_checked[code] = now
+        swarm = swarms_store.get(self.conn, code)
+        if swarm is not None and swarm.active and self._task_cancelled(swarm):
+            self._spawn(self.cancel(code))
+
+    async def _sweep(self, but: str) -> None:
+        """Every other active swarm whose task was cancelled is cancelled too (its own step
+        never runs again)."""
+        for other in swarms_store.list_active(self.conn):
+            if other.code != but and self._task_cancelled(other):
+                await self.cancel(other.code)
+
+    def _task_cancelled(self, swarm: Swarm) -> bool:
+        """The swarm's task was cancelled (``/cancel`` of the task, a cancel_task call): the
+        swarm goes with it."""
+        if swarm.task_id is None:
+            return False
+        task = task_store.get_task(self.conn, swarm.task_id)
+        return task is not None and task.status == "cancelled"
+
+    def _paused(self) -> bool:
+        try:
+            return killswitch.is_paused(self.conn)
+        except killswitch.PausedStateUnknownError:
+            return True
+
+    def _get(self, code: str) -> Swarm:
+        swarm = swarms_store.get(self.conn, code)
+        assert swarm is not None
+        return swarm
+
+    def _load(self, code: str) -> _Plan:
+        return _Plan.of(kv_get(self.conn, PLAN_KV + code.upper()))
+
+    def _save(self, code: str, plan: _Plan) -> None:
+        with atomic(self.conn):
+            kv_set(self.conn, PLAN_KV + code.upper(), plan.json())
+
+    def _lock(self, code: str) -> asyncio.Lock:
+        return self._locks.setdefault(code.upper(), asyncio.Lock())
+
+    def _spawn(self, coro: Any) -> None:
+        try:
+            job = asyncio.ensure_future(coro)
+        except RuntimeError:  # no running loop (a sync caller in a test): nothing to do now
+            coro.close()
+            return
+        self._background.add(job)
+        job.add_done_callback(self._background.discard)
+
+    async def aclose(self) -> None:
+        for job in list(self._background):
+            job.cancel()
+        if self._background:
+            await asyncio.gather(*self._background, return_exceptions=True)

@@ -520,8 +520,10 @@ async def test_help_lists_the_registry_for_the_owner(fast_router: Router) -> Non
         "/approvals [code]: pending approvals; a code shows its details\n"
         "/run [<repo>] <ask> [--merge]: have Claude work on a repo and open a PR, or on "
         "anything with no repo\n"
-        "/runs [R3]: Claude runs, active first; a code shows one\n"
-        "/cancel <R3>: stop a run and discard its work\n"
+        "/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]: "
+        "start a research swarm: Claude workers on one goal until a cap\n"
+        "/runs [R3|G3]: Claude runs, active first; a code shows one (G3: a swarm and its runs)\n"
+        "/cancel <R3|G3>: stop a run and discard its work (G3: a swarm and all its runs)\n"
         "/continue <R3>: pick up a run the time or disk limit stopped, from its kept work\n"
         "/merge <R3>: squash-merge a finished run's PR (CI must be green)\n"
         "/repos: the repos Claude runs work in\n"
@@ -551,7 +553,9 @@ async def test_help_lists_the_registry_for_the_owner(fast_router: Router) -> Non
             "/help stauts",
             'Commands matching "stauts":\n/status: Resonant daemon status\n'
             "/restart ollama|resonant: restart the model server or Resonant itself\n"
-            "/update: pull Resonant from GitHub and restart",
+            "/update: pull Resonant from GitHub and restart\n"
+            "/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]: "
+            "start a research swarm: Claude workers on one goal until a cap",
         ),
         (
             "/help autonomy",

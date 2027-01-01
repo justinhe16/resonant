@@ -327,7 +327,7 @@ class Loop:
                 self.slots.release(task.id)
                 continue
             self._started[task.id] = now
-            self._limits[task.id] = runner.max_step_s or self.config.stuck_after_s
+            self._limits[task.id] = _step_limit(runner, task) or self.config.stuck_after_s
             self._lanes[task.id] = task.lane
             step = asyncio.create_task(
                 self._step(replace(task, status="running"), runner), name=f"step:{task.id}"
@@ -441,3 +441,19 @@ def _check_serializable(outcome: StepOutcome) -> None:
             json.dumps(cp)
         case Fail(checkpoint=cp):
             json.dumps(cp)
+
+
+def _step_limit(runner: Runner, task: Task) -> float | None:
+    """How long ``task``'s step may run before it counts as stuck: the runner's
+    ``step_limit_s(task)`` when it has one (PER-390: a swarm member's session can outlast the
+    runner's own limit), else its ``max_step_s``."""
+    per_task: Callable[[Task], float | None] | None = getattr(runner, "step_limit_s", None)
+    if per_task is not None:
+        try:
+            got = per_task(task)
+        except Exception:
+            log.exception("step limit lookup failed", extra={"task": task.id})
+            got = None
+        if got is not None:
+            return got
+    return runner.max_step_s

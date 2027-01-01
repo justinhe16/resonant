@@ -400,6 +400,8 @@ def test_start_run_is_lifted_but_an_ask_rule_on_its_repo_asks(
 BUILTIN_WRITES: dict[str, bool] = {
     "start_run": True, "cancel_run": True, "continue_run": True, "merge_run": True,
     "answer_worker": True, "message_worker": True,
+    # PER-390: a swarm is bounded by its caps and the thin guard like a run; cancel only stops
+    "start_swarm": True, "cancel_swarm": True,
     # only stops a watch (PER-348)
     "cancel_watch": True,
     # a stored prompt that later fires as ``scheduled`` (untainted), or an ``ask`` watch's

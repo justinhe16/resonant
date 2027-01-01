@@ -368,6 +368,15 @@ def branch_name(code: str, ask: str) -> str:
     return f"resonant/{code.lower()}-{slugify(ask)}"
 
 
+_SWARM_BRANCH = re.compile(r"swarm/G[0-9]{1,9}/(R[0-9]{1,9})")
+
+
+def swarm_branch_ok(branch: str, code: str) -> bool:
+    """PER-390: ``branch`` is run ``code``'s own swarm branch (``swarm/G3/R12``)."""
+    m = _SWARM_BRANCH.fullmatch(branch)
+    return m is not None and m.group(1) == code.upper()
+
+
 _BRANCH = re.compile(r"[\w./-]{1,200}")
 
 
@@ -1332,6 +1341,7 @@ class Workspace:
         fork: str | None = None,
         pr_head: str | None = None,
         pr_base: str | None = None,
+        branch: str | None = None,
     ) -> Prepared:
         """Make the run's places: the checkout (cloned on first use) fetched, a worktree on a
         new branch from ``origin/<base>`` with the checkout's local config linked in, and the
@@ -1358,11 +1368,16 @@ class Workspace:
         PER-364: ``pr_head`` (and ``pr_base``) for a run on an existing PR: the worktree's
         own local branch starts at that branch's head as the mirror has it (``base_sha`` is
         then that commit), the checkout gets it as ``origin/<pr_head>``, and the run pushes
-        onto it (``push_branch``). It needs the mirror: never from the checkout."""
+        onto it (``push_branch``). It needs the mirror: never from the checkout.
+
+        ``branch`` (PER-390): the run's own branch instead of ``resonant/<code>-…``: a swarm
+        member's ``swarm/<G>/<R>`` (:func:`swarm_branch_ok`)."""
         if not RUN_CODE.fullmatch(code):
             raise RunnerError(f"bad run code {code!r}")
         repo = self._repo(repo_name)
-        branch = branch_name(code, ask)
+        if branch is not None and not swarm_branch_ok(branch, code):
+            raise RunnerError(f"bad branch {branch!r} for {code}")
+        branch = branch or branch_name(code, ask)
         if pr_head is not None and (fork is not None or not branch_ok(pr_head)):
             raise RunnerError("a PR run works only on a same-repo branch")
         worktree = self.worktree_path(repo.name, code)
@@ -1634,7 +1649,8 @@ class Workspace:
         own = f"resonant/{code.lower()}-"
         if not (usable and checkout is not None and branch and expect):
             return removed
-        if not (branch.startswith(own) and _SHA.fullmatch(expect)):
+        mine = branch.startswith(own) or swarm_branch_ok(branch, code)  # PER-390: a member's
+        if not (mine and _SHA.fullmatch(expect)):
             return removed
         with contextlib.suppress(GitError):
             listed = await self._in_checkout(checkout, "worktree", "list", "--porcelain")
