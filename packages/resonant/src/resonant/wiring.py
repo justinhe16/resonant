@@ -147,7 +147,7 @@ from resonant.runners.reminder import ReminderRunner
 from resonant.runners.status import StatusLines
 from resonant.runners.voice import ClaudeVoice
 from resonant.runners.watch import WatchRunner
-from resonant.runners.worker_desk import SelfOps
+from resonant.runners.worker_desk import BoardLimits, SelfOps
 from resonant.runners.worker_requests import WorkerRequests
 from resonant.secret_expiry import SecretsHealth
 from resonant.secrets import SecretStore
@@ -621,6 +621,7 @@ def build_stack(
         milestones_mode=settings.runs.milestones_for(settings.channels),
         # PER-354: a run's follow-up is one brain ask when it ends (the ask runner is below)
         asks=lambda: _ask_runner(components),
+        board=BoardLimits.of(settings.swarm.board),  # PER-388: the swarm board's limits
     )
     components.runners[claude.name] = claude
     loop.runners[claude.name] = claude

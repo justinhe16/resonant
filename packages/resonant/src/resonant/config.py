@@ -516,6 +516,22 @@ class JobsConfig(_Section):
         return self
 
 
+class SwarmBoardConfig(_Section):
+    """``swarm.board`` (PER-388): the limits of a research swarm's message board
+    (``resonant board post|read`` from a member's session)."""
+
+    body_max: int = Field(default=4000, ge=1, le=16_000)  # characters in one post
+    posts_per_hour: int = Field(default=60, ge=1, le=10_000)  # one run's posts, last hour
+    read_max_posts: int = Field(default=50, ge=1, le=500)  # posts in one ``read``
+    read_max_chars: int = Field(default=30_000, ge=1000, le=500_000)  # one ``read``'s text
+
+
+class SwarmConfig(_Section):
+    """Research swarms (epic PER-384)."""
+
+    board: SwarmBoardConfig = Field(default_factory=SwarmBoardConfig)
+
+
 class WatchersConfig(_Section):
     """Channel watchers (PER-299, ``resonant/channel_watchers.py``): registered jobs that
     start a run per matching Slack message."""
@@ -1586,6 +1602,7 @@ class Settings(BaseSettings):
     jobs: JobsConfig = Field(default_factory=JobsConfig)  # PER-302: seeded jobs
     brain: BrainConfig = Field(default_factory=BrainConfig)
     runs: RunsConfig = Field(default_factory=RunsConfig)  # PER-323: milestones
+    swarm: SwarmConfig = Field(default_factory=SwarmConfig)  # PER-388: the swarm board
     # PER-301: another instance's bridge to personal Resonant (None: no forwarding)
     notify_owner: NotifyOwnerConfig | None = None
     # PER-306: the other instances the dashboard can switch to (empty: no switcher)

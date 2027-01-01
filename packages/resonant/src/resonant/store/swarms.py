@@ -274,15 +274,30 @@ def posts(
     if kinds is not None:
         sql += " AND kind IN (SELECT value FROM json_each(?))"
         params.append(json.dumps(list(kinds)))
+    if limit < 0:
+        raise ValueError("limit must be 0 or more")
     sql += " ORDER BY id LIMIT ?"
     params.append(limit)
     return [_post(r) for r in conn.execute(sql, params)]
 
 
-def post_count(conn: sqlite3.Connection, code: str, run_code: str) -> int:
-    """How many posts ``run_code`` made to the swarm's board."""
+def get_post(conn: sqlite3.Connection, code: str, post_id: int) -> Post | None:
+    """Post ``post_id`` if it is on swarm ``code``'s board (PER-388: a reply never points at
+    another swarm's post)."""
     r = conn.execute(
-        "SELECT COUNT(*) AS n FROM swarm_posts WHERE swarm_code = ? AND run_code = ?",
-        (code.upper(), run_code.upper()),
+        "SELECT * FROM swarm_posts WHERE id = ? AND swarm_code = ?", (post_id, code.upper())
     ).fetchone()
-    return int(r["n"])
+    return None if r is None else _post(r)
+
+
+def post_count(
+    conn: sqlite3.Connection, code: str, run_code: str, *, since: datetime | None = None
+) -> int:
+    """How many posts ``run_code`` made to the swarm's board (only since ``since`` when
+    given: PER-388's hourly limit)."""
+    sql = "SELECT COUNT(*) AS n FROM swarm_posts WHERE swarm_code = ? AND run_code = ?"
+    params: list[Any] = [code.upper(), run_code.upper()]
+    if since is not None:
+        sql += " AND created_at > ?"
+        params.append(iso(since))
+    return int(conn.execute(sql, params).fetchone()["n"])

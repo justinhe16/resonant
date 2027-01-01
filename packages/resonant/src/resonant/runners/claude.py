@@ -238,6 +238,7 @@ from resonant.runners.worker_desk import (
     BLOCK_S,
     CHECK_OK,
     RESTARTED,
+    BoardLimits,
     GatedTools,
     OpenQuestion,
     Relayed,
@@ -1377,6 +1378,7 @@ class ClaudeRunner:
         milestones_mode: milestones.Mode = "off",
         milestone_quiet_s: float = milestones.QUIET_S,
         asks: Callable[[], AskRunner | None] = lambda: None,
+        board: BoardLimits | None = None,
     ) -> None:
         """``max_runs``: sessions at once (the Claude slots minus the on-call reserve).
         ``github`` builds the resolver's GitHub client from the secrets (tests pass a fake; by
@@ -1521,6 +1523,7 @@ class ClaudeRunner:
             on_restart=self._on_self_restart,
             on_self_op=self._on_self_op,
             requests=requests,  # PER-296: `resonant request`
+            board=board,  # PER-388: `resonant board`'s limits (swarm.board)
         )
         self.voice = voice
         # PER-354: the ask runner (built after this one), for a run's follow-up when it ends
