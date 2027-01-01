@@ -28,6 +28,8 @@ Status = Literal[
 # upstream PR.
 Step = Literal["prepare", "session", "harvest", "publish", "reply"]
 WaitReason = Literal["usage_reset", "question"]
+# PER-385 (migration 042): a run's part in a research swarm (store/swarms.py)
+Role = Literal["explorer", "lead", "sublead", "verifier", "synthesis"]
 
 ACTIVE: tuple[Status, ...] = ("queued", "running", "waiting")
 
@@ -47,7 +49,7 @@ _COLUMNS = frozenset(
         "pr_number", "pr_url", "files_changed", "flagged_paths", "summary", "failure",
         "started_at", "ended_at", "workspace", "checkout", "wait_reason", "last_note",
         "resume_prompt", "remote_url", "max_seconds", "follow_up_depth", "pr_head", "pushed",
-        "opened_prs",
+        "opened_prs", "swarm_id", "role", "model",
     }
 )  # fmt: skip
 
@@ -149,6 +151,11 @@ class Run:
     pushed: int | None = None
     # PER-366 (migration 041): the PRs a run with no repo opened (``scratch_github: write``)
     opened_prs: tuple[OpenedPr, ...] = ()
+    # PER-385 (migration 042): the swarm the run belongs to (its ``G<n>`` code), its role there
+    # and the model it runs on. None for a run outside a swarm and every run before this.
+    swarm_id: str | None = None
+    role: Role | None = None
+    model: str | None = None
 
     @property
     def on_pr(self) -> bool:
@@ -235,6 +242,9 @@ def _row(r: sqlite3.Row) -> Run:
         pr_head=r["pr_head"] if "pr_head" in r.keys() else None,  # noqa: SIM118
         pushed=r["pushed"] if "pushed" in r.keys() else None,  # noqa: SIM118
         opened_prs=_opened(r["opened_prs"]) if "opened_prs" in r.keys() else (),  # noqa: SIM118
+        swarm_id=r["swarm_id"] if "swarm_id" in r.keys() else None,  # noqa: SIM118
+        role=r["role"] if "role" in r.keys() else None,  # noqa: SIM118
+        model=r["model"] if "model" in r.keys() else None,  # noqa: SIM118
     )
 
 
@@ -272,10 +282,14 @@ def create(
     follow_up: str | None = None,
     follow_up_depth: int = 0,
     pr: PrFields | None = None,
+    swarm_id: str | None = None,
+    role: Role | None = None,
+    model: str | None = None,
 ) -> Run:
     """Insert a queued run and give it the next code. Never reuses a code. ``channel_ref``
     and ``requested_by`` (PER-294): the thread it was asked in and who asked. ``follow_up``
-    and ``follow_up_depth`` (PER-354): what to do when it ends, and its depth in a chain."""
+    and ``follow_up_depth`` (PER-354): what to do when it ends, and its depth in a chain.
+    ``swarm_id``, ``role`` and ``model`` (PER-385): a swarm member's swarm, role and model."""
     ts = now_iso()
     with atomic(conn):
         row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'runs'").fetchone()
@@ -297,6 +311,10 @@ def create(
             cols["follow_up_depth"] = follow_up_depth
         if pr is not None:  # migration 040's (PER-364), with the PR's base as the run's
             cols.update(pr_head=pr.head, pr_number=pr.number, pr_url=pr.url, base_branch=pr.base)
+        # migration 042's (PER-385) likewise
+        for key, value in (("swarm_id", swarm_id), ("role", role), ("model", model)):
+            if value is not None:
+                cols[key] = value
         names, marks = ", ".join(cols), ", ".join("?" * len(cols))
         conn.execute(
             f"INSERT INTO runs ({names}) VALUES ({marks})",  # noqa: S608 - fixed column names
@@ -395,6 +413,12 @@ def live_since(conn: sqlite3.Connection, since: datetime) -> list[Run]:
     rows = conn.execute(
         "SELECT * FROM runs WHERE ended_at IS NULL OR ended_at >= ? ORDER BY seq", (iso(since),)
     ).fetchall()
+    return [_row(r) for r in rows]
+
+
+def in_swarm(conn: sqlite3.Connection, swarm_id: str) -> list[Run]:
+    """PER-385: the runs of a swarm (``runs.swarm_id``), oldest first."""
+    rows = conn.execute("SELECT * FROM runs WHERE swarm_id = ? ORDER BY seq", (swarm_id,))
     return [_row(r) for r in rows]
 
 

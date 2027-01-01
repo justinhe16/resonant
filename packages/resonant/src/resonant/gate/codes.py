@@ -14,7 +14,8 @@ import unicodedata
 from collections.abc import Collection, Sequence
 
 # No look-alikes: no 0/O, 1/I/L, 5/S, 2/Z, 8/B.
-CODE_LETTERS = "ACDEFGHJKMNPQTUVWXY"  # no R: run codes are R<n> (R3), see tools/runs.py
+# No R or G: run codes are R<n> (R3, see tools/runs.py), swarm codes G<n> (store/swarms.py).
+CODE_LETTERS = "ACDEFHJKMNPQTUVWXY"
 CODE_DIGITS = "34679"
 CODE_PATTERN = re.compile(r"\[?\b([A-Z][0-9])\b\]?", re.IGNORECASE)
 
