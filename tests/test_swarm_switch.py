@@ -439,6 +439,9 @@ async def test_a_restart_keeps_the_switch_and_the_paused_swarm(
     h.runner._create_task = loop2.create_task  # pyright: ignore[reportPrivateUsage]
     h.runner._cancel_task = loop2.cancel  # pyright: ignore[reportPrivateUsage]
     attach(h, engine2, loop2)
+    # off for two days: the parked members' wait isn't usage-limit waiting (24 h fails a run)
+    db.execute("UPDATE runs SET waiting_since = ? WHERE swarm_id = 'G1'",
+               (iso(utcnow() - timedelta(days=2)),))  # fmt: skip
     async with looping(loop2):
         await asyncio.sleep(1.5)
         assert kv_get(db, switch.ALLOWED_KEY) is False
@@ -449,6 +452,7 @@ async def test_a_restart_keeps_the_switch_and_the_paused_swarm(
         await wait(lambda: all(m.status == "done" for m in members(db)[:2]), "resumed")
         for m in members(db)[:2]:
             assert "--resume" in h.argv_log(m.code)[-1]["argv"]
+            assert m.wait_seconds < 60
         await engine2.cancel("G1")
     await killall(h)
 

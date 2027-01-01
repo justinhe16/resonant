@@ -392,8 +392,10 @@ class SwarmEngine:
                 swarm = self._get(code)
             elif swarm.state == "paused":
                 wake = _at(self._load(code).wake)
-                if allowed and (wake is None or now >= wake):
-                    self._resume(code)
+                past_end = caps.hit(swarm, caps.spent(swarm, swarms_store.members(self.conn, code)),
+                                    now) is not None  # fmt: skip
+                if allowed and (wake is None or now >= wake) and not past_end:
+                    self._resume(code)  # (past a cap: it concludes below, nobody woken)
                 else:  # PER-391: the switch names the pause while it is off
                     self._set_pause(swarm, "usage_reset" if allowed else "switch_off")
                 swarm = self._get(code)
@@ -509,6 +511,8 @@ class SwarmEngine:
         started: list[str] = []
         for s in swarms_store.list_active(self.conn):
             if allowed:
+                if s.state == "paused" and s.pause_reason == "switch_off":
+                    self._forgive_wait(s.code)
                 await self.tick(s.code)
                 after = swarms_store.get(self.conn, s.code)
                 if s.state == "pending":
@@ -573,6 +577,14 @@ class SwarmEngine:
         with atomic(self.conn):
             if swarms_store.set_state(self.conn, swarm.code, "paused", pause_reason="switch_off"):
                 audit(self.conn, "swarm.paused", swarm=swarm.code, reason="switch_off")
+
+    def _forgive_wait(self, code: str) -> None:
+        """The time a parked member waited while the switch was off isn't usage-limit waiting
+        (the runner fails a run past 24 h of that, ``MAX_WAIT_S``): its wait starts again
+        now, so a weekend off never costs a member its session."""
+        for m in swarms_store.members(self.conn, code):
+            if m.status == "waiting" and m.wait_reason == "usage_reset":
+                runs_store.update(self.conn, m.code, waiting_since=self.clock())
 
     def _set_pause(self, swarm: Swarm, reason: swarms_store.PauseReason) -> None:
         if swarm.state == "paused" and swarm.pause_reason != reason:
