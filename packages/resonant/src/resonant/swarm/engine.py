@@ -351,12 +351,13 @@ class SwarmEngine:
                 if wake is None or now >= wake:
                     self._resume(code)
                     swarm = self._get(code)
-            if swarm.state == "running":
+            if swarm.state in ("running", "paused"):  # a paused swarm still passes its end
                 used = caps.spent(swarm, swarms_store.members(self.conn, code))
                 cap = caps.hit(swarm, used, now)
                 if cap is not None:
+                    self._parked.pop(code, None)
                     await self._stop_locked(swarm, cap)
-                else:
+                elif swarm.state == "running":
                     await self._refill(swarm)
             await self._maybe_finish(code)
 
@@ -563,7 +564,10 @@ class SwarmEngine:
             if view.active_on(angle) or angle in plan.dropped:
                 continue
             mine = [m for m in members if plan.angle_of.get(m.code) == angle]
-            if not mine:
+            if not mine:  # never started (a refusal, or a restart mid-launch): its first one
+                first = [x for x in arch.plan_initial(view) if x.angle == angle]
+                for spec in first[:1]:
+                    await self._start_member(self._get(swarm.code), spec)
                 continue
             specs = arch.on_member_end(view, mine[-1])
             if not specs and failed(mine[-1]) and view.fails.get(angle, 0) >= MAX_FAILS:

@@ -21,7 +21,7 @@ from test_runner_claude import Harness, build, killall, until
 from resonant.config import LoopConfig, SwarmConfig
 from resonant.loop import Loop, SlotPool
 from resonant.router.render import render_runs
-from resonant.runners.claude import Started
+from resonant.runners.claude import Refused, Started
 from resonant.runners.worker_cli import EXIT_DENIED, EXIT_OK, Ask, Check, SelfOp, ToolRequest
 from resonant.store import runs as runs_store
 from resonant.store import swarms as swarms_store
@@ -517,3 +517,56 @@ async def test_a_members_step_may_run_its_own_session_time(
         await h.runner.cancel_run(normal.code)
         await engine.cancel("G1")
     await killall(h)
+
+
+async def test_no_path_texts_for_a_member(tmp_path: Path, db: sqlite3.Connection) -> None:
+    h, engine, _planner = swarm_world(tmp_path, db)
+    await start(engine, "explore Y", agents=1)
+    member = runs_store.create(db, repo="research", ask="explore", principal="owner",
+                               session_id="m", max_seconds=600, swarm_id="G1",
+                               role="explorer")  # fmt: skip
+    # a side effect's alert, the Remote Control URL and a late report all go through here
+    await h.runner._send_run(member, "R9 pushed to main", dedupe_key="k")  # pyright: ignore[reportPrivateUsage]
+    assert h.chan.sent == []
+
+
+async def test_an_angle_that_never_started_gets_its_explorer(
+    tmp_path: Path, db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, engine, _planner = swarm_world(tmp_path, db, scenario="hang")
+    real = h.runner.start_run
+    calls = 0
+
+    async def refuse_once(*a: Any, **kw: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Refused("busy right now")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(h.runner, "start_run", refuse_once)
+    await start(engine, agents=2)
+    async with looping(h.loop):
+        await wait(
+            lambda: sorted(kv_get(db, PLAN_KV + "G1")["angle_of"].values()) == [0, 1],
+            "both angles started",
+        )
+        assert len(members(db)) == 2 and calls >= 3  # one refused, then both angles
+        await engine.cancel("G1")
+    await killall(h)
+
+
+async def test_a_paused_swarm_still_stops_at_its_end_time(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    _h, engine, _planner = swarm_world(tmp_path, db)
+    code = await start(engine, "explore Y", agents=1, until=utcnow() + timedelta(hours=1))
+    swarms_store.set_state(db, code, "paused", pause_reason="usage_reset")
+    plan = kv_get(db, PLAN_KV + code)
+    plan["wake"] = iso(utcnow() + timedelta(hours=2))
+    kv_set(db, PLAN_KV + code, plan)
+    db.execute("UPDATE swarms SET stop_at = ? WHERE code = ?",
+               (iso(utcnow() - timedelta(seconds=1)), code))  # fmt: skip
+    await engine.tick(code)
+    s = swarm(db, code)
+    assert s.state == "done" and s.stop_reason == "until"

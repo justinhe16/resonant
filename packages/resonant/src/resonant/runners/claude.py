@@ -2642,7 +2642,12 @@ class ClaudeRunner:
         return run_thread(self.conn, run)
 
     async def _send_run(self, run: Run, text: str, *, dedupe_key: str | None) -> MessageRef:
-        """PER-294: one of the run's texts, to its thread and requester (``send_run``)."""
+        """PER-294: one of the run's texts, to its thread and requester (``send_run``).
+        PER-390: never a swarm member's (whatever the path: a side effect, Remote Control, a
+        late report): its swarm's lines are the only ones, so it is dropped and logged."""
+        if run.swarm_id is not None:
+            log.info("swarm member text dropped", extra={"run": run.code})
+            return MessageRef(self.channel.name, "")
         return await send_run(self.channel, self.conn, run, text, dedupe_key=dedupe_key)
 
     def _watch_merge(self, run: Run, *, unattended: bool = False) -> None:
@@ -2904,8 +2909,8 @@ class ClaudeRunner:
         kind holds it, or the run already used its immediate texts this hour."""
         try:
             run = runs.get(self.conn, code)
-            if run is None or run.status != "running":
-                return
+            if run is None or run.status != "running" or run.swarm_id is not None:
+                return  # PER-390: a member's side effects stay on its list, never texted
             item = self.reports.running(run, _bucket(run.session_seconds))
             if not effect.high or effect.kind in HELD_KINDS:  # a merge: said in the end text
                 return
@@ -3888,7 +3893,8 @@ class ClaudeRunner:
             nonlocal remote
             ask = None
             async with live.lock:
-                if self.cfg.remote_control == "on":  # first, as the CLI expects it
+                # first, as the CLI expects it; PER-390: never for a swarm member
+                if self.cfg.remote_control == "on" and run.swarm_id is None:
                     live.remote = True
                     ask = await live.control({"subtype": "remote_control", "enabled": True})
                 if not await live.write_user(prompt):
@@ -5781,7 +5787,9 @@ class ClaudeRunner:
         for run in ended:
             current = self._must_get(run.code)
             try:
-                if current.status == "failed":  # no step will conclude it: report it here
+                if current.swarm_id is not None:  # PER-390: no text; its swarm hears of it
+                    await self._member_ended(current)
+                elif current.status == "failed":  # no step will conclude it: report it here
                     with contextlib.suppress(ChannelError):
                         await self._send_reply(current)
                 else:
