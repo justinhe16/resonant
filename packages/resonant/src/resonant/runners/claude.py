@@ -1377,6 +1377,41 @@ def swarm_branch(swarm_id: str, code: str) -> str:
     return f"swarm/{swarm_id.upper()}/{code.upper()}"
 
 
+def final_branch(swarm_id: str) -> str:
+    """PER-394: a swarm's integration branch (``swarm/G3/final``)."""
+    return f"swarm/{swarm_id.upper()}/final"
+
+
+# PER-394: what the synthesis run may use besides ``swarm.artifact_tools``: reading and writing
+# files in its own worktree (the rules are relative to its cwd), nothing else
+SYNTHESIS_FILE_TOOLS = ("Read(./**)", "Write(./**)", "Edit(./**)")
+SYNTHESIS_DENIED = ("Bash", "WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit")
+
+
+def _concluding(run: Run) -> bool:
+    """PER-394: a swarm's verifier or synthesis run (after its members stopped)."""
+    return run.swarm_id is not None and run.role in ("verifier", "synthesis")
+
+
+def _start_at(run: Run) -> str | None:
+    """PER-394: where a verifier's or synthesis's worktree starts (else None: the base)."""
+    return final_branch(run.swarm_id) if run.swarm_id and _concluding(run) else None
+
+
+def _owner_setup(run: Run) -> bool:
+    """PER-394: the one swarm run with the owner's setup instead of the thin guard."""
+    return run.swarm_id is not None and run.role == "synthesis"
+
+
+def _member_prompt(run: Run) -> str:
+    """A swarm run's part of the system prompt (PER-390; PER-394: verifier and synthesis)."""
+    if run.role == "verifier":
+        return swarm_prompts.VERIFIER_PROMPT
+    if run.role == "synthesis":
+        return swarm_prompts.SYNTHESIS_PROMPT
+    return swarm_prompts.SWARM_PROMPT
+
+
 class ClaudeRunner:
     name = RUNNER_NAME
     uses_claude_slot = True
@@ -1436,6 +1471,7 @@ class ClaudeRunner:
         on_usage: UsageHook | None = None,
         board: BoardLimits | None = None,
         swarm_key_secret: str | None = None,
+        artifact_tools: Sequence[str] = (),
     ) -> None:
         """``max_runs``: sessions at once (the Claude slots minus the on-call reserve).
         ``github`` builds the resolver's GitHub client from the secrets (tests pass a fake; by
@@ -1497,10 +1533,18 @@ class ClaudeRunner:
         guard, gets no ``runner.session_env`` and no owner login, gets the swarm-only key
         (``swarm_key_secret``, a Keychain name) as ``SWARM_API_KEY``, works on its own branch
         (``swarm_branch``), pushes it and opens no PR, and never texts anyone: no start line,
-        milestones, notes, digest line or end text (its swarm says it once)."""
+        milestones, notes, digest line or end text (its swarm says it once).
+
+        PER-394: a swarm's ``verifier`` and ``synthesis`` runs start at the swarm's integration
+        branch (``swarm/<G>/final``) and get a read-only token for the repo (the daemon reads
+        what they write from their worktree and does every push itself). The synthesis run is
+        the one exception to the thin guard: it works under ``runner.guard`` with the owner's
+        own setup and login, in ``dontAsk`` mode with only the file tools for its worktree and
+        ``artifact_tools`` (``swarm.artifact_tools``) allowed, and no swarm key."""
         self.conn = conn
         self.swarm: SwarmHooks | None = None
         self.swarm_key_secret = swarm_key_secret
+        self.artifact_tools = tuple(artifact_tools)  # PER-394: the synthesis run's connector
         self._member_of: dict[str, str] = {}  # PER-390: working members -> their swarm
         self.worker_models = tuple(worker_models)
         self.on_usage = on_usage
@@ -1626,7 +1670,9 @@ class ClaudeRunner:
         read the open web with ``bypassPermissions``; the thin guard and their narrow
         credentials are the wall), else ``runner.guard``."""
         run = runs.get(self.conn, code)
-        return "thin" if run is not None and run.swarm_id is not None else self.guard
+        if run is not None and run.swarm_id is not None and not _owner_setup(run):
+            return "thin"
+        return self.guard
 
     def _claude_argv(self) -> list[str] | None:
         """The ``claude`` a session runs (the test seam, or the install), or None."""
@@ -3300,7 +3346,7 @@ class ClaudeRunner:
             return await self._fail(run, f"the runner isn't set up ({e})", Redactor())
         member = run.swarm_id is not None  # PER-390: thin guard, so never the owner's login
         login = (
-            not member
+            (not member or _owner_setup(run))  # PER-394: the synthesis run has the owner's
             and not (secrets.claude_token or secrets.anthropic_key)
             and await self.login_ok()
         )
@@ -3316,7 +3362,7 @@ class ClaudeRunner:
         # research token and the swarm key are the only credentials it gets)
         if self.cfg.session_env and not member:
             scoped = await load_session_env(self.secrets, self.cfg.session_env)
-        swarm_key = await self._swarm_key() if member else None
+        swarm_key = await self._swarm_key() if member and run.role != "synthesis" else None
         w = _Work(task, ctx, secrets,
                   Redactor([*secrets.values(), *scoped.secrets(), *filter(None, [swarm_key])]),
                   local, scoped, swarm_key)  # fmt: skip
@@ -3419,6 +3465,7 @@ class ClaudeRunner:
                     run.code, run.repo, run.ask, github_token=token, fork=fork,
                     pr_head=run.pr_head, pr_base=run.base_branch if run.on_pr else None,
                     branch=None if run.swarm_id is None else swarm_branch(run.swarm_id, run.code),
+                    start_at=_start_at(run),
                 )  # fmt: skip
             if run.swarm_id is not None:  # PER-390: the swarm's folder, where it writes
                 where = p.workspace / self._swarm_folder(run)
@@ -3609,6 +3656,21 @@ class ClaudeRunner:
             "--permission-mode",
             "bypassPermissions",
         ]
+        if member and _owner_setup(run):
+            # PER-394: the owner's setup (its MCP servers and connectors load), but only the
+            # file tools for the worktree and the artifact tools: it reads untrusted text.
+            # The allow-list is the wall (--setting-sources doesn't stop the owner's MCP
+            # servers loading), so swarm.artifact_tools is owner config and must never name a
+            # tool that shares, sends or publishes.
+            argv[argv.index("bypassPermissions")] = "dontAsk"
+            if self._guard_for(run.code) != "thin":  # (thin sets its own below)
+                argv += ["--setting-sources", "project"]
+            argv += [
+                "--allowedTools",
+                ",".join([*SYNTHESIS_FILE_TOOLS, *self.artifact_tools]),
+                "--disallowedTools",
+                ",".join(SYNTHESIS_DENIED),
+            ]
         if self._guard_for(run.code) == "thin":
             # Project settings only and no MCP servers, and Claude Code's own sandbox off:
             # Seatbelt can't nest inside ours. With the guard off (GD-1) the owner's setup
@@ -3625,7 +3687,7 @@ class ClaudeRunner:
             "--append-system-prompt",
             self._prompt(run, p, local=local)
             # PER-390: a member never asks the owner (its prompt says so instead of asking)
-            + (swarm_prompts.SWARM_PROMPT if member else WORKER_PROMPT)
+            + (_member_prompt(run) if member else WORKER_PROMPT)
             + (RESTART_PROMPT if self.desk.self_ops is not None and not member else "")
             + (instructions.suffix() if instructions is not None else ""),
             "--max-turns",
@@ -3653,6 +3715,9 @@ class ClaudeRunner:
                 return SCRATCH_REVIEW_PROMPT.format(repos=_repo_list(repos))
             return SCRATCH_PROMPT
         repo = self._repo_of(run)
+        if _concluding(run):  # PER-394: it writes files in its worktree; Resonant pushes
+            return swarm_prompts.CONCLUDE_PLACE.format(repo=repo.slug,
+                                                       folder=self._swarm_folder(run))  # fmt: skip
         if run.swarm_id is not None:  # PER-390: its branch and the swarm's folder, no PR
             return swarm_prompts.MEMBER_PROMPT.format(
                 repo=repo.slug, branch=p.branch, base=p.base_branch, folder=self._swarm_folder(run)
@@ -5246,6 +5311,12 @@ class ClaudeRunner:
         if self.app is None:
             raise RunnerError("the runner isn't set up: runner.github_app isn't in the config")
         owner, name = None, repo.slug.partition("/")[2]
+        if _concluding(run):  # PER-394: it reads; the daemon pushes what it wrote
+            try:
+                minted = await self.app.mint_read(name, owner=repo.slug.partition("/")[0])
+            except GitHubAppError as e:
+                raise RunnerError(str(e)) from None
+            return self._remember(run.code, minted)
         if repo.mode == "fork":
             owner, _, name = (await self._fork_of(run, secrets)).partition("/")
         try:
@@ -6041,6 +6112,17 @@ class ClaudeRunner:
         """PER-390: the member's swarm's folder in the research repo (``swarms/<slug>/``)."""
         swarm = swarms_store.get(self.conn, run.swarm_id) if run.swarm_id else None
         return swarm_prompts.folder(swarm.slug if swarm is not None else "unknown")
+
+    async def publish_secrets(self) -> list[str]:
+        """PER-394: every secret value a swarm's published files must not hold: the runner's,
+        the swarm key and the configured session env (what can't be read is left out)."""
+        values: list[str] = []
+        with contextlib.suppress(SecretError):
+            values += (await load_runner_secrets(self.secrets, claude=False)).values()
+        if self.cfg.session_env:
+            values += (await load_session_env(self.secrets, self.cfg.session_env)).secrets()
+        key = await self._swarm_key()
+        return [*values, *filter(None, [key])]
 
     async def _swarm_key(self) -> str | None:
         """PER-390: the swarm-only API key (``swarm.api_key_secret``), or None."""

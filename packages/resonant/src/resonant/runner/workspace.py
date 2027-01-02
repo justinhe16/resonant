@@ -1116,6 +1116,74 @@ class Workspace:
         async with self.mirror_lock(repo_name):
             await self._refresh(repo_name, github_token)
 
+    # -- PER-394: a finished swarm's publish (swarm/conclude.py) --
+
+    def mirror_runner(self, repo_name: str) -> GitRunner:
+        """Git in a registered repo's bare mirror: the daemon's own, never a checkout."""
+        self._repo(repo_name)
+        return self._mirror_git(repo_name)
+
+    async def refresh_for(self, repo_name: str, secrets: RunnerSecrets) -> None:
+        """Bring the mirror up to date with the daemon's fetch token (its own, else an App
+        read token, else anonymous)."""
+        repo = self._repo(repo_name)
+        async with self._fetch_token(repo, secrets) as token, self.mirror_lock(repo_name):
+            await self._refresh(repo_name, token)
+
+    @contextlib.asynccontextmanager
+    async def _push_token(self, repo: Repo, secrets: RunnerSecrets) -> AsyncGenerator[str | None]:
+        """The daemon's token, else an App token with contents write (revoked on exit), else
+        None (a push that only a local remote accepts)."""
+        if secrets.github_token is not None or not await self.app_ready():
+            yield secrets.github_token
+            return
+        async with self._app_token(repo, {"contents": "write"}) as token:
+            yield token
+
+    async def push_mirror(
+        self, repo_name: str, refspecs: Sequence[str], secrets: RunnerSecrets
+    ) -> None:
+        """Push commits the daemon made in the mirror (``<sha>:refs/heads/<branch>``; a
+        leading ``+`` forces) to the repo. ``GitError`` when it fails or is refused (a moved
+        branch: the caller composes again)."""
+        repo = self._repo(repo_name)
+        for spec in refspecs:
+            sha, _, ref = spec.lstrip("+").partition(":")
+            if not (_SHA.fullmatch(sha) and ref.startswith("refs/heads/")
+                    and branch_ok(ref.removeprefix("refs/heads/"))):  # fmt: skip
+                raise RunnerError(f"bad refspec {spec!r}")
+        async with self._push_token(repo, secrets) as token, self.mirror_lock(repo_name):
+            await self._git(["-C", str(self.mirror_path(repo_name)), "push", "--porcelain",
+                             self._url_for(repo), *refspecs], token=token)  # fmt: skip
+
+    async def open_branch_pr(
+        self, repo_name: str, head: str, title: str, body: str, secrets: RunnerSecrets
+    ) -> str:
+        """A PR from the same-repo branch ``head`` onto the base (an open one is reused): its
+        URL. ``RunnerError`` when GitHub won't open it."""
+        repo = self._repo(repo_name)
+        if not branch_ok(head):
+            raise RunnerError(f"bad branch {head!r}")
+        app = (repo, {"contents": "read", "pull_requests": "write"})
+        listed = await self._gh(["pr", "list", "--repo", repo.slug, "--head", head, "--state",
+                                 "open", "--json", "url"], secrets, app=app)  # fmt: skip
+        if listed.returncode == 0:
+            try:
+                found: Any = json.loads(listed.stdout or b"[]")
+            except ValueError:
+                found = []
+            for item in cast(list[Any], found) if isinstance(found, list) else []:
+                url = cast(dict[str, Any], item).get("url") if isinstance(item, dict) else None
+                if isinstance(url, str) and _PR_URL.fullmatch(url):
+                    return url
+        made = await self._gh(["pr", "create", "--repo", repo.slug, "--head", head, "--base",
+                               repo.base, "--title", title, "--body", body], secrets,
+                              app=app)  # fmt: skip
+        m = _PR_URL.search(made.stdout.decode(errors="replace"))
+        if made.returncode != 0 or m is None:
+            raise RunnerError(f"opening the PR on {repo.slug} failed: {made.stderr[-120:]}")
+        return m[0]
+
     # -- prepare --
 
     async def repo_has_ci(
@@ -1342,6 +1410,7 @@ class Workspace:
         pr_head: str | None = None,
         pr_base: str | None = None,
         branch: str | None = None,
+        start_at: str | None = None,
     ) -> Prepared:
         """Make the run's places: the checkout (cloned on first use) fetched, a worktree on a
         new branch from ``origin/<base>`` with the checkout's local config linked in, and the
@@ -1371,7 +1440,9 @@ class Workspace:
         onto it (``push_branch``). It needs the mirror: never from the checkout.
 
         ``branch`` (PER-390): the run's own branch instead of ``resonant/<code>-…``: a swarm
-        member's ``swarm/<G>/<R>`` (:func:`swarm_branch_ok`)."""
+        member's ``swarm/<G>/<R>`` (:func:`swarm_branch_ok`). ``start_at`` (PER-394): the
+        worktree starts at this branch's head as the mirror has it (a swarm's verifier and
+        synthesis start at ``swarm/<G>/final``), still on its own ``branch``."""
         if not RUN_CODE.fullmatch(code):
             raise RunnerError(f"bad run code {code!r}")
         repo = self._repo(repo_name)
@@ -1380,6 +1451,9 @@ class Workspace:
         branch = branch or branch_name(code, ask)
         if pr_head is not None and (fork is not None or not branch_ok(pr_head)):
             raise RunnerError("a PR run works only on a same-repo branch")
+        if start_at is not None and (fork is not None or pr_head is not None
+                                     or not branch_ok(start_at)):  # fmt: skip
+            raise RunnerError(f"bad start branch {start_at!r}")
         worktree = self.worktree_path(repo.name, code)
         # The base comes through the daemon-only mirror: the token is only ever given to the
         # mirror's fetch (a checkout's http.* or credential config can't reach it), and the
@@ -1431,6 +1505,15 @@ class Workspace:
                     base_sha = out.decode().strip()
                     top = await mirror_git("ls-tree", "-z", "--name-only", base_sha)
                     tracked = [n for n in top.decode(errors="replace").split("\0") if n]
+                if start_at is not None:  # PER-394: from the swarm's integration branch
+                    try:
+                        out = await mirror_git("rev-parse", "--verify", "-q",
+                                               f"refs/heads/{start_at}^{{commit}}")  # fmt: skip
+                    except GitError:
+                        raise RunnerError(f"{start_at} isn't on {repo.slug}") from None
+                    base_sha = out.decode().strip()
+        if start_at is not None and not from_mirror:
+            raise RunnerError(f"{start_at} needs the mirror, and fetching it failed")
         async with self.checkout_lock(repo.name):
             # a fork's checkout is cloned from the (public) fork with no token
             checkout = await self.ensure_checkout(
@@ -1444,6 +1527,8 @@ class Workspace:
                 specs = [f"+refs/heads/{repo.base}:{tracking}"]
                 if pr_head is not None and pr_head != repo.base:
                     specs.append(f"+refs/heads/{pr_head}:refs/remotes/origin/{pr_head}")
+                if start_at is not None and start_at != repo.base:
+                    specs.append(f"+refs/heads/{start_at}:refs/remotes/origin/{start_at}")
                 try:  # tokenless, from the mirror, under the guard
                     await self._in_checkout(
                         checkout, "fetch", "-q", "--no-tags", "--no-write-fetch-head",

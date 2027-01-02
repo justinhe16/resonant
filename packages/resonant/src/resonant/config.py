@@ -556,6 +556,7 @@ SwarmArch = Literal["lead", "board", "independent", "tournament"]
 SWARM_AGENTS_MAX = 20  # PER-390: the hard ceiling on a swarm's agents (and member slots)
 # the Keychain name of a swarm-only API key (letters, digits, ``/._-``: like ``runner/...``)
 _SECRET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9/._-]{0,99}$")
+_TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,119}")  # PER-394: Artifact, mcp__x__create
 
 
 class SwarmConfig(_Section):
@@ -584,12 +585,23 @@ class SwarmConfig(_Section):
     # SWARM_API_KEY); None: members get none
     api_key_secret: str | None = None
     tick_s: float = Field(default=30.0, gt=0, le=600)  # how often caps and resets are checked
+    # PER-394: the artifact tools the swarm's synthesis run may call (its only connector; the
+    # owner's Claude setup supplies them). Empty: no artifacts, and the report says so.
+    artifact_tools: list[str] = Field(default_factory=lambda: ["Artifact"], max_length=10)
 
     @field_validator("explorer_model", "lead_model")
     @classmethod
     def _swarm_model(cls, v: str) -> str:
         if not _MODEL_NAME.match(v):
             raise ValueError(f"swarm model {v!r} isn't a model name")
+        return v
+
+    @field_validator("artifact_tools")
+    @classmethod
+    def _tool_names(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not _TOOL_NAME.fullmatch(name):
+                raise ValueError(f"swarm.artifact_tools: {name!r} isn't a tool name")
         return v
 
     @field_validator("api_key_secret")

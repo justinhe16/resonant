@@ -152,6 +152,7 @@ from resonant.runners.worker_requests import WorkerRequests
 from resonant.secret_expiry import SecretsHealth
 from resonant.secrets import SecretStore
 from resonant.store.db import utcnow
+from resonant.swarm.conclude import Concluder
 from resonant.swarm.engine import SwarmEngine
 from resonant.swarm.planner import ClaudePlanner
 from resonant.toolcore import ToolCore
@@ -626,6 +627,7 @@ def build_stack(
         worker_models=settings.claude.worker_models,  # PER-387: what start_run's model may be
         board=BoardLimits.of(settings.swarm.board),  # PER-388: the swarm board's limits
         swarm_key_secret=settings.swarm.api_key_secret,  # PER-390: member sessions only
+        artifact_tools=settings.swarm.artifact_tools,  # PER-394: the synthesis run's only ones
     )
     components.runners[claude.name] = claude
     loop.runners[claude.name] = claude
@@ -648,6 +650,13 @@ def build_stack(
         cancel_task=loop.cancel,
         wake_task=loop.wake,  # PER-391: the switch turned on wakes parked members at once
         timezone=settings.timezone,
+        # PER-394: verify, synthesize and publish a finished swarm, and its one report
+        concluder=Concluder(
+            conn,
+            cfg=settings.swarm,
+            runner=lambda: cast("ClaudeRunner | None", components.runners.get("claude")),
+            timezone=settings.timezone,
+        ),
     )
     claude.swarm = swarms
     claude.on_usage = swarms.on_usage

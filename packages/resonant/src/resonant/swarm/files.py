@@ -8,6 +8,7 @@ can say the file is too big without reading all of it).
 
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -38,6 +39,31 @@ def read_member_file(run: Run, rel: str, limit: int = FILE_MAX) -> str | None:
     except (OSError, RuntimeError, ValueError):
         return None
     return raw.decode("utf-8", errors="replace")
+
+
+def write_member_file(run: Run, rel: str, text: str) -> bool:
+    """PER-394: write ``text`` to ``rel`` under the run's worktree, never through a symlink
+    (no directory on the way, nor the file itself) and never outside it. False when it can't."""
+    if run.workspace is None:
+        return False
+    try:
+        root = Path(run.workspace).resolve(strict=True)
+        path = root / rel
+        parent = path.parent
+        for up in [parent, *parent.parents]:
+            if up == root:
+                break
+            if up.is_symlink():
+                return False
+        parent.mkdir(parents=True, exist_ok=True)
+        if not parent.resolve(strict=True).is_relative_to(root):
+            return False
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
 
 
 def readme_text(swarm: Swarm, tz: ZoneInfo, now: datetime) -> str:

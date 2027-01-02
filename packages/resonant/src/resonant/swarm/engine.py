@@ -15,10 +15,16 @@ Lifecycle: ``pending`` (made; its first step asks the lead model for the angles 
 members), ``running``, ``paused`` (``usage_reset``: a member hit a usage limit; every member
 parks, frees its slot, and resumes after the reset), ``concluding`` (a cap was hit:
 ``stop_reason`` names it and the members are stopped the way ``cancel_run`` stops a run, with
-reason ``swarm cap``), then ``done`` once no member is active: one code-built end line (until
-the synthesis ticket). ``cancelled`` by :meth:`cancel` (``/cancel G3``, ``cancel_swarm``, or
-its task cancelled). The swarm says two things: its start line (the tool's reply) and its
-end line; its members say nothing.
+reason ``swarm cap``), then ``done`` once no member is active and its conclude step has run
+(PER-394, ``swarm/conclude.py``: verify, synthesize, publish, report; without a concluder, one
+code-built end line). ``cancelled`` by :meth:`cancel` (``/cancel G3``, ``cancel_swarm``, or its
+task cancelled): its members stop, and the conclude step still publishes what exists and sends
+the report (code steps only; the swarm's task stays to drive it). The swarm says two things:
+its start line (the tool's reply) and its report; its members say nothing.
+
+PER-394, the reserve: with a concluder, explorers stop early (``caps.explore_hit``: a tenth of
+the token cap or 15 minutes of a time cap left) so the conclude step has budget; a member's
+own time is the swarm's time less that reserve.
 
 Plan state (the angles and each member's angle) is in kv ``swarm.plan:<code>``, so it
 survives a restart; failures are counted from the members' rows, never stored.
@@ -94,6 +100,7 @@ from resonant.swarm import archs, caps, files, prompts, switch
 from resonant.swarm import args as swarm_args
 from resonant.swarm.archs import Driven, MemberSpec, SwarmView
 from resonant.swarm.archs.independent import MAX_FAILS, failed
+from resonant.swarm.conclude import Concluder
 from resonant.swarm.planner import Planner, fallback_angles
 from resonant_sdk import Event
 
@@ -120,6 +127,7 @@ NOT_RUNNING = "The Claude runner isn't running, so swarms can't start."
 # on wakes it at once, ``set_allowed``)
 HOLD_S = 300.0
 POSTS_READ = 10_000  # PER-392: the board posts a driven architecture sees at most
+WRAP_UP_TICKS = 720  # PER-394: a cancelled swarm whose task is gone: ticks its wrap-up gets
 
 
 @dataclass(frozen=True)
@@ -219,6 +227,7 @@ class SwarmEngine:
         timezone: str = "UTC",
         clock: Callable[[], datetime] = utcnow,
         tick_s: float | None = None,
+        concluder: Concluder | None = None,
     ) -> None:
         self.conn = conn
         self.cfg = cfg
@@ -236,6 +245,7 @@ class SwarmEngine:
         self._stopping: set[str] = set()  # swarms with a stop in flight (from on_usage)
         self._task_checked: dict[str, float] = {}  # swarm -> when its task was last looked at
         self._background: set[asyncio.Task[Any]] = set()
+        self.concluder = concluder  # PER-394: None: a code-built end line, no reserve
 
     # -- starting ----------------------------------------------------------------------------
 
@@ -373,7 +383,7 @@ class SwarmEngine:
         await self.tick(swarm.code)
         await self._sweep(swarm.code)
         now = swarms_store.get(self.conn, swarm.code)
-        if now is None or not now.active:
+        if now is None or (not now.active and not self._wrapping(now.code)):
             return Done({"swarm": swarm.code, "state": None if now is None else now.state})
         return Wait("resource", dict(task.checkpoint),
                     self.clock() + timedelta(seconds=self.tick_s))  # fmt: skip
@@ -415,6 +425,9 @@ class SwarmEngine:
         members an architecture asks for, and finish a concluding swarm. Idempotent."""
         async with self._lock(code):
             swarm = swarms_store.get(self.conn, code)
+            if swarm is not None and swarm.state == "cancelled" and self._wrapping(code):
+                await self._maybe_finish(code)  # PER-394: a cancelled swarm's wrap-up
+                return
             if swarm is None or not swarm.active or swarm.state == "pending":
                 return
             if self._task_cancelled(swarm):
@@ -429,8 +442,8 @@ class SwarmEngine:
                 swarm = self._get(code)
             elif swarm.state == "paused":
                 wake = _at(self._load(code).wake)
-                past_end = caps.hit(swarm, caps.spent(swarm, swarms_store.members(self.conn, code)),
-                                    now) is not None  # fmt: skip
+                spent = caps.spent(swarm, swarms_store.members(self.conn, code))
+                past_end = self._cap(swarm, spent, now) is not None
                 if allowed and (wake is None or now >= wake) and not past_end:
                     self._resume(code)  # (past a cap: it concludes below, nobody woken)
                 else:  # PER-391: the switch names the pause while it is off
@@ -440,7 +453,7 @@ class SwarmEngine:
             # concludes once the switch is back on (PER-391)
             if swarm.state == "running" or (swarm.state == "paused" and allowed):
                 used = caps.spent(swarm, swarms_store.members(self.conn, code))
-                cap = caps.hit(swarm, used, now)
+                cap = self._cap(swarm, used, now)
                 if cap is not None:
                     self._parked.pop(code, None)
                     await self._stop_locked(swarm, cap)
@@ -463,7 +476,7 @@ class SwarmEngine:
             return
         extra = self._unaccrued(swarm, self.clock())
         used = caps.spent(swarm, swarms_store.members(self.conn, swarm.code), extra)
-        cap = caps.hit(swarm, used, self.clock())
+        cap = self._cap(swarm, used, self.clock())
         if cap is None and not self._task_cancelled(swarm):
             return
         self._stopping.add(swarm.code)
@@ -473,8 +486,9 @@ class SwarmEngine:
         """Whether a member's step may start now (``runners.claude.SwarmHooks``)."""
         assert run.swarm_id is not None
         swarm = swarms_store.get(self.conn, run.swarm_id)
-        if swarm is None or not swarm.active or swarm.state == "concluding":
-            return "stop"
+        concluding = self.concluder is not None and self.concluder.is_conclude_run(run)
+        if swarm is None or not swarm.active or (swarm.state == "concluding" and not concluding):
+            return "stop"  # (PER-394: a concluding swarm's verifier and synthesis go on)
         if self._task_cancelled(swarm):
             self._spawn(self.cancel(swarm.code))
             return "stop"
@@ -655,9 +669,14 @@ class SwarmEngine:
         with atomic(self.conn):
             swarms_store.set_state(self.conn, swarm.code, "cancelled", stop_reason="cancelled")
             audit(self.conn, "swarm.cancelled", swarm=swarm.code, by=by)
+        if self.concluder is not None:  # PER-394: it still publishes what exists
+            self.concluder.begin(swarm.code, cancelled=True)
         n = await self._stop_members(swarm.code, reason)
         task = task_store.get_task(self.conn, swarm.task_id) if swarm.task_id else None
-        if task is not None and task.status in ("queued", "waiting") and self._cancel_task:
+        if self.concluder is not None:
+            if task is None or task.status in ("cancelled", "done", "failed"):
+                self._spawn(self._wrap_up(swarm.code))  # no task left to drive it
+        elif task is not None and task.status in ("queued", "waiting") and self._cancel_task:
             self._cancel_task(task.id)  # never its running step: that is this call's caller
         self._parked.pop(swarm.code, None)
         return n
@@ -683,6 +702,8 @@ class SwarmEngine:
             if not swarms_store.set_state(self.conn, swarm.code, "concluding", stop_reason=why):
                 return
             audit(self.conn, "swarm.cap", swarm=swarm.code, cap=why)
+        if self.concluder is not None:
+            self.concluder.begin(swarm.code)
         await self._stop_members(swarm.code, CAP_REASON)
 
     async def _stop_members(self, code: str, reason: str) -> int:
@@ -700,16 +721,41 @@ class SwarmEngine:
         return n
 
     async def _maybe_finish(self, code: str) -> None:
-        """A concluding swarm with no active member is done: its one end line."""
+        """A concluding swarm with no active member is done: its one end line. PER-394: with
+        a concluder, once no explorer is active its conclude step goes on (the verifier and
+        the synthesis are members too), and its report is the end text; a cancelled swarm's
+        wrap-up sends its report the same way."""
         swarm = swarms_store.get(self.conn, code)
-        if swarm is None or swarm.state != "concluding":
+        if swarm is None:
+            return
+        wrapping = swarm.state == "cancelled" and self._wrapping(code)
+        if swarm.state != "concluding" and not wrapping:
             return
         members = swarms_store.members(self.conn, code)
-        if any(m.active for m in members):
+        if self.concluder is None:
+            if not any(m.active for m in members):
+                await self._end(code, "done", swarm.stop_reason)
             return
-        await self._end(code, "done", swarm.stop_reason)
+        if any(m.active and not self.concluder.is_conclude_run(m) for m in members):
+            return
+        text = await self.concluder.advance(swarm)
+        if text is None:
+            return
+        if wrapping:
+            await self._say(swarm, text)
+        else:
+            await self._end(code, "done", swarm.stop_reason, text=text)
 
-    async def _end(self, code: str, state: Literal["done", "failed"], why: str | None) -> None:
+    async def _end(
+        self,
+        code: str,
+        state: Literal["done", "failed"],
+        why: str | None,
+        *,
+        text: str | None = None,
+    ) -> None:
+        """The swarm's end: its row, its audit line and one text (``text``: PER-394's report;
+        else the start failure or the code-built end line)."""
         swarm = self._get(code)
         members = swarms_store.members(self.conn, code)
         used = caps.spent(swarm, members)
@@ -724,18 +770,40 @@ class SwarmEngine:
             audit(self.conn, f"swarm.{state}", swarm=code, reason=why, members=len(members),
                   tokens=used.tokens)  # fmt: skip
         self._parked.pop(code, None)
-        if state == "failed":
+        if text is None and state == "failed":
             text = f"{code} couldn't start: {prompts.clip(why or 'no member started', 200)}."
-        else:
+        elif text is None:
             text = prompts.end_line(code, why, len(members), used.tokens, used.usd,
                                     used.seconds, notes)  # fmt: skip
+        await self._say(swarm, text)
+
+    async def _say(self, swarm: Swarm, text: str) -> None:
+        """The swarm's end text, once (its dedupe key), in the thread it was asked in."""
         thread = thread_of(swarm.channel_ref, to=swarm.principal)
         try:
             await self.channel.send(swarm.principal, text, thread=thread,
-                                    dedupe_key=f"swarm:{code}:end")  # fmt: skip
+                                    dedupe_key=f"swarm:{swarm.code}:end")  # fmt: skip
         except ChannelError as e:
-            log.warning("swarm end line not sent", extra={"swarm": code,
+            log.warning("swarm end line not sent", extra={"swarm": swarm.code,
                                                           "error": type(e).__name__})  # fmt: skip
+
+    def _wrapping(self, code: str) -> bool:
+        """PER-394: the swarm's conclude step began and hasn't sent its report."""
+        return self.concluder is not None and self.concluder.pending(code)
+
+    async def _wrap_up(self, code: str) -> None:
+        """PER-394: a cancelled swarm whose task is gone: tick its wrap-up until it reports."""
+        for _ in range(WRAP_UP_TICKS):
+            await asyncio.sleep(self.tick_s)
+            await self.tick(code)
+            if not self._wrapping(code):
+                return
+
+    def _cap(self, swarm: Swarm, used: caps.Spent, now: datetime) -> caps.Cap | None:
+        """The cap that stops the explorers: with a concluder, at its reserve (PER-394)."""
+        if self.concluder is not None:
+            return caps.explore_hit(swarm, used, now)
+        return caps.hit(swarm, used, now)
 
     # -- members -----------------------------------------------------------------------------
 
@@ -786,7 +854,9 @@ class SwarmEngine:
         if runner is None:
             return None, NOT_RUNNING
         members = swarms_store.members(self.conn, swarm.code)
-        left = caps.remaining_s(swarm, caps.spent(swarm, members), self.clock())
+        used = caps.spent(swarm, members)
+        left = (caps.remaining_s(swarm, used, self.clock()) if self.concluder is None
+                else caps.reserve_left_s(swarm, used, self.clock()))  # fmt: skip
         if left is not None and left < caps.MIN_MEMBER_S:
             return None, None
         seconds = left

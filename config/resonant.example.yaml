@@ -148,6 +148,9 @@ pulse:
 #   api_key_secret: null                # a Keychain name; its value is SWARM_API_KEY in
 #                                       #   member sessions only
 #   tick_s: 30                          # how often caps and resets are checked
+#   artifact_tools: [Artifact]          # PER-394: the only tools (with its worktree's
+#                                       #   files) the swarm's synthesis run may call, from
+#                                       #   the owner's Claude setup; [] skips the artifacts
 #   board:
 #     body_max: 4000                    # characters in one post
 #     posts_per_hour: 60                # one run's posts in the last hour
