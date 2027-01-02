@@ -50,6 +50,25 @@ afterEach(() => {
 });
 
 describe("instances on the local page", () => {
+  it("PER-393: the swarm switch works on this daemon's page and is read-only on another's", async () => {
+    const u = user();
+    const teamSnap = clone(local, { instance: { name: "team", display_name: "Team" } });
+    stubFetch({
+      "./config.json": json({ source: "local" }),
+      "/api/instances": json(BOTH),
+      "/api/dashboard": json(local),
+      "/api/instances/team/dashboard": json(teamSnap),
+    });
+    render(<App />);
+    await ready();
+    const sw = () => screen.getByRole("switch", { name: "Allow swarm research" });
+    await waitFor(() => expect(within(screen.getByTestId("instance-switcher")).getByRole("button", { name: "Team" })).toBeInTheDocument());
+    expect(sw()).toBeEnabled();
+    await u.click(within(await switcher()).getByRole("button", { name: "Team" }));
+    await waitFor(() => expect(sw()).toBeDisabled());
+    expect(sw()).toHaveAccessibleDescription("Change this by text (/swarm on|off) or on that instance's own page");
+  });
+
   it("without other instances the page is what it was, with no switcher", async () => {
     // An older daemon (no /api/instances) and one that lists only itself render the same page.
     stubFetch({ "./config.json": json({ source: "local" }), "/api/dashboard": json(local) });

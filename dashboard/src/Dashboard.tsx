@@ -12,6 +12,7 @@ import type { DayLoader } from "@/lib/panelDays";
 import { useHashRoute } from "@/lib/route";
 import { channelName, staleness, worstHealth } from "@/lib/snapshot";
 import { duration, relative } from "@/lib/time";
+import type { SwarmWriter } from "@/lib/swarm";
 import { useTheme } from "@/lib/theme";
 import { healthTone } from "@/lib/tone";
 import { cn } from "@/lib/utils";
@@ -23,6 +24,7 @@ import { Pulse } from "@/sections/Pulse";
 import { RegisteredJobs } from "@/sections/RegisteredJobs";
 import { Rules } from "@/sections/Rules";
 import { Slack } from "@/sections/Slack";
+import { Swarms } from "@/sections/Swarms";
 import { Credentials, SystemStatus } from "@/sections/SystemStatus";
 import { WaitingOnYou } from "@/sections/WaitingOnYou";
 import { ActiveRuns, ActiveTasks, RecentRuns, Slots, Tasks } from "@/sections/Work";
@@ -48,6 +50,8 @@ export function Dashboard({
   name,
   switcher,
   peers,
+  swarmWriter,
+  swarmHint,
 }: {
   load: Loader;
   loadDay?: DayLoader;
@@ -59,6 +63,11 @@ export function Dashboard({
   /** PER-315: every instance in switcher order, for the credentials card; `snap` undefined is
    * the one shown here (its own snapshot), null one not read yet. Absent: just this one. */
   peers?: { name: string; snap: Snapshot | null | undefined }[];
+  /** PER-393: turns swarm research on or off; only the local page of the daemon serving it
+   * has one, so the remote page (and another instance's) shows the switch read-only. */
+  swarmWriter?: SwarmWriter;
+  /** PER-393: what the read-only switch says instead */
+  swarmHint?: string;
 }) {
   const { snapshot: snap, error, loading, refresh } = usePolling(load);
   const now = useNow();
@@ -198,6 +207,18 @@ export function Dashboard({
               {credentials.length > 0 && guard(<Credentials groups={credentials} now={now} />)}
               {snap.channels?.slack && guard(<Slack slack={snap.channels.slack} now={now} />)}
               {guard(<Slots snap={snap} />)}
+              {/* PER-393: a daemon from before PER-391 sends no swarm block: no section. */}
+              {snap.swarm &&
+                guard(
+                  <Swarms
+                    block={snap.swarm}
+                    now={now}
+                    takenAt={snap.taken_at}
+                    write={swarmWriter}
+                    readOnlyHint={swarmHint}
+                    onChanged={refresh}
+                  />,
+                )}
               {guard(<ActiveRuns snap={snap} now={now} />)}
               {guard(<ActiveTasks snap={snap} />)}
             </div>

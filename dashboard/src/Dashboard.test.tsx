@@ -89,7 +89,7 @@ describe("Dashboard, local tier", () => {
     localStorage.clear(); // a fresh load
     mount(local);
     await ready();
-    expect(headings("column-left")).toEqual(["Slots", "Active runs (2 of 2)", "Active tasks"]);
+    expect(headings("column-left")).toEqual(["Slots", "Research swarms (2 active)", "Active runs (2 of 2)", "Active tasks"]);
     expect(headings("column-right")).toEqual(HEADS);
     // The status card's headline is the page's one h1.
     expect(within(screen.getByTestId("column-left")).getByRole("heading", { level: 1 })).toBeInTheDocument();
