@@ -52,7 +52,12 @@ calls ``resonant note`` for up to S seconds until a reply carries an owner messa
 is noted in ``<run>/tmp/cli.json`` (argv, exit code, output). ``--check-flag F`` (repeatable)
 adds a flag such as ``--irreversible`` to the ``check`` call. ``--board-map JSON`` (PER-388)
 runs ``resonant board …`` calls (``{"<text in the prompt>": [["post", "--kind", "result",
-"…"], ["read"]]}``). ``--request "EXT.TOOL k=v …"``
+"…"], ["read"]]}``). ``--turn-map JSON`` (PER-392) acts out any turn, first or resumed,
+whose message holds a key, instead of the scenario: ``{"<text>": {"board": [[argv], ...],
+"files": {"<path>": "<text>"}, "fail": "error"|"maxturns"|"hang", "answer": "..."}}`` (the
+first key found wins): its ``resonant board`` calls, then its files (a path ``{plan}`` is the
+``swarms/…/round-<n>.json`` the message names), committed with a file of its own and pushed,
+then ``answer`` as the result. ``--request "EXT.TOOL k=v …"``
 (repeatable) runs ``resonant request`` with those ``--arg`` pairs (no result yet, exit 3: the
 turn ends with ``Waiting for the approver.``; any other failure: ``Didn't: …``).
 
@@ -74,6 +79,7 @@ import json
 import os
 import signal
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -214,6 +220,7 @@ ap.add_argument("--check")
 ap.add_argument("--check-flag", action="append", default=[])
 ap.add_argument("--request", action="append", default=[])  # "ext.tool k=v ..." (PER-296)
 ap.add_argument("--board-map")  # PER-388: JSON {"<text in the prompt>": [["post", ...], ...]}
+ap.add_argument("--turn-map")  # PER-392: JSON {"<text in the turn>": {board, files, fail, answer}}
 ap.add_argument("--job-note")  # PER-302: `resonant job-note '<json>'` after the requests
 ap.add_argument("--guard-probe")
 ap.add_argument("--wait-message", type=float, default=0.0)
@@ -590,11 +597,56 @@ def first_steps() -> bool:
     return True
 
 
+PLAN_PATH = re.compile(r"(swarms/[^\s\"']+?/plan/(?:sublead-\d+/)?round-\d+\.json)")
+
+
+def turn_entry() -> dict[str, Any] | None:
+    """PER-392: the ``--turn-map`` entry for this turn's message, if any."""
+    if not args.turn_map:
+        return None
+    for needle, entry in json.loads(args.turn_map).items():
+        if needle in prompt:
+            return entry
+    return None
+
+
+def turn_work(entry: dict[str, Any]) -> bool:
+    """PER-392: one scripted turn (``--turn-map``)."""
+    append("turn-map.json", {"pid": os.getpid(), "prompt": prompt})
+    for argv in entry.get("board") or []:
+        cli("board", *argv)
+    fail = entry.get("fail")
+    if fail == "hang":
+        time.sleep(3600)
+        sys.exit(0)
+    if fail in ("error", "maxturns"):
+        subtype = "error_max_turns" if fail == "maxturns" else "error_during_execution"
+        emit({"type": "result", "subtype": subtype, "is_error": True, "result": "boom",
+              "session_id": session})  # fmt: skip
+        sys.exit(1)
+    if entry.get("sleep"):
+        time.sleep(float(entry["sleep"]))
+    files = {f"turn-{os.getpid()}.txt": f"a turn of {session}\n"}
+    for path, text in (entry.get("files") or {}).items():
+        if path == "{plan}":
+            found = PLAN_PATH.search(prompt)
+            if found is None:
+                continue
+            path = found.group(1)
+        files[path] = text
+    commit(files, "Work")
+    deliver()
+    result(entry.get("answer") or "Did the work.")
+    return True
+
+
 def work(resumed: bool) -> bool:
     """One turn of the scenario, ending with its result (or the process). False: the turn
     ended before the work (a denied check, a question with no answer yet)."""
     if not resumed and not first_steps():
         return False
+    if (entry := turn_entry()) is not None:
+        return turn_work(entry)
     metered_turns()
     if scenario in ("hang", "stubborn") or (scenario == "hang_then_ok" and not resumed):
         time.sleep(3600)

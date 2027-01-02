@@ -25,6 +25,7 @@ from typing import Literal
 from resonant.runners.metering import Usage
 from resonant.store.runs import Run
 from resonant.store.swarms import Swarm
+from resonant.swarm.archs import Budget
 
 Cap = Literal["time", "until", "tokens", "usd"]
 FREE_FOR_RUNS = 2  # worker slots a swarm never takes
@@ -95,3 +96,23 @@ def admit(swarm: str, working: Mapping[str, int], waiting: Collection[str], slot
     wanting = len(others | {swarm})
     share = max(1, slots // wanting)
     return working.get(swarm, 0) < share
+
+
+def budget(swarm: Swarm, used: Spent, now: datetime) -> Budget:
+    """PER-392: what the swarm has left of each cap, and the smallest share left of any
+    (an ``until`` swarm's share is of the time from its start to its end)."""
+    shares: list[float] = []
+    if swarm.max_seconds:
+        shares.append((swarm.max_seconds - used.seconds) / swarm.max_seconds)
+    if swarm.stop_at is not None:
+        total = (swarm.stop_at - (swarm.started_at or swarm.created_at)).total_seconds()
+        if total > 0:
+            shares.append((swarm.stop_at - now).total_seconds() / total)
+    tokens = None if swarm.max_tokens is None else swarm.max_tokens - used.tokens
+    if swarm.max_tokens:
+        shares.append((swarm.max_tokens - used.tokens) / swarm.max_tokens)
+    usd = None if swarm.max_usd is None else swarm.max_usd - used.usd
+    if swarm.max_usd:
+        shares.append((swarm.max_usd - used.usd) / swarm.max_usd)
+    fraction = None if not shares else max(0.0, min(shares))
+    return Budget(remaining_s(swarm, used, now), tokens, usd, fraction)

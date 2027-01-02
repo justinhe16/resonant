@@ -565,7 +565,7 @@ class SwarmConfig(_Section):
 
     board: SwarmBoardConfig = Field(default_factory=SwarmBoardConfig)
     enabled: bool = False  # off: start_swarm answers started: false and how to turn it on
-    # ``lead`` falls back to ``independent`` until the architectures ticket lands
+    # PER-392: ``lead`` (a lead plans rounds), ``board`` (no leader) or ``independent``
     default_arch: SwarmArch = "lead"
     default_agents: int = Field(default=4, ge=1, le=SWARM_AGENTS_MAX)
     default_minutes: int = Field(default=240, ge=1, le=7 * 24 * 60)

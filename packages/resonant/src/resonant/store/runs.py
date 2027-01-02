@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
@@ -491,20 +491,30 @@ def finish(
         )
 
 
-def reopen(conn: sqlite3.Connection, code: str, *, max_seconds: int, resume_prompt: str) -> bool:
+def reopen(
+    conn: sqlite3.Connection,
+    code: str,
+    *,
+    max_seconds: int,
+    resume_prompt: str,
+    ended: Collection[Status] = ("failed",),
+) -> bool:
     """PER-344: a failed run goes back to ``queued`` at step ``session``, to resume its Claude
     session in the same worktree (``ClaudeRunner.continue_run``; the caller then gives it a
     new task). Its failure and end are cleared, ``max_seconds`` is its new time budget (the
     time used plus a fresh one) and ``resume_prompt`` the first turn's prompt (resent after a
     crash, like any turn's). The code, session id, branch and counters stay. False when the
-    run isn't ``failed``: a second continue, or a run that ended otherwise, never reopens it."""
+    run isn't ``failed``: a second continue, or a run that ended otherwise, never reopens it.
+    ``ended`` (PER-392): the statuses it may be reopened from (a swarm member's next turn
+    also reopens a ``done`` one, ``ClaudeRunner.resume_member``)."""
     sql = (
         "UPDATE runs SET status = 'queued', step = 'session', failure = NULL, ended_at = NULL,"
         " exit_code = NULL, pgid = NULL, leader_pid = NULL, leader_started_at = NULL,"
         " wait_reason = NULL, waiting_since = NULL, max_seconds = ?, resume_prompt = ?,"
-        " updated_at = ? WHERE code = ? AND status = 'failed'"
+        " updated_at = ? WHERE code = ? AND status IN (SELECT value FROM json_each(?))"
     )
-    return conn.execute(sql, (max_seconds, resume_prompt, now_iso(), code)).rowcount == 1
+    params = (max_seconds, resume_prompt, now_iso(), code, json.dumps(list(ended)))
+    return conn.execute(sql, params).rowcount == 1
 
 
 def move(

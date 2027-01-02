@@ -285,6 +285,7 @@ from resonant.store import tasks as task_store
 from resonant.store.audit import audit
 from resonant.store.db import atomic, iso, kv_set, transaction, utcnow
 from resonant.store.runs import Role, Run
+from resonant.swarm import files as swarm_files
 from resonant.swarm import prompts as swarm_prompts
 from resonant.trust import merge_decision
 from resonant_sdk import Event
@@ -347,6 +348,7 @@ PUSH_WHY_MAX = 160  # git's reason for a refused push, in the failure (PER-355)
 # stopped by one keeps its work and can be continued (``continue_run``). The cache cap and the
 # turn and dollar limits aren't among them: a fresh session would hit the same wall.
 TIMED_OUT = "timed out at "
+TURN_LIMIT = "Claude hit the turn limit"  # PER-392: a swarm member resumes after it
 DISK_CAP = "used over "
 DISK_CAP_TAIL = " folder cap"
 LOW_DISK = "the disk is nearly full"
@@ -2567,6 +2569,60 @@ class ClaudeRunner:
             await self._point_to_new_thread(run, n)
         return Continued(run.code, run.repo, why, max(1, self.max_session_s // 60))
 
+    async def resume_member(
+        self, code: str, prompt: str, *, max_seconds: int | None = None
+    ) -> Started | Refused:
+        """PER-392: a swarm member's next turn, when its swarm's engine says so: a member that
+        ended (done, or stopped by its time or turn limit: ``--max-turns`` ends a turn, not a
+        run) goes back to ``queued`` with the same run code, Claude session (``--resume``),
+        worktree and branch, ``prompt`` as its next turn's message (``resume_prompt``; it
+        starts with ``swarm_prompts.RESUME_HEAD``, so it is sent as it is) and ``max_seconds``
+        more time (None: ``runner.max_minutes``), under a new task. Nothing is texted.
+
+        Refuses, with a sentence, when Resonant is paused, the run isn't a swarm member, is
+        still going, was cancelled or failed another way, or its worktree is gone."""
+        if self._paused():
+            return Refused("Resonant is paused. /resume first.")
+        run = runs.get(self.conn, code)
+        if run is None or run.swarm_id is None:
+            return Refused(f"No swarm member {code}.")
+        if run.active:
+            return Refused(f"{run.code} is still going ({run.status}).")
+        failure = run.failure or ""
+        if run.status != "done" and not (
+            run.status == "failed" and failure.startswith((TIMED_OUT, TURN_LIMIT))
+        ):
+            return Refused(f"{run.code} ended {run.status.replace('_', ' ')}; it can't resume.")
+        task = task_store.get_task(self.conn, run.task_id) if run.task_id else None
+        if task is not None and task.status in ("queued", "running", "waiting"):
+            return Refused(f"{run.code} is still wrapping up; try again in a moment.")
+        if not await asyncio.to_thread(self._work_kept, run):
+            return Refused(f"{run.code}'s work is gone (its worktree was cleaned up).")
+        budget = int(run.session_seconds) + (max_seconds or self.max_session_s)
+        with atomic(self.conn):
+            if not runs.reopen(self.conn, run.code, max_seconds=budget, resume_prompt=prompt,
+                               ended=("done", "failed")):  # fmt: skip
+                return Refused(f"{run.code} isn't ended any more.")
+        spec = NewTask(
+            kind=TASK_KIND,
+            runner=RUNNER_NAME,
+            priority=PRIORITY_OWNER,
+            principal=run.principal,
+            checkpoint={"run": run.code, "title": f"resume {run.code} · swarm {run.swarm_id}"},
+        )
+        try:
+            task_id = self._create_task(spec)
+        except Exception:  # as it was: ended, resumable again
+            with atomic(self.conn):
+                runs.finish(self.conn, run.code, run.status, failure=run.failure, step="reply",
+                            max_seconds=run.max_seconds)  # fmt: skip
+            raise
+        with atomic(self.conn):
+            runs.update(self.conn, run.code, task_id=task_id)
+            audit(self.conn, "run.member_resumed", run=run.code, task_id=task_id,
+                  swarm=run.swarm_id)  # fmt: skip
+        return Started(run.code, run.repo, max(1, (max_seconds or self.max_session_s) // 60))
+
     async def _point_to_new_thread(self, before: Run, n: int) -> None:
         """PER-351: a run continued from another thread leaves its old thread one pointer,
         sent as it was addressed before the move (``before``). Nothing when it had no thread
@@ -3362,6 +3418,10 @@ class ClaudeRunner:
             if run.swarm_id is not None:  # PER-390: the swarm's folder, where it writes
                 where = p.workspace / self._swarm_folder(run)
                 await asyncio.to_thread(where.mkdir, parents=True, exist_ok=True)
+                swarm = swarms_store.get(self.conn, run.swarm_id)  # on the loop's thread
+                if swarm is not None:  # PER-392: arch, caps and roles, at the start
+                    text = swarm_files.readme_text(swarm, self.tz, swarm.created_at)
+                    await asyncio.to_thread(self._swarm_readme, run.code, where, text)
         runs.update(
             self.conn,
             run.code,
@@ -3741,6 +3801,8 @@ class ClaudeRunner:
             return f"{saved}\n\nCarry on with the task."
         if saved and saved.startswith(CONTINUE_HEAD):  # PER-344: a continued run's first turn
             return saved
+        if saved and run.swarm_id is not None and saved.startswith(swarm_prompts.RESUME_HEAD):
+            return saved  # PER-392: a resumed swarm member's next turn, as its engine wrote it
         if run.scratch:
             prompt = SCRATCH_RESUME_PROMPT
         else:
@@ -4245,7 +4307,7 @@ class ClaudeRunner:
             )
         subtype = str(result.get("subtype") or "")
         if subtype == "error_max_turns":
-            return await self._fail(run, f"Claude hit the turn limit {keep}", w.redactor)
+            return await self._fail(run, f"{TURN_LIMIT} {keep}", w.redactor)
         if subtype == "error_max_budget_usd":
             budget = f"${run.max_budget_usd:g}" if run.max_budget_usd else "dollar"
             return await self._fail(run, f"Claude hit the {budget} budget {keep}", w.redactor)
@@ -5950,6 +6012,18 @@ class ClaudeRunner:
             await self.swarm.on_member_end(run)
         except Exception:
             log.exception("swarm end hook failed", extra={"run": run.code})
+
+    @staticmethod
+    def _swarm_readme(code: str, where: Path, text: str) -> None:
+        """PER-392: the swarm's ``README.md`` in the member's folder, unless one is there
+        already (from the base branch, or a kept worktree). Off the loop's thread: no store."""
+        path = where / swarm_files.README
+        if path.exists() or path.is_symlink():
+            return
+        try:
+            path.write_text(text)
+        except OSError as e:
+            log.warning("swarm readme not written", extra={"run": code, "error": str(e)})
 
     def _swarm_folder(self, run: Run) -> str:
         """PER-390: the member's swarm's folder in the research repo (``swarms/<slug>/``)."""

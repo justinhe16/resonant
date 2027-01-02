@@ -132,8 +132,8 @@ pulse:
 # new ones, `/swarm on` resumes them, `/swarm status` shows them. Defaults shown commented out:
 # swarm:
 #   enabled: false                      # true to allow swarms; off, start_swarm says how
-#   default_arch: lead                  # lead | board | independent | tournament (only
-#                                       #   independent so far; lead falls back to it)
+#   default_arch: lead                  # lead | board | independent (tournament: not
+#                                       #   yet; it falls back to independent)
 #   default_agents: 4
 #   default_minutes: 240                # only when neither for= nor until= is given
 #   default_tokens: 400000000
