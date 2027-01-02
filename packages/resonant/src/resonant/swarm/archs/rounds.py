@@ -1,7 +1,8 @@
 """The ``lead`` architecture's round plans and fan-out (PER-392). Pure.
 
 A coordinator (the lead, or a sub-lead) ends each planning turn with a plan file,
-``swarms/<slug>/plan/round-<n>.json`` (a sub-lead's under ``plan/sublead-<k>/``)::
+``swarms/<slug>/plan/round-<n>.json`` (a sub-lead's under ``plan/sublead-<k>/``, and from its
+second brief on under ``plan/sublead-<k>/brief-<b>/``)::
 
     {"round": 2, "assignments": [{"objective": "...", "boundaries": "...",
                                   "output": "...", "budget_minutes": 30}]}
@@ -56,9 +57,16 @@ class Plan:
     reason: str = ""
 
 
-def plan_path(folder: str, coordinator: int, n: int, layout: Layout) -> str:
-    """Where coordinator ``coordinator`` writes round ``n``'s plan, under the swarm's folder."""
-    sub = "" if coordinator == LEAD else f"sublead-{layout.subleads.index(coordinator) + 1}/"
+def plan_path(folder: str, coordinator: int, n: int, layout: Layout, brief: int = 1) -> str:
+    """Where coordinator ``coordinator`` writes round ``n``'s plan, under the swarm's folder.
+    PER-398: a sub-lead briefed again (``brief`` 2 on) resumes in the same worktree, where its
+    last brief's ``round-1.json`` is still there: each later brief has its own folder, so an
+    old plan is never read as the new one."""
+    if coordinator == LEAD:
+        return f"{folder}plan/round-{n}.json"
+    sub = f"sublead-{layout.subleads.index(coordinator) + 1}/"
+    if brief > 1:
+        sub += f"brief-{brief}/"
     return f"{folder}plan/{sub}round-{n}.json"
 
 

@@ -354,6 +354,8 @@ def cancel_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
 
 # PER-390: ``/swarm`` options, each a ``key=value`` word anywhere in the text
 _SWARM_OPT = re.compile(r"(arch|agents|for|until|tokens|usd)=(\S+)", re.IGNORECASE)
+_SWITCH_WORD_END = re.compile(r"[^\w-]+$")  # ``off,`` and ``on:`` are ``off`` and ``on``
+SWITCH_GOAL_MIN_WORDS = 4  # PER-398: ``/swarm on <goal>`` is a goal from this many words
 
 
 def swarm_args_of(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
@@ -395,6 +397,18 @@ def swarm_args_of(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
     text = " ".join(goal)
     if not text:
         raise UsageError("say what the swarm should work on")
+    # PER-398: a goal that opens with a switch word is never taken for the switch's opposite.
+    # ``off``/``pause`` never start a swarm (``/swarm off,`` lands here, not on the sub); ``on``
+    # and ``status`` start one only with a real goal after them (more than 3 words in all)
+    first = _SWITCH_WORD_END.sub("", goal[0].lower()).removeprefix("/")
+    if first in ("off", "pause"):
+        raise UsageError("to pause swarm research, /swarm off", usage="/swarm off")
+    if first in ("on", "status") and len(goal) < SWITCH_GOAL_MIN_WORDS:
+        raise UsageError(
+            f"/swarm {first} takes nothing after it; a goal that starts with {first!r} "
+            f"needs at least {SWITCH_GOAL_MIN_WORDS} words",
+            usage=f"/swarm {first}",
+        )
     args["goal"] = _text(text, GOAL_MAX)
     return args
 
@@ -429,7 +443,8 @@ class Sub:
     # (``/repo ci blog merge`` is ``merge_ci_pr``). The word is code's, like ``word``.
     alt: tuple[str, str] | None = None
     # PER-391: the sub only when it is the whole text (``/swarm on``); with more after it the
-    # command's own parser gets everything (``/swarm on caching strategies`` is a goal)
+    # command's own parser gets everything (``/swarm on caching strategies for agents`` is a
+    # goal; PER-398: the parser refuses a short one)
     alone: bool = False
 
     def tool_for(self, rest: str) -> str | None:
@@ -697,8 +712,10 @@ COMMANDS: tuple[Command, ...] = (
         owner_only=True,
         staff=True,
     ),
-    # PER-391: ``on``, ``off`` and ``status`` are the allow-swarm switch only as the whole text;
-    # ``/swarm on caching strategies`` or ``/swarm status pages for X`` start a swarm on that goal
+    # PER-391: ``on`` and ``status`` are the allow-swarm switch only as the whole text;
+    # ``/swarm on caching strategies for agents`` or ``/swarm status pages for X`` start a swarm
+    # on that goal (PER-398: at least 4 words; a shorter one is a usage error). PER-398: ``off``
+    # and ``pause`` are the off switch with anything after them: never a goal (the unsafe way)
     Command(
         "/swarm",
         "/swarm <goal> [arch=...] [agents=N] [for=4h] [until=08:00] [tokens=400M] [usd=10]",
@@ -711,7 +728,8 @@ COMMANDS: tuple[Command, ...] = (
         staff=True,
         subs=(
             Sub("on", "set_swarm_allowed", swarm_on_args, usage="/swarm on", alone=True),
-            Sub("off", "set_swarm_allowed", swarm_off_args, usage="/swarm off", alone=True),
+            Sub("off", "set_swarm_allowed", swarm_off_args, usage="/swarm off"),
+            Sub("pause", "set_swarm_allowed", swarm_off_args, usage="/swarm off"),
             Sub("status", "list_swarms", usage="/swarm status", alone=True),
         ),
     ),

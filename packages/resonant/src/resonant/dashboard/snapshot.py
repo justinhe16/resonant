@@ -985,7 +985,9 @@ class SwarmPost(_Model):
 
 class SwarmItem(_Model):
     """PER-391: one research swarm, its caps and what it has used. ``outside`` lists
-    ``last_posts`` when it has any (its members wrote them)."""
+    ``last_posts`` when it has any (its members wrote them); PER-398: ``goal`` (and
+    ``stop_reason``) when the swarm was asked for after outside text or by someone other than
+    the owner, and ``stop_reason`` when it quotes a member."""
 
     code: Txt16
     goal: Txt300
@@ -1981,7 +1983,7 @@ def build_snapshot(
         jobs=_registered_jobs(conn, ctx, t),
         channels=_channels(slack),
         secrets=_secrets(conn, settings, secret_facts, now, t),
-        swarm=swarm_block(conn, settings, t),
+        swarm=swarm_block(conn, settings, t, owner),
     )
 
 
@@ -2061,10 +2063,32 @@ def _tokens(r: runs.Run) -> int:
                                 r.tokens_cache_write))  # fmt: skip
 
 
-def swarm_item(conn: sqlite3.Connection, s: swarm_store.Swarm, t: _Text) -> SwarmItem:
-    """PER-391: one swarm as the dashboard shows it (and ``POST /api/swarm/allowed`` answers)."""
+def _swarm_outside(
+    conn: sqlite3.Connection, s: swarm_store.Swarm, owner: str | None
+) -> tuple[bool, bool]:
+    """PER-398: whether a swarm's goal and its stop reason are outside text. The goal is when
+    its task is tainted (asked for after outside content) or its principal isn't the owner;
+    the stop reason is then too, and whenever it quotes a member (a lead's ``done`` reason,
+    ``stop_outside`` in the engine's plan)."""
+    from resonant.swarm.engine import PLAN_KV  # ``resonant.runners`` at import time: a cycle
+
+    task = task_store.get_task(conn, s.task_id) if s.task_id else None
+    goal = (task is not None and system_texts.tainted(task.checkpoint)) or (
+        owner is not None and (s.principal != owner or (task is not None and _member(task, owner)))
+    )
+    plan: object = kv_get(conn, PLAN_KV + s.code)
+    quoted = isinstance(plan, dict) and cast(dict[str, Any], plan).get("stop_outside") is True
+    return goal, goal or quoted
+
+
+def swarm_item(
+    conn: sqlite3.Connection, s: swarm_store.Swarm, t: _Text, owner: str | None = None
+) -> SwarmItem:
+    """PER-391: one swarm as the dashboard shows it (and ``POST /api/swarm/allowed`` answers).
+    PER-398: ``owner`` (None: no principals loaded) says whose goal isn't outside text."""
     members = swarm_store.members(conn, s.code)
     posts = swarm_store.latest_posts(conn, s.code, SWARM_POSTS)
+    goal_outside, stop_outside = _swarm_outside(conn, s, owner)
     return SwarmItem(
         code=t(s.code, 16),
         goal=t(s.goal, 300),
@@ -2093,7 +2117,11 @@ def swarm_item(conn: sqlite3.Connection, s: swarm_store.Swarm, t: _Text) -> Swar
             SwarmPost(kind=p.kind, author=t(p.run_code, 16), body=t(p.body, 300), at=p.created_at)
             for p in posts
         ],
-        outside=["last_posts"] if posts else [],
+        outside=[
+            *(["goal"] if goal_outside else []),
+            *(["stop_reason"] if stop_outside and s.stop_reason else []),
+            *(["last_posts"] if posts else []),
+        ],
     )
 
 
@@ -2109,13 +2137,17 @@ def swarms_shown(conn: sqlite3.Connection) -> list[swarm_store.Swarm]:
     return [*active, *ended][:SWARM_ITEMS]
 
 
-def swarm_items(conn: sqlite3.Connection, redactor: Redactor | None = None) -> list[SwarmItem]:
+def swarm_items(
+    conn: sqlite3.Connection, redactor: Redactor | None = None, owner: str | None = None
+) -> list[SwarmItem]:
     """PER-391: the swarms the snapshot shows, for ``POST /api/swarm/allowed``'s answer."""
     t = _Text(redactor)
-    return [swarm_item(conn, s, t) for s in swarms_shown(conn)]
+    return [swarm_item(conn, s, t, owner) for s in swarms_shown(conn)]
 
 
-def swarm_block(conn: sqlite3.Connection, settings: Settings, t: _Text) -> SwarmBlock:
+def swarm_block(
+    conn: sqlite3.Connection, settings: Settings, t: _Text, owner: str | None = None
+) -> SwarmBlock:
     """PER-391: the switch, the member slots (``swarm.caps.member_slots`` over the runner's
     sessions) and the swarms. Both tiers carry it: the remote one shows it, and nothing on
     the remote path can change it (the relay serves GET and HEAD only)."""
@@ -2130,7 +2162,7 @@ def swarm_block(conn: sqlite3.Connection, settings: Settings, t: _Text) -> Swarm
         enabled=settings.swarm.enabled,
         allowed=swarm_switch.is_allowed(conn),
         slots=Slots(used=working, max=caps.member_slots(settings.swarm.max_slots, max_runs)),
-        swarms=[swarm_item(conn, s, t) for s in swarms_shown(conn)],
+        swarms=[swarm_item(conn, s, t, owner) for s in swarms_shown(conn)],
     )
 
 
