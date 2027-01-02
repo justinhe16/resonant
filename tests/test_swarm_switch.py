@@ -110,10 +110,23 @@ def test_a_swarm_runs_only_with_the_config_and_the_switch(db: sqlite3.Connection
         ("OFF", "set_swarm_allowed", {"allowed": False}),
         ("off.", "set_swarm_allowed", {"allowed": False}),
         ("status?", "list_swarms", {}),
-        # with words after it, it's a goal (the rule: the switch word alone)
-        ("on caching strategies", "start_swarm", {"goal": "on caching strategies"}),
+        # PER-398: off and pause are the off switch with anything after them, never a goal
+        ("off please", "set_swarm_allowed", {"allowed": False}),
+        ("off now", "set_swarm_allowed", {"allowed": False}),
+        ("pause", "set_swarm_allowed", {"allowed": False}),
+        ("Pause.", "set_swarm_allowed", {"allowed": False}),
+        ("pause the swarms for tonight", "set_swarm_allowed", {"allowed": False}),
+        ("off agents=2 for=1h", "set_swarm_allowed", {"allowed": False}),
+        ("/off now", "set_swarm_allowed", {"allowed": False}),
+        # with a real goal after it (4 words or more), on or status is a goal
+        (
+            "on caching strategies for agents",
+            "start_swarm",
+            {"goal": "on caching strategies for agents"},
+        ),
         ("status pages for X agents=2", "start_swarm", {"goal": "status pages for X", "agents": 2}),
         ("off-grid solar", "start_swarm", {"goal": "off-grid solar"}),
+        ("explore caching strategies", "start_swarm", {"goal": "explore caching strategies"}),
     ],
 )
 def test_swarm_on_off_status_are_the_switch_only_as_the_whole_text(
@@ -123,6 +136,25 @@ def test_swarm_on_off_status_are_the_switch_only_as_the_whole_text(
     _sub, got, parsed = cmd.resolve(text, ParseContext())
     assert (got, parsed) == (tool, args)
     assert "set_swarm_allowed" in cmd.tools and "list_swarms" in cmd.tools
+
+
+@pytest.mark.parametrize(
+    ("text", "usage"),
+    [
+        ("off, please", "/swarm off"),  # punctuation keeps it off the sub: still never a goal
+        ("off: now", "/swarm off"),
+        ("pause, now", "/swarm off"),
+        ("on now", "/swarm on"),  # too short for a goal: the switch word with noise after it
+        ("on caching strategies", "/swarm on"),
+        ("on now agents=2 for=1h", "/swarm on"),  # options aren't goal words
+        ("status now", "/swarm status"),
+    ],
+)
+def test_a_switch_word_with_noise_is_a_usage_error_never_a_swarm(text: str, usage: str) -> None:
+    cmd = commands.BY_NAME["/swarm"]
+    with pytest.raises(commands.UsageError) as err:
+        cmd.resolve(text, ParseContext())
+    assert err.value.usage == usage
 
 
 def test_the_switch_is_the_owners_alone() -> None:

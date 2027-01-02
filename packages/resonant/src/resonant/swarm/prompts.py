@@ -380,6 +380,17 @@ def coord_restart(
     )
 
 
+def fresh_session(code: str, goal: str, ask: str) -> str:
+    """PER-398: a coordinator's next turn when its session couldn't be resumed and a new run
+    takes it: the goal again (the ask was written for the old session, which knew it)."""
+    return (
+        f"Research swarm {code}: your earlier session couldn't be resumed, so this is a new "
+        "session in a fresh worktree. Read the board (`resonant board read`) first.\n\n"
+        f"Goal: {clip(goal, GOAL_MAX)}\n\nYour next turn, as Resonant would have told the "
+        f"earlier session:\n\n{ask}"
+    )
+
+
 def board_first(
     code: str,
     goal: str,

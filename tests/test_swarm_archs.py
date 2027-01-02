@@ -299,7 +299,9 @@ class Sim:
     def path_in(ask: str) -> str:
         import re
 
-        found = re.search(r"(swarms/\S+?/plan/(?:sublead-\d+/)?round-\d+\.json)", ask)
+        found = re.search(
+            r"(swarms/\S+?/plan/(?:sublead-\d+/(?:brief-\d+/)?)?round-\d+\.json)", ask
+        )
         assert found is not None, ask
         return found.group(1)
 

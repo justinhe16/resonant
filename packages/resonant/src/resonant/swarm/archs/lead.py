@@ -173,7 +173,10 @@ class _Tick:
 
     def _brief(self, worker: int, a: r.Assignment) -> None:
         deadline = self.s.active_seconds + a.budget_minutes * 60
-        self.nodes[str(worker)] = _node(brief=a.json(), deadline=deadline, since=self.last_post)
+        # PER-398: counted, so a re-briefed sub-lead writes (and is read) at a new path
+        nth = int(self.nodes.get(str(worker), {}).get("brief_no", 0)) + 1
+        self.nodes[str(worker)] = _node(brief=a.json(), deadline=deadline, since=self.last_post,
+                                        brief_no=nth)  # fmt: skip
         k = self.lay.subleads.index(worker) + 1
         text = prompts.sublead_brief(
             self.s.code,
@@ -310,7 +313,8 @@ class _Tick:
         return out
 
     def _path(self, coord: int, n: int) -> str:
-        return r.plan_path(self.folder, coord, n, self.lay)
+        nth = self.nodes.get(str(coord), {}).get("brief_no", 1)
+        return r.plan_path(self.folder, coord, n, self.lay, nth if isinstance(nth, int) else 1)
 
     def _max_minutes(self, coord: int) -> int | None:
         """The most an assignment may take: the swarm's time left, and a sub-lead's brief."""
