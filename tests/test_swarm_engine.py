@@ -62,6 +62,7 @@ def swarm_world(
     h.loop.slots = SlotPool(max_runs + 2, 1)  # the loop's Claude slots are never the limit here
     planner = FakePlanner()
     kv_set(db, "swarm_allowed", True)  # PER-391: the owner's switch (off by default)
+    cfg.setdefault("default_arch", "independent")  # PER-392: the default is lead; these are 390's
     engine = SwarmEngine(
         db,
         cfg=SwarmConfig(enabled=True, repo="research", tick_s=0.2, **cfg),
@@ -172,8 +173,12 @@ async def test_refusals_say_why(tmp_path: Path, db: sqlite3.Connection) -> None:
     assert too_many == SwarmRefused(
         "At most 20 agents in a swarm (swarm.max_agents); you asked for 25."
     )
-    lead = await engine.start("explore Y", "owner", arch="lead")
-    assert lead == SwarmRefused("The lead architecture isn't available yet; use independent.")
+    later = await engine.start("explore Y", "owner", arch="tournament")
+    assert later == SwarmRefused(
+        "The tournament architecture isn't available yet; use lead, board or independent."
+    )
+    alone = await engine.start("explore Y", "owner", arch="lead", agents=1)
+    assert alone == SwarmRefused("A lead swarm needs at least 2 agents: a lead and an explorer.")
     engine.cfg = SwarmConfig(enabled=False)
     off = await engine.start("explore Y", "owner")
     assert isinstance(off, SwarmRefused) and "swarm.enabled: true" in off.reason

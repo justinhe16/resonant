@@ -40,6 +40,16 @@ Paused for both reasons: the row holds one ``pause_reason``, so the switch wins 
 tick reconciles the row with both: the swarm resumes only when the switch is on and ``wake``
 has passed (``usage_reset`` while only the reset is left). The kill switch (``paused``) still
 wins over all of this: the runner holds every run while it is engaged.
+
+PER-392, the driven architectures (``lead``, ``board``; ``archs/__init__.py``): while a swarm
+runs, each tick asks the architecture (``advance``) with the whole swarm, saves the state it
+keeps in the plan (``state``) and then starts or resumes what it returned; each start or resume
+that went through counts one turn for its slot (``turns``), so nothing is started twice or
+lost across a crash or a pause. A member is resumed with ``ClaudeRunner.resume_member`` (same
+run, session, worktree and branch); a lead or sub-lead runs on the lead model. ``lead`` needs no
+one-shot split (its slots are named instead). When a paused swarm resumes, the architecture
+may give its parked members a new next-turn prompt (``on_resume``: a board agent gets the
+posts it missed).
 """
 
 from __future__ import annotations
@@ -70,7 +80,7 @@ from resonant.loop.types import (
 )
 from resonant.runner.workspace import slugify
 from resonant.runners import status
-from resonant.runners.claude import Cancelled, Started
+from resonant.runners.claude import Cancelled, Refused, Started
 from resonant.runners.metering import Usage
 from resonant.store import repos as repo_store
 from resonant.store import runs as runs_store
@@ -80,9 +90,9 @@ from resonant.store.audit import audit
 from resonant.store.db import atomic, kv_get, kv_set, utcnow
 from resonant.store.runs import Run
 from resonant.store.swarms import Swarm
-from resonant.swarm import archs, caps, prompts, switch
+from resonant.swarm import archs, caps, files, prompts, switch
 from resonant.swarm import args as swarm_args
-from resonant.swarm.archs import MemberSpec, SwarmView
+from resonant.swarm.archs import Driven, MemberSpec, SwarmView
 from resonant.swarm.archs.independent import MAX_FAILS, failed
 from resonant.swarm.planner import Planner, fallback_angles
 from resonant_sdk import Event
@@ -94,7 +104,7 @@ log = logging.getLogger(__name__)
 
 NAME = "swarm"
 TASK_KIND = "swarm"
-PLAN_KV = "swarm.plan:"  # + code -> {angles, angle_of, dropped, last_tick, wake}
+PLAN_KV = "swarm.plan:"  # + code -> {angles, angle_of, dropped, last_tick, wake, turns, state}
 CAP_REASON = "swarm cap"  # a member stopped by its swarm's cap (cancel_run's reason)
 CANCEL_REASON = "swarm cancelled"
 TASK_CHECK_S = 5.0  # a live member looks at its swarm's task this often
@@ -108,6 +118,7 @@ NOT_RUNNING = "The Claude runner isn't running, so swarms can't start."
 # PER-391: how long a member held by the switch waits before it asks again (turning the switch
 # on wakes it at once, ``set_allowed``)
 HOLD_S = 300.0
+POSTS_READ = 10_000  # PER-392: the board posts a driven architecture sees at most
 
 
 @dataclass(frozen=True)
@@ -139,6 +150,8 @@ class _Plan:
     dropped: list[int] = field(default_factory=list[int])
     last_tick: str | None = None
     wake: str | None = None
+    turns: dict[str, int] = field(default_factory=dict[str, int])  # PER-392: per slot
+    state: dict[str, Any] = field(default_factory=dict[str, Any])  # PER-392: a driven arch's
 
     @classmethod
     def of(cls, raw: Any) -> _Plan:
@@ -150,12 +163,17 @@ class _Plan:
         angle_of = {k: v for k, v in raw_of.items() if isinstance(v, int)}
         dropped = [i for i in cast(list[Any], d.get("dropped") or []) if isinstance(i, int)]
         tick, wake = d.get("last_tick"), d.get("wake")
+        raw_turns = cast(dict[str, Any], d.get("turns") or {})
+        turns = {k: v for k, v in raw_turns.items() if isinstance(v, int)}
+        state = d.get("state")
         return cls(angles, angle_of, dropped, tick if isinstance(tick, str) else None,
-                   wake if isinstance(wake, str) else None)  # fmt: skip
+                   wake if isinstance(wake, str) else None, turns,
+                   cast(dict[str, Any], state) if isinstance(state, dict) else {})  # fmt: skip
 
     def json(self) -> dict[str, Any]:
         return {"angles": self.angles, "angle_of": self.angle_of, "dropped": self.dropped,
-                "last_tick": self.last_tick, "wake": self.wake}  # fmt: skip
+                "last_tick": self.last_tick, "wake": self.wake, "turns": self.turns,
+                "state": self.state}  # fmt: skip
 
 
 def _at(value: str | None) -> datetime | None:
@@ -263,6 +281,8 @@ class SwarmEngine:
             )
         if n < 1:
             return SwarmRefused("A swarm needs at least 1 agent.")
+        if chosen == "lead" and n < 2:
+            return SwarmRefused("A lead swarm needs at least 2 agents: a lead and an explorer.")
         runner = self._runner()
         if runner is None:
             return SwarmRefused(NOT_RUNNING)
@@ -354,7 +374,12 @@ class SwarmEngine:
             swarm = self._get(swarm.code)
             if swarm.state != "pending":
                 return
-            angles = await self.planner.angles(swarm.goal, swarm.max_agents, swarm.lead_model)
+            arch = archs.get(swarm.arch)
+            assert arch is not None  # refused at start
+            if isinstance(arch, Driven) and not arch.split:  # PER-392: lead plans for itself
+                angles = arch.labels(swarm.max_agents)
+            else:
+                angles = await self.planner.angles(swarm.goal, swarm.max_agents, swarm.lead_model)
             if not angles:
                 angles = fallback_angles(swarm.max_agents)
             plan = self._load(swarm.code)
@@ -363,13 +388,14 @@ class SwarmEngine:
             self._save(swarm.code, plan)
             with atomic(self.conn):
                 swarms_store.set_state(self.conn, swarm.code, "running")
-            arch = archs.get(swarm.arch)
-            assert arch is not None  # refused at start
-            started, why = 0, None
-            for spec in arch.plan_initial(self._view(self._get(swarm.code))):
-                code, refused = await self._start_member(self._get(swarm.code), spec)
-                started += code is not None
-                why = why or refused
+            if isinstance(arch, Driven):
+                started, why = await self._advance(self._get(swarm.code), arch)
+            else:
+                started, why = 0, None
+                for spec in arch.plan_initial(self._view(self._get(swarm.code))):
+                    code, refused = await self._start_member(self._get(swarm.code), spec)
+                    started += code is not None
+                    why = why or refused
             if not started:
                 await self._end(swarm.code, "failed", why or "no member could start")
 
@@ -706,6 +732,9 @@ class SwarmEngine:
             if not any(m.active for m in members):
                 await self._stop_locked(swarm, "finished")
             return
+        if isinstance(arch, Driven):
+            await self._advance(swarm, arch)
+            return
         view = self._view(swarm, members, plan)
         for angle in range(len(plan.angles)):
             if view.active_on(angle) or angle in plan.dropped:
@@ -740,16 +769,31 @@ class SwarmEngine:
         left = caps.remaining_s(swarm, caps.spent(swarm, members), self.clock())
         if left is not None and left < caps.MIN_MEMBER_S:
             return None, None
-        res = await runner.start_run(
-            self.cfg.repo,
-            spec.ask,
-            swarm.principal,
-            report="digest",
-            swarm_id=swarm.code,
-            role=spec.role,
-            model=swarm.explorer_model,
-            max_seconds=left,
-        )
+        seconds = left
+        if spec.max_seconds is not None:  # PER-392: its own time, under the swarm's
+            seconds = spec.max_seconds if left is None else min(left, spec.max_seconds)
+        res: Started | Refused | None = None
+        if spec.resume is not None and self._wrapping_up(spec.resume):
+            return None, "its last turn is still wrapping up"  # asked again next tick
+        if spec.resume is not None:  # PER-392: the same run and session, its next turn
+            res = await runner.resume_member(spec.resume, spec.ask, max_seconds=seconds)
+            if not isinstance(res, Started):
+                log.warning("swarm member not resumed; a new one instead",
+                            extra={"swarm": swarm.code, "run": spec.resume,
+                                   "why": res.reason})  # fmt: skip
+                res = None
+        if res is None:
+            lead = spec.role in ("lead", "sublead")
+            res = await runner.start_run(
+                self.cfg.repo,
+                spec.ask,
+                swarm.principal,
+                report="digest",
+                swarm_id=swarm.code,
+                role=spec.role,
+                model=swarm.lead_model if lead else swarm.explorer_model,
+                max_seconds=seconds,
+            )
         if not isinstance(res, Started):
             log.warning("swarm member not started", extra={"swarm": swarm.code,
                                                            "why": res.reason})  # fmt: skip
@@ -757,11 +801,35 @@ class SwarmEngine:
         code = res.code
         plan = self._load(swarm.code)
         plan.angle_of[code] = spec.angle
+        slot = str(spec.angle)
+        plan.turns[slot] = plan.turns.get(slot, 0) + 1
         self._save(swarm.code, plan)
         with atomic(self.conn):
             audit(self.conn, "swarm.member", swarm=swarm.code, run=code, angle=spec.angle,
-                  replaces=spec.replaces)  # fmt: skip
+                  replaces=spec.replaces, resumed=code == spec.resume,
+                  role=spec.role)  # fmt: skip
         return code, None
+
+    async def _advance(self, swarm: Swarm, arch: Driven) -> tuple[int, str | None]:
+        """PER-392: a driven architecture's decision: its state saved first, then what it
+        asked for started (or resumed), then its end, if it asked for one. How many started,
+        and the first refusal."""
+        plan = self._load(swarm.code)
+        view = self._view(swarm, swarms_store.members(self.conn, swarm.code), plan)
+        adv = arch.advance(view)
+        plan.state = view.state
+        self._save(swarm.code, plan)
+        started, why = 0, None
+        for spec in adv.start:
+            code, refused = await self._start_member(self._get(swarm.code), spec)
+            started += code is not None
+            why = why or refused
+        if adv.stop is not None:
+            with atomic(self.conn):
+                audit(self.conn, "swarm.arch_stop", swarm=swarm.code, arch=arch.name,
+                      reason=adv.stop)  # fmt: skip
+            await self._stop_locked(self._get(swarm.code), adv.stop)
+        return started, why
 
     # -- helpers -----------------------------------------------------------------------------
 
@@ -773,8 +841,18 @@ class SwarmEngine:
             members = swarms_store.members(self.conn, swarm.code)
         fails = Counter(plan.angle_of[m.code] for m in members
                         if m.code in plan.angle_of and failed(m))  # fmt: skip
+        now = self.clock()
+        budget = caps.budget(swarm, caps.spent(swarm, members, self._unaccrued(swarm, now)), now)
+        turns = {int(k): v for k, v in plan.turns.items() if k.lstrip("-").isdigit()}
+        code = swarm.code
+
+        def posts(after: int | None) -> list[swarms_store.Post]:
+            return swarms_store.posts(self.conn, code, after_id=after, limit=POSTS_READ)
+
         return SwarmView(swarm, tuple(plan.angles), tuple(members), dict(plan.angle_of),
-                         dict(fails), can_continue=swarm.state == "running")  # fmt: skip
+                         dict(fails), can_continue=swarm.state == "running", state=plan.state,
+                         turns=turns, budget=budget, read_file=files.read_member_file,
+                         posts=posts)  # fmt: skip
 
     def _unaccrued(self, swarm: Swarm, now: datetime) -> float:
         """Active seconds since the last count: at most two ticks (a daemon that was down, or
@@ -796,6 +874,7 @@ class SwarmEngine:
             kv_set(self.conn, PLAN_KV + swarm.code, plan.json())
 
     def _resume(self, code: str) -> None:
+        self._resume_prompts(code)
         plan = self._load(code)
         plan.wake = None
         plan.last_tick = self.clock().isoformat()
@@ -806,6 +885,24 @@ class SwarmEngine:
             audit(self.conn, "swarm.resumed", swarm=code)
         self._wake_members(code)
 
+    def _resume_prompts(self, code: str) -> None:
+        """PER-392: a driven architecture's next-turn prompts for the parked members of a
+        swarm that resumes (a board agent's: the posts it missed), its state saved."""
+        swarm = swarms_store.get(self.conn, code)
+        arch = archs.get(swarm.arch) if swarm is not None else None
+        if swarm is None or not isinstance(arch, Driven):
+            return
+        plan = self._load(code)
+        members = swarms_store.members(self.conn, code)
+        view = self._view(swarm, members, plan)
+        told = arch.on_resume(view)
+        plan.state = view.state
+        with atomic(self.conn):
+            for m in members:
+                if m.code in told and m.active and m.status != "running":
+                    runs_store.update(self.conn, m.code, resume_prompt=told[m.code])
+            kv_set(self.conn, PLAN_KV + code, plan.json())
+
     def _wake_members(self, code: str) -> None:
         """PER-391: the members parked while the swarm was paused take their next step now
         (each asks ``admit`` again), not at their own wake time."""
@@ -815,6 +912,13 @@ class SwarmEngine:
             task = task_store.get_task(self.conn, m.task_id) if m.active and m.task_id else None
             if task is not None and task.status == "waiting" and task.wait_reason == "usage_reset":
                 self._wake_task(task.id)
+
+    def _wrapping_up(self, code: str) -> bool:
+        """PER-392: the member's run ended but its task hasn't yet (its end hook runs inside
+        its last step): a resume waits for the next tick rather than start a new run."""
+        run = runs_store.get(self.conn, code)
+        task = task_store.get_task(self.conn, run.task_id) if run and run.task_id else None
+        return task is not None and task.status in ("queued", "running", "waiting")
 
     def _waiting_swarms(self) -> set[str]:
         rows = self.conn.execute(

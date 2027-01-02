@@ -130,14 +130,15 @@ def test_the_tool_schema_leaves_the_agent_ceiling_to_the_words() -> None:
                           "score_cmd", "report"}  # fmt: skip
 
 
-def test_only_independent_is_available_and_lead_falls_back() -> None:
+def test_lead_board_and_independent_are_available_and_tournament_falls_back() -> None:
     assert archs.get("independent") is INDEPENDENT
-    for name in ("lead", "board", "tournament"):
-        assert archs.get(name) is None
-    assert archs.resolve("lead", asked=False) == (
-        "independent", "lead isn't available yet, so independent",
+    assert archs.get("lead") is not None and archs.get("board") is not None  # PER-392
+    assert archs.get("tournament") is None
+    assert archs.resolve("lead", asked=False) == ("lead", None)
+    assert archs.resolve("tournament", asked=False) == (
+        "independent", "tournament isn't available yet, so independent",
     )  # fmt: skip
-    assert archs.resolve("lead", asked=True) == ("lead", None)  # refused by the engine
+    assert archs.resolve("tournament", asked=True) == ("tournament", None)  # refused by the engine
 
 
 # --- each cap ------------------------------------------------------------------------------

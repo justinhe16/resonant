@@ -29,6 +29,7 @@ def swarm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RESONANT_SWARM__ENABLED", "true")
     monkeypatch.setenv("RESONANT_SWARM__REPO", "demo")
     monkeypatch.setenv("RESONANT_SWARM__TICK_S", "0.2")
+    monkeypatch.setenv("RESONANT_SWARM__DEFAULT_ARCH", "independent")  # PER-392: default is lead
 
 
 def members(w: World, code: str = "G1") -> list[str]:
