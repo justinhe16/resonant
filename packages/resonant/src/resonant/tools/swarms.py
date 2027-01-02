@@ -7,14 +7,17 @@ Global builtins like ``start_run``: only principals who can request global tools
 call them. The handlers call the swarm engine (``components.runners["swarm"]``, found at call
 time: it is built after the tools are registered) and return code-built ``text``.
 
-- ``start_swarm{goal, arch?, agents?, for_minutes?, until?, tokens?, usd?, score_cmd?,
-  report?}``: one decision for the whole swarm. The members it starts are the engine's runs,
-  not side effects of the asking task (``MAX_SIDE_EFFECTS`` counts this one call). Omitted
-  caps take ``swarm.*`` defaults; ``agents`` over ``swarm.max_agents`` is refused with the
-  ceiling; ``until`` is ``HH:MM`` local (earlier than now: tomorrow) or an ISO time. With
-  ``swarm.enabled: false`` it answers ``started: false`` and how to turn it on. ``text`` is
-  the swarm's one start line (``On it: G3 · 4 agents · independent · until 4h or 400M
-  tokens.``).
+- ``start_swarm{goal, arch?, agents?, for_minutes?, until?, tokens?, usd?, score_cmd?, direction?,
+  holdout?, score_runs?, report?}``: one decision for the whole swarm. The members it starts are
+  the engine's runs, not side effects of the asking task (``MAX_SIDE_EFFECTS`` counts this one
+  call). Omitted caps take ``swarm.*`` defaults; ``agents`` over ``swarm.max_agents`` is refused
+  with the ceiling; ``until`` is ``HH:MM`` local (earlier than now: tomorrow) or an ISO time. With
+  ``swarm.enabled: false`` it answers ``started: false`` and how to turn it on. ``text`` is the
+  swarm's one start line (``On it: G3 · 4 agents · independent · until 4h or 400M tokens.``).
+  PER-395: ``arch: tournament`` needs ``score_cmd`` (a shell command run in each candidate's
+  folder that prints one JSON line ``{"score": n}``), with ``direction`` (max or min), ``holdout``
+  (paths copied from main over each candidate's) and ``score_runs``; a ``score_cmd`` with no
+  ``arch`` means a tournament.
 - ``list_swarms{code?}``: active swarms first, or one with its members (status, tokens).
 - ``cancel_swarm{code}``: cancels the swarm and every member.
 - ``set_swarm_allowed{allowed}`` (L2, PER-391): the allow-swarm switch (``swarm/switch.py``),
@@ -76,7 +79,12 @@ START_SWARM = ToolSpec(
         "compare three approaches to X for 30 minutes'. `goal` in the owner's words; `agents` "
         "(how many explorers), `for_minutes` (active time), `until` (HH:MM local, or ISO), "
         "`tokens` (e.g. 400000000), `usd`: set only what the owner said; the rest take the "
-        "configured defaults. `arch`: leave it out unless the owner names one."
+        "configured defaults. `arch`: leave it out unless the owner names one. For a goal "
+        "with a number to optimize, the owner may give a scoring command: `score_cmd` (a shell "
+        'command run in each candidate\'s folder that prints one JSON line like {"score": '
+        "12.5}), `direction` (max or min), `holdout` (paths the score reads that candidates "
+        "must not change), `score_runs` (runs per candidate, averaged): that is the "
+        "tournament architecture."
     ),
     args_schema={
         "type": "object",
@@ -95,6 +103,13 @@ START_SWARM = ToolSpec(
             },
             "usd": {"type": "number", "exclusiveMinimum": 0},
             "score_cmd": {"type": "string", "minLength": 1, "maxLength": SCORE_MAX},
+            "direction": {"type": "string", "enum": ["max", "min"]},
+            "holdout": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 300},
+                "maxItems": 20,
+            },
+            "score_runs": {"type": "integer", "minimum": 1, "maximum": 10},
             "report": {"type": "string", "enum": ["now", "digest"]},
         },
         "required": ["goal"],
@@ -274,7 +289,7 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
 
     async def _start_swarm(args: dict[str, Any], call: CallContext | None = None) -> dict[str, Any]:
         allowed = {"goal", "arch", "agents", "for_minutes", "until", "tokens", "usd",
-                   "score_cmd", "report"}  # fmt: skip
+                   "score_cmd", "direction", "holdout", "score_runs", "report"}  # fmt: skip
         if unknown := set(args) - allowed:
             raise ToolFailed(f"start_swarm: unknown arguments: {sorted(unknown)}")
         goal = args.get("goal")
@@ -290,6 +305,19 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
         score = args.get("score_cmd")
         if score is not None and not isinstance(score, str):
             raise ToolFailed("start_swarm: score_cmd is a string")
+        direction = args.get("direction")
+        if direction is not None and direction not in ("max", "min"):
+            raise ToolFailed("start_swarm: direction is max or min")
+        holdout_arg: object = args.get("holdout")
+        holdout: list[str] = []
+        if holdout_arg is not None:
+            if not isinstance(holdout_arg, list):
+                raise ToolFailed("start_swarm: holdout is a list of paths")
+            for item in cast(list[object], holdout_arg):
+                if not isinstance(item, str):
+                    raise ToolFailed("start_swarm: holdout is a list of paths")
+                holdout.append(item)
+        score_runs = _int(args.get("score_runs"), "score_runs")
         found = engine()
         if found is None:
             return {"started": False, "text": missing()}
@@ -334,6 +362,9 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
             tokens=tokens,
             usd=usd,
             score_cmd=score,
+            direction=direction,
+            holdout=holdout,
+            score_runs=score_runs,
             channel_ref=ref,
             outside=outside,
         )

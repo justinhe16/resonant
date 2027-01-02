@@ -353,7 +353,14 @@ def cancel_args(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
 
 
 # PER-390: ``/swarm`` options, each a ``key=value`` word anywhere in the text
-_SWARM_OPT = re.compile(r"(arch|agents|for|until|tokens|usd)=(\S+)", re.IGNORECASE)
+_SWARM_OPT = re.compile(
+    r"(arch|agents|for|until|tokens|usd|direction|holdout|score_runs)=(\S+)", re.IGNORECASE
+)
+# PER-395: ``score=`` takes a quoted command (straight or curly quotes) or one word
+_SCORE_OPT = re.compile(
+    r"(?<!\S)score=(?:\"([^\"]*)\"|'([^']*)'|\u201c([^\u201d]*)\u201d|\u2018([^\u2019]*)\u2019|(\S+))",
+    re.IGNORECASE,
+)
 _SWITCH_WORD_END = re.compile(r"[^\w-]+$")  # ``off,`` and ``on:`` are ``off`` and ``on``
 SWITCH_GOAL_MIN_WORDS = 4  # PER-398: ``/swarm on <goal>`` is a goal from this many words
 
@@ -364,9 +371,22 @@ def swarm_args_of(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
     The options are ``key=value`` words anywhere in the text; the rest is the goal. Values
     are checked here (a bad one gets the usage line); the ceilings (``agents`` over
     ``swarm.max_agents``) are the tool's to say. ``until`` goes to the tool as typed: it
-    resolves the time in the owner's timezone."""
+    resolves the time in the owner's timezone. PER-395, the tournament's: ``score="<cmd>"``
+    (quoted, or one word), ``direction=max|min``, ``holdout=a,b`` (repeatable) and
+    ``score_runs=N``."""
     goal: list[str] = []
     args: dict[str, Any] = {}
+    holdout: list[str] = []
+    scores = list(_SCORE_OPT.finditer(rest))
+    if len(scores) > 1:
+        raise UsageError("score= is given twice")
+    if scores:
+        m = scores[0]
+        cmd = next((g for g in m.groups() if g is not None), "").strip()
+        if not cmd:
+            raise UsageError('score= is a command, like score="python3 bench/score.py"')
+        args["score_cmd"] = cmd
+        rest = rest[: m.start()] + " " + rest[m.end() :]
     for word in rest.split():
         m = _SWARM_OPT.fullmatch(word)
         if m is None:
@@ -390,10 +410,25 @@ def swarm_args_of(rest: str, ctx: ParseContext | None = None) -> dict[str, Any]:
                 args["until"] = value
             elif key == "tokens":
                 args["tokens"] = swarm_args.tokens(value)
+            elif key == "direction":
+                if value.lower() not in ("max", "min"):
+                    raise ValueError("direction is max or min")
+                args["direction"] = value.lower()
+            elif key == "holdout":
+                got = [p for p in value.split(",") if p]
+                if not got:
+                    raise ValueError("holdout is a path, like holdout=bench/data")
+                holdout.extend(got)  # repeatable: the paths add up
+            elif key == "score_runs":
+                if not value.isdigit() or not 1 <= int(value) <= 10:
+                    raise ValueError("score_runs is a number from 1 to 10")
+                args["score_runs"] = int(value)
             else:
                 args["usd"] = swarm_args.usd(value)
         except ValueError as e:
             raise UsageError(str(e)) from None
+    if holdout:
+        args["holdout"] = holdout
     text = " ".join(goal)
     if not text:
         raise UsageError("say what the swarm should work on")
