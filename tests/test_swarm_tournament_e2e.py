@@ -4,7 +4,8 @@ swarm engine, with the fake ``claude`` CLI (``--turn-map``, ``{cand<N>}``) as th
 ``infra/experiments/run.py`` from ``tests/fixtures/research_infra`` and a trivial scoring
 command: the count of ``x`` in a candidate's ``answer.txt``): four rounds to the patience stop
 with a failing and a cheating candidate; the switch off and on mid-scoring; a full conclude
-whose verifier reruns the winner; and the refusal without a scoring command."""
+whose verifier reruns the winner; a cap mid-scoring; and the refusal without a scoring
+command."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from test_swarm_engine import FakePlanner, attach, ended, looping, members, swar
 from resonant.config import SwarmConfig, SwarmTournamentConfig
 from resonant.gateway.channel import Channel
 from resonant.loop import SlotPool
+from resonant.store import swarms as swarms_store
 from resonant.store import tasks as task_store
 from resonant.store.db import kv_get, kv_set
 from resonant.swarm import prompts
@@ -312,4 +314,25 @@ async def test_a_tournament_without_a_scoring_command_is_refused_with_an_example
         "score=, direction=, holdout= and score_runs= are for arch=tournament."
     )
     assert members(db) == []
+    await killall(h)
+
+
+async def test_a_cap_stops_the_tournament_and_the_candidate_in_flight_stays_unscored(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    h, engine = world(tmp_path, db, {"round 0": cands("xx", "xxx")}, patience=5)
+    res = await engine.start(GOAL, "owner", agents=1, arch="tournament",
+                             score_cmd="python3 slow.py", tokens=10**7)  # fmt: skip
+    assert isinstance(res, SwarmStarted)
+    async with looping(h.loop):
+        await wait(lambda: engine.scoring_now("G1"), "a candidate being scored", 90)
+        swarms_store.add_usage(db, "G1", 10**7, 0.0)  # the token cap, reached mid-scoring
+        await wait(ended(db), "the swarm stopped at its cap", 60)
+        await wait(lambda: not engine.scoring_now("G1"), "the scoring stopped")
+    assert swarm(db).stop_reason == "tokens"
+    statuses = [c["status"] for c in state(db)["cands"].values()]
+    assert "pending" in statuses  # killed in flight: unscored, never a made-up score
+    assert len(scored(db)) == statuses.count("scored")
+    [(_who, text)] = h.chan.sent
+    assert text.startswith("G1 done (")
     await killall(h)
