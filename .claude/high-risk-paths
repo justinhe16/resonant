@@ -2,10 +2,11 @@
 # open for the owner instead of being auto-merged. This file replaces the
 # skill's built-in list (see high-risk-paths.sh --print-defaults).
 #
-# Local store migrations (packages/resonant/src/resonant/store/migrations/)
-# are deliberately NOT listed: the owner is fine with the fan merging them.
+# Owner, 2027-01-01: don't block on completing things. Store migrations, CI
+# config, Dockerfiles and fly/deploy config merge through the fan. Only the
+# remote shared database, auth/payments code and secrets files still wait.
 
-# Remote Supabase (shared database, relay)
+# Remote Supabase (shared database, relay, both instances)
 supabase/**
 
 # Auth
@@ -15,12 +16,6 @@ supabase/**
 **/payments/**
 **/billing/**
 **/square/**
-
-# CI and deploy config
-.github/workflows/**
-fly*.toml
-vercel.json
-Dockerfile*
 
 # Environment files
 .env*
