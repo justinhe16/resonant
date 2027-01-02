@@ -3658,7 +3658,10 @@ class ClaudeRunner:
         ]
         if member and _owner_setup(run):
             # PER-394: the owner's setup (its MCP servers and connectors load), but only the
-            # file tools for the worktree and the artifact tools: it reads untrusted text
+            # file tools for the worktree and the artifact tools: it reads untrusted text.
+            # The allow-list is the wall (--setting-sources doesn't stop the owner's MCP
+            # servers loading), so swarm.artifact_tools is owner config and must never name a
+            # tool that shares, sends or publishes.
             argv[argv.index("bypassPermissions")] = "dontAsk"
             if self._guard_for(run.code) != "thin":  # (thin sets its own below)
                 argv += ["--setting-sources", "project"]

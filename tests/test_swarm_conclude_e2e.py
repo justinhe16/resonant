@@ -10,12 +10,13 @@ import json
 import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from test_runner_claude import GIT, GIT_ENV, Harness, build, git, killall
 from test_swarm_engine import FakePlanner, attach, ended, looping, members, swarm, wait
 
 from resonant.config import SwarmConfig
+from resonant.gateway.channel import Channel
 from resonant.loop import SlotPool
 from resonant.store import swarms as swarms_store
 from resonant.store.db import kv_set
@@ -174,7 +175,7 @@ def world(
         db,
         cfg=config,
         runner=lambda: h.runner,
-        channel=h.chan,  # pyright: ignore[reportArgumentType]
+        channel=cast(Channel, h.chan),
         planner=FakePlanner(),
         create_task=h.loop.create_task,
         cancel_task=h.loop.cancel,

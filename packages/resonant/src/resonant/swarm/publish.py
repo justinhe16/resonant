@@ -8,9 +8,9 @@ and ``commit-tree``. Nothing checks out a tree or runs in a worktree, so nothing
 Collect (:func:`collect`): each member's branch (``swarm/<G>/<R>``) against its merge base
 with ``main``, in run order. A path under the swarm's folder goes to the swarm's files, any other
 to the infra changes (``swarm/<G>/infra``, a PR for the owner), except ``swarms/INDEX.md``
-(the swarm's one line is code's) and submodules, which are dropped. When two members wrote the
-same path differently, the first keeps it and the later one's file is kept beside it with its
-run code as a suffix (``notes-R12.md``); a deletion never wins over another member's write.
+(the swarm's one line is code's), submodules and symlinks, which are dropped. When two members
+wrote the same path differently, the first keeps it and the later one's file is kept beside it
+with its run code as a suffix (``notes-R12.md``); a deletion never wins over another member's write.
 
 Compose (:func:`compose`): ``main``'s tree without the swarm's folder, plus the swarm's files,
 plus (when given) its INDEX line appended to ``main``'s ``swarms/INDEX.md``, as one commit on
@@ -154,6 +154,9 @@ async def collect(
             if c.new_mode == "160000":
                 got.dropped.append(f"{path} ({code}): a submodule")
                 continue
+            if c.new_mode == "120000":  # never in a worktree a later run (the synthesis) reads
+                got.dropped.append(f"{path} ({code}): a symlink")
+                continue
             if path == INDEX_FILE:
                 got.dropped.append(f"{path} ({code}): the index line is Resonant's")
                 continue
@@ -249,8 +252,8 @@ async def compose(
     tree = await tree_of(git, main)
     entries = {p: e for p, e in tree.items() if not p.startswith(folder)}
     entries.update({p: e for p, e in files.items() if p.startswith(folder)})
-    if row is not None:
-        text = add_row(await index_text(git, main), row)
+    if row is not None and not has_row(old := await index_text(git, main), row):
+        text = add_row(old, row)
         entries[INDEX_FILE] = Entry("100644", await hash_blob(git, text.encode()))
     return await commit(git, await write_tree(git, entries), main, message)
 
@@ -266,6 +269,12 @@ async def compose_infra(
         else:
             entries[path] = e
     return await commit(git, await write_tree(git, entries), main, message)
+
+
+def has_row(index: str, row: str) -> bool:
+    """``index`` already has ``row``'s link (a push that landed before a retry)."""
+    link = row.rstrip(" |").rsplit("| ", 1)[-1]
+    return any(line.rstrip().endswith(f"{link} |") for line in index.splitlines())
 
 
 def one_line_added(old: str, new: str) -> bool:

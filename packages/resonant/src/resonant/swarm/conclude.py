@@ -504,6 +504,7 @@ class Concluder:
                 st.phase = "synthesis"
                 return False
             st.verifier = code
+            self._save(swarm.code, st)  # at once: a crash now must not start a second one
             return True
         run = runs_store.get(self.conn, st.verifier)
         if run is not None and run.active:
@@ -570,6 +571,7 @@ class Concluder:
                 st.phase = "publish"
                 return False
             st.synthesis = code
+            self._save(swarm.code, st)
             return True
         run = runs_store.get(self.conn, st.synthesis)
         if run is not None and run.active:

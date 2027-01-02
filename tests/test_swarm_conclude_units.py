@@ -158,6 +158,25 @@ async def test_a_deletion_never_wins_over_another_members_write(repo: Repo) -> N
     assert list(got.files) == [f"{FOLDER}keep.md"]
 
 
+async def test_a_members_symlink_is_dropped_not_collected(repo: Repo) -> None:
+    sh(repo.work, "checkout", "-q", "-B", "swarm/G1/R1", "origin/main")
+    (repo.work / FOLDER).mkdir(parents=True, exist_ok=True)
+    (repo.work / FOLDER / "home").symlink_to("/Users")
+    a = repo.write({f"{FOLDER}ok.md": "ok\n"})
+    sh(repo.work, "push", "-q", "-f", "origin", "HEAD:refs/heads/swarm/G1/R1")
+    got = await publish.collect(repo.git, repo.main(), FOLDER, [("R1", a)])
+    assert list(got.files) == [f"{FOLDER}ok.md"]
+    assert got.dropped == [f"{FOLDER}home (R1): a symlink"]
+
+
+async def test_a_retried_publish_never_adds_the_row_twice(repo: Repo) -> None:
+    files = await files_of(repo, {f"{FOLDER}a.md": b"a"})
+    first = await publish.compose(repo.git, repo.main(), FOLDER, files, "G1", row=ROW)
+    again = await publish.compose(repo.git, first, FOLDER, files, "G1", row=ROW)
+    index = (await repo.git("show", f"{again}:swarms/INDEX.md")).decode()
+    assert index.count(ROW) == 1
+
+
 def test_suffixed_keeps_the_extension() -> None:
     assert publish.suffixed("a/notes.md", "R12") == "a/notes-R12.md"
     assert publish.suffixed("a/Makefile", "R3") == "a/Makefile-R3"
