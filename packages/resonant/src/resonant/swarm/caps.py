@@ -7,6 +7,12 @@ names ``stop_reason``. What it has used is the larger of the swarm's own counter
 of its members' rows (PER-387's review: a metering write that failed never reached
 ``swarms.tokens_used``, but the member's row is rewritten with its totals at its next change).
 
+Reserve (PER-394). While a swarm has a conclude step (its verifier, synthesis and publish), it
+stops exploring early, at :func:`explore_hit`: when a tenth of its token cap is left, or
+``RESERVE_S`` (15 minutes) of a time cap, whichever comes first. A short time cap keeps at most a
+quarter of itself back, so a 20 minute swarm still explores for 15. The real caps (:func:`hit`)
+still bound the conclude step; past them only its code steps run.
+
 Slots. Members are admitted by a second counter on top of the runner's: at most
 ``swarm.max_slots`` members working at once over every swarm, and never more than the
 runner's sessions minus 2, so two worker slots always stay free for normal runs. Several
@@ -116,3 +122,45 @@ def budget(swarm: Swarm, used: Spent, now: datetime) -> Budget:
         shares.append((swarm.max_usd - used.usd) / swarm.max_usd)
     fraction = None if not shares else max(0.0, min(shares))
     return Budget(remaining_s(swarm, used, now), tokens, usd, fraction)
+
+
+RESERVE_TOKENS = 0.10  # PER-394: the share of the token cap kept for the conclude step
+RESERVE_S = 15 * 60  # ... and of a time cap
+RESERVE_TIME_SHARE = 0.25  # ... at most this share of a short one
+
+
+def _time_reserve(total: float) -> float:
+    return min(RESERVE_S, RESERVE_TIME_SHARE * max(0.0, total))
+
+
+def explore_hit(swarm: Swarm, used: Spent, now: datetime) -> Cap | None:
+    """PER-394: the cap whose reserve the swarm reached (or a real cap it reached), else
+    None: the point where its explorers stop and its conclude step starts."""
+    if (cap := hit(swarm, used, now)) is not None:
+        return cap
+    if swarm.max_seconds is not None and (
+        swarm.max_seconds - used.seconds <= _time_reserve(swarm.max_seconds)
+    ):
+        return "time"
+    if swarm.stop_at is not None:
+        total = (swarm.stop_at - (swarm.started_at or swarm.created_at)).total_seconds()
+        if (swarm.stop_at - now).total_seconds() <= _time_reserve(total):
+            return "until"
+    if swarm.max_tokens is not None and used.tokens >= swarm.max_tokens * (1 - RESERVE_TOKENS):
+        return "tokens"
+    return None
+
+
+def reserve_left_s(swarm: Swarm, used: Spent, now: datetime) -> int | None:
+    """PER-394: seconds a member may explore for: the swarm's time left less its time
+    reserve (None: no time cap)."""
+    left = remaining_s(swarm, used, now)
+    if left is None:
+        return None
+    keep = 0.0
+    if swarm.max_seconds is not None:
+        keep = _time_reserve(swarm.max_seconds)
+    if swarm.stop_at is not None:
+        total = (swarm.stop_at - (swarm.started_at or swarm.created_at)).total_seconds()
+        keep = max(keep, _time_reserve(total))
+    return max(0, math.floor(left - keep))

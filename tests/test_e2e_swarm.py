@@ -66,8 +66,11 @@ async def test_swarm_command_starts_g1_with_three_explorers_and_one_start_line(
         await until(
             lambda: all(not r.active for r in swarms_store.members(w.conn, "G1")), 30, "stopped"
         )
-        # one start line, the two replies, and nothing from any member
-        assert w.texts() == [reply, shown, too_many, cancelled]
+        # one start line, the two replies, the swarm's report (PER-394: a cancelled swarm
+        # still publishes what exists), and nothing from any member
+        await until(lambda: len(w.texts()) == 5, 60, "the report")
+        assert w.texts()[:4] == [reply, shown, too_many, cancelled]
+        assert w.texts()[4].startswith("G1 stopped (it was cancelled): 3 agents, ")
 
 
 async def test_plain_words_start_a_swarm_through_the_brain(
