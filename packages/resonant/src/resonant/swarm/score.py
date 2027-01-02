@@ -33,14 +33,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
+import importlib.machinery
 import json
 import logging
 import math
 import os
+import re
 import shlex
 import shutil
 import sqlite3
-import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -88,6 +89,7 @@ proc = subprocess.run(CMD, shell=True, stdout=subprocess.PIPE)
 out = proc.stdout.decode(errors="replace")
 sys.stdout.write(out)
 score = None
+count = 0
 for line in out.splitlines():
     line = line.strip()
     if not line.startswith("{{"):
@@ -99,10 +101,11 @@ for line in out.splitlines():
     value = got.get("score") if isinstance(got, dict) else None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         score = float(value)
+        count += 1
 if proc.returncode != 0:
     sys.exit(proc.returncode)
-if score is None:
-    print('no {{"score": <number>}} line', file=sys.stderr)
+if score is None or count > 1:
+    print('not exactly one {{"score": <number>}} line', file=sys.stderr)
     sys.exit(0)  # no metric line: run.py records the run as failed
 print("metric=%r" % score)
 '''
@@ -283,11 +286,21 @@ def source_dir(workspace: str | None, rel: str) -> Path:
     return path
 
 
+def importable(path: Path) -> bool:
+    """A name Python could import from the folder it is in: a module file of any kind it
+    loads (``.py``, ``.pyc``, ``.so``, ... every ``importlib.machinery.all_suffixes()``), or a
+    folder named like a package (a regular one, or a namespace portion)."""
+    if path.is_dir() and not path.is_symlink():
+        return path.name.isidentifier()
+    return any(path.name.endswith(sfx) for sfx in importlib.machinery.all_suffixes())
+
+
 def shadowing(folder: Path, protected: Mapping[str, bytes], dirs: Sequence[str]) -> str | None:
     """What the candidate added that would run as part of the scorer, or None: a file inside
-    a protected folder that main doesn't have (``dirs``: the protected folders), or, next to
-    a protected Python file, a module named like the standard library's (Python imports the
-    script's own folder first: a ``json.py`` beside ``score.py`` would be the scorer's)."""
+    a protected folder that main doesn't have (``dirs``: the protected folders), or, beside a
+    protected Python file, anything importable that main doesn't put there (Python puts the
+    script's own folder first on ``sys.path``, so a ``json.pyc``, a ``numpy.py`` or a
+    ``pandas/`` there would be the scorer's own import, whatever its name)."""
     for d in dirs:
         base = folder / d
         if not base.is_dir():
@@ -296,18 +309,22 @@ def shadowing(folder: Path, protected: Mapping[str, bytes], dirs: Sequence[str])
             rel = path.relative_to(folder).as_posix()
             if (path.is_file() or path.is_symlink()) and rel not in protected:
                 return f"added {rel}"
-    names = set(sys.stdlib_module_names)
+    seen: set[Path] = set()
     for rel in protected:
         if not rel.endswith(".py"):
             continue
         base = (folder / rel).parent
-        for path in sorted(base.iterdir()) if base.is_dir() else []:
+        if base in seen or not base.is_dir():
+            continue
+        seen.add(base)
+        for path in sorted(base.iterdir()):
             got = path.relative_to(folder).as_posix()
-            if got in protected:
-                continue
-            stem = path.name.removesuffix(".py") if path.name.endswith(".py") else path.name
-            if stem in names and (path.name.endswith(".py") or path.is_dir()):
-                return f"added {got}"
+            if got in protected or any(p.startswith(got + "/") for p in protected):
+                continue  # main's own file, or a folder main's files are in
+            if path.name in OWNED:
+                continue  # Resonant's own, written over
+            if importable(path):
+                return f"added {got} beside the scorer"
     return None
 
 
@@ -485,28 +502,47 @@ class TreeScorer:
         res = Result("scored", diff=diff, main=main)
         out = tree / "swarms" / job.slug / "results"
         keep = results_dir(job.dir, job.slug)
+
+        def fresh() -> None:
+            """Each run in a new tree: main's infra and the snapshot (in the tournament folder,
+            which no guarded command can touch), so one run can't change the next one's
+            run.py, wrapper or held-out files."""
+            if tree.exists():
+                shutil.rmtree(tree)
+            for p, data in infra.items():
+                (tree / p).parent.mkdir(parents=True, exist_ok=True)
+                (tree / p).write_bytes(data)
+            shutil.copytree(snap, folder)
+            out.mkdir(parents=True, exist_ok=True)
+
         for _ in range(max(1, job.runs)):
-            await asyncio.to_thread(out.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(fresh)
             argv = ["python3", str(tree / RUN_PY), str(folder), "--timeout",
                     f"{max(1.0, job.timeout_s):.1f}", "--out", str(out), "--swarm", job.slug,
                     "--agent", job.author]  # fmt: skip
             got = await runner.run_guarded(runner.score_dir(job.swarm).name, argv, cwd=tree,
                                            timeout_s=job.timeout_s + GRACE_S)  # fmt: skip
-            path = record_path(got.stdout, tree, out)
+            said = run_line(got.stdout)
+            path = None if said is None else record_path(said.path, tree, out)
             if got.exit_code is None and path is None:
                 raise _Refused(f"timed out after {job.timeout_s:g}s")
             if path is None:
                 tail = " ".join((got.stderr or got.stdout).split())[-160:]
                 raise _Refused(f"run.py wrote no record (exit {got.exit_code}: {tail})")
+            assert said is not None
             rec = cast(dict[str, Any], json.loads(await asyncio.to_thread(path.read_text)))
-            if rec.get("id") != path.name.removesuffix(".json"):
-                raise _Refused("run.py's record doesn't match its name")
+            if rec.get("id") != path.name.removesuffix(".json") or not said.matches(rec):
+                # run.py's own line is what it recorded; the file was changed after it
+                raise _Refused("its results record was changed after run.py wrote it", dq=True)
             await asyncio.to_thread(_keep_record, path, rec, keep)
             rid = rec.get("id")
             if isinstance(rid, str):
                 res.records.append(rid)
             stdout = _log_text(tree, rec)
             res.usd += usd_of(score_line(stdout))
+            if score_lines(stdout) > 1:
+                res.status, res.why = "failed", 'it printed more than one {"score": ...} line'
+                return res
             metric = cast(dict[str, Any], rec.get("metric") or {})
             value = metric.get("value")
             if (
@@ -520,15 +556,65 @@ class TreeScorer:
         return res
 
 
-def record_path(stdout: str, tree: Path, out: Path) -> Path | None:
-    """The record ``run.py`` says it wrote (its own last line, ``... -> <path>``: the scoring
-    command's output goes to its log files, never there), when it is a plain file in
-    ``out``; None otherwise. Never the newest file in ``out``: the command could put one
-    there."""
-    lines = [line for line in stdout.splitlines() if " -> " in line]
-    if not lines:
-        return None
-    rel = lines[-1].rsplit(" -> ", 1)[1].strip()
+@dataclass(frozen=True)
+class RunLine:
+    """``run.py``'s own last line, ``<status>: <metric>=<value> -> <path>``. It is printed on
+    run.py's stdout, which the scoring command never has (its output goes to log files), so
+    it is what run.py recorded even if the record file was changed afterwards."""
+
+    status: str
+    value: float | None
+    path: str
+
+    def matches(self, rec: Mapping[str, Any]) -> bool:
+        metric = cast(dict[str, Any], rec.get("metric") or {})
+        got = metric.get("value")
+        if rec.get("status") != self.status:
+            return False
+        if self.value is None or isinstance(got, bool) or not isinstance(got, int | float):
+            return self.value is None and got is None
+        return math.isclose(float(got), self.value, rel_tol=1e-9, abs_tol=1e-12)
+
+
+_RUN_LINE = re.compile(r"^(ok|failed): .*=(\S+) -> (\S+)\s*$")
+
+
+def run_line(stdout: str) -> RunLine | None:
+    """The last ``run.py`` result line on its stdout, or None."""
+    found: RunLine | None = None
+    for line in stdout.splitlines():
+        m = _RUN_LINE.match(line.strip())
+        if m is None:
+            continue
+        try:
+            value: float | None = None if m.group(2) == "None" else float(m.group(2))
+        except ValueError:
+            continue
+        found = RunLine(m.group(1), value, m.group(3))
+    return found
+
+
+def score_lines(stdout: str) -> int:
+    """How many ``{"score": <number>}`` lines a run printed (exactly one counts)."""
+    n = 0
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            got: Any = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(got, dict) and isinstance(cast(dict[str, Any], got).get("score"),
+                                                int | float):  # fmt: skip
+            n += 1
+    return n
+
+
+def record_path(rel: str, tree: Path, out: Path) -> Path | None:
+    """The record ``run.py`` says it wrote (``rel``, from its own line), when it is a plain
+    file in ``out``; None otherwise. Never the newest file in ``out``: the command could put
+    one there."""
     path = tree / rel
     if (path.parent != out or not path.name.endswith(".json") or path.is_symlink()
             or not path.is_file()):  # fmt: skip

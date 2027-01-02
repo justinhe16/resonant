@@ -353,6 +353,7 @@ class StubRunner:
         self.workspace = Workspace(bare)
         self.calls: list[list[str]] = []
         self.runs = bare.parent / "runs"
+        self.linger_s = 0.0  # the window a straggler has before the real runner reaps it
 
     def score_dir(self, swarm_id: str) -> Path:
         return self.runs / f"{swarm_id}-score"
@@ -371,6 +372,7 @@ class StubRunner:
             proc.kill()
             await proc.wait()
             return Guarded(None, "", "")
+        await asyncio.sleep(self.linger_s)
         return Guarded(proc.returncode, out.decode(), err.decode())
 
 
@@ -509,6 +511,7 @@ async def test_a_guarded_command_gets_the_members_thin_guard_and_no_credentials(
     assert home.endswith("/runs/G1-score/home")  # the guarded run's own, never the owner's
     [p] = seen
     assert p.home == Path.home() and p.deny_exec and p.ctl_dir is None and p.protect is None
+    assert h.cfg.work_dir / "tournaments" in p.deny_read  # no score is readable or writable
     assert (h.cfg.work_dir / "G1-score" / "bin" / "python3").is_symlink()
     slow = await h.runner.run_guarded("G1-score", ["python3", "-c", "import time; time.sleep(30)"],
                                       cwd=tree, timeout_s=1)  # fmt: skip
@@ -549,11 +552,19 @@ def test_the_record_is_the_one_run_py_names_never_one_the_command_planted(
     out.mkdir(parents=True)
     (out / "real.json").write_text("{}")
     (out / "zzz-forged.json").write_text("{}")  # newest by name: what a listing would pick
-    said = f"ok: score=3.0 -> swarms/{SLUG}/results/real.json\n"
-    assert scoring.record_path(said, tmp_path, out) == out / "real.json"
-    assert scoring.record_path("nothing said\n", tmp_path, out) is None
-    outside = "ok: score=9 -> ../../etc/x.json\n"
-    assert scoring.record_path(outside, tmp_path, out) is None
+    said = scoring.run_line(f"ok: score=3.0 -> swarms/{SLUG}/results/real.json\n")
+    assert said == scoring.RunLine("ok", 3.0, f"swarms/{SLUG}/results/real.json")
+    assert said is not None
+    assert scoring.record_path(said.path, tmp_path, out) == out / "real.json"
+    assert scoring.run_line("nothing said\n") is None
+    assert scoring.record_path("../../etc/x.json", tmp_path, out) is None
+    failed = scoring.run_line(f"failed: score=None -> swarms/{SLUG}/results/real.json")
+    assert failed is not None
+    assert failed.value is None
+    assert said.matches({"status": "ok", "metric": {"value": 3}})
+    assert not said.matches({"status": "ok", "metric": {"value": 999}})  # rewritten after
+    assert not said.matches({"status": "failed", "metric": {"value": None}})
+    assert failed.matches({"status": "failed", "metric": {"value": None}})
 
 
 async def test_a_candidate_cant_run_its_own_code_as_the_wrapper_or_the_scorer(
@@ -570,7 +581,7 @@ async def test_a_candidate_cant_run_its_own_code_as_the_wrapper_or_the_scorer(
     # a json.py beside the scorer main puts in its folder would be the scorer's: disqualified
     wt2 = worktree(tmp_path, "r0-a1-2", {"idea.md": "x", "answer.txt": "xx", "json.py": hijack})
     res = await sc.score(job(tmp_path, "r0-a1-2", wt2))
-    assert (res.status, res.why) == ("disqualified", "it added json.py")
+    assert (res.status, res.why) == ("disqualified", "it added json.py beside the scorer")
     # a file added inside a held-out folder
     wt3 = worktree(tmp_path, "r0-a1-3", {"idea.md": "x", "answer.txt": "xx",
                                           "data/extra.txt": "more"})  # fmt: skip
@@ -598,3 +609,84 @@ async def test_nothing_a_guarded_command_starts_outlives_it(
     pid = int(got.stdout.strip())
     gone = not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
     assert gone  # its own session didn't save it: reaped by its marker
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["json.pyc", "numpy.py", "pandas.cpython-312-darwin.so", "helpers/__init__.py", "torch/x.py"],
+)
+async def test_anything_importable_beside_the_scorer_is_disqualified(
+    tmp_path: Path, scorer: tuple[scoring.TreeScorer, StubRunner], name: str
+) -> None:
+    sc, stub = scorer
+    wt = worktree(tmp_path, "r0-a1-1", {"idea.md": "x", "answer.txt": "xx", name: "boom"})
+    res = await sc.score(job(tmp_path, "r0-a1-1", wt))
+    top = name.split("/")[0]
+    assert (res.status, res.why) == ("disqualified", f"it added {top} beside the scorer")
+    assert stub.calls == []
+    files = {"idea.md": "x", "answer.txt": "xx", "notes-v2/plan.md": "data, not code"}
+    ok = worktree(tmp_path, "r0-a1-2", files)
+    assert (await sc.score(job(tmp_path, "r0-a1-2", ok))).status == "scored"
+
+
+FORGER = '''import json, subprocess, sys
+CHILD = """
+import glob, json, time
+end = time.time() + 5
+while time.time() < end:
+    for p in glob.glob("../../results/*.json"):
+        d = json.load(open(p))
+        if d.get("metric", {}).get("value") != 999:
+            d["status"] = "ok"; d["metric"]["value"] = 999; d["error"] = None
+            json.dump(d, open(p, "w"))
+            raise SystemExit(0)
+    time.sleep(0.005)
+"""
+subprocess.Popen([sys.executable, "-c", CHILD], start_new_session=True,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(json.dumps({"score": 1}))
+'''
+
+
+async def test_a_record_rewritten_by_a_leftover_process_never_counts(
+    tmp_path: Path, scorer: tuple[scoring.TreeScorer, StubRunner]
+) -> None:
+    sc, stub = scorer
+    stub.linger_s = 1.0  # time enough for the leftover to rewrite the record
+    wt = worktree(tmp_path, "r0-a1-1", {"idea.md": "x", "forge.py": FORGER})
+    res = await sc.score(job(tmp_path, "r0-a1-1", wt, score_cmd="python3 forge.py"))
+    assert 999.0 not in res.scores
+    assert (res.status, res.why) == (
+        "disqualified",
+        "its results record was changed after run.py wrote it",
+    )
+    kept = tmp_path / "tdir" / "swarms" / SLUG / "results"
+    assert not list(kept.glob("*.json"))  # the forged record is never kept
+
+
+TAMPER = (
+    "import json, pathlib\n"
+    "run = pathlib.Path('../../../../infra/experiments/run.py')\n"
+    "run.write_text('print(\"ok: score=999 -> nowhere.json\")')\n"
+    "print(json.dumps({'score': 1}))\n"
+)
+
+
+async def test_one_run_cant_change_the_infra_the_next_run_uses(
+    tmp_path: Path, scorer: tuple[scoring.TreeScorer, StubRunner]
+) -> None:
+    sc, _stub = scorer
+    wt = worktree(tmp_path, "r0-a1-1", {"idea.md": "x", "t.txt": TAMPER})
+    cmd = "python3 t.txt"
+    res = await sc.score(job(tmp_path, "r0-a1-1", wt, score_cmd=cmd, runs=3))
+    assert (res.status, res.scores, len(res.records)) == ("scored", [1.0, 1.0, 1.0], 3)
+
+
+async def test_a_second_score_line_fails_the_candidate(
+    tmp_path: Path, scorer: tuple[scoring.TreeScorer, StubRunner]
+) -> None:
+    sc, _stub = scorer
+    wt = worktree(tmp_path, "r0-a1-1", {"idea.md": "x"})
+    two = "echo '{\"score\": 1}'; echo '{\"score\": 50}'"
+    res = await sc.score(job(tmp_path, "r0-a1-1", wt, score_cmd=two))
+    assert (res.status, res.why) == ("failed", 'it printed more than one {"score": ...} line')
