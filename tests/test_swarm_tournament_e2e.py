@@ -190,7 +190,7 @@ async def test_rounds_are_scored_by_the_engine_ranked_and_evolved_to_the_patienc
     records = list((base / "results").glob("*.json"))
     assert len(records) == 15  # every candidate that ran (the cheat never ran)
     rec = json.loads(next(p for p in records if "r1-a1-1" in p.read_text()).read_text())
-    assert rec["command"] == "python3 _score.py" and rec["metric"]["value"] == 5.0
+    assert rec["command"] == "python3 -I _score.py" and rec["metric"]["value"] == 5.0
 
     # the explorers saw the ranking; the board never entered it
     said = [json.loads((h.tmp(m.code) / "turn-map.json").read_text()) for m in ms]
@@ -281,7 +281,7 @@ async def test_the_conclude_step_reruns_the_winner_and_reports_it(
     [verifier] = [m for m in members(db) if m.role == "verifier"]
     asked = json.loads((h.tmp(verifier.code) / "turn-map.json").read_text())[0]["prompt"]
     assert "from `swarms/" in asked and "/candidates/r1-a1-2`" in asked
-    assert "python3 _score.py" in asked
+    assert "python3 -I _score.py" in asked
     [(_who, report)] = h.chan.sent
     assert "Tournament winner: r1-a1-2 by" in report
     assert "score 5; the verifier's rerun: reproduced (rerun 5)." in report

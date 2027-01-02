@@ -496,7 +496,9 @@ def tournament_ask(
     names = "the files the score command names" + (f" and {', '.join(holdout)}" if holdout else "")
     held = (
         f"Before scoring a candidate, Resonant copies {names} from main into its folder, over "
-        "yours; a candidate that changes them is disqualified. "
+        "yours; a candidate that changes them, adds files inside them, or puts a module "
+        "named like a standard-library one (json.py, random.py) next to a Python scorer is "
+        "disqualified. "
     )
     rules = TOURNAMENT_RULES.format(cmd=clip(score_cmd, 300), better=better.capitalize(),
                                     held=held)  # fmt: skip

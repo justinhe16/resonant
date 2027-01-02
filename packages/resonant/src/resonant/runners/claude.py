@@ -6219,7 +6219,9 @@ class ClaudeRunner:
         ``tools`` linked), an environment built from nothing with no Claude or GitHub
         credential (the swarm-only key as ``SWARM_API_KEY`` when one is set, for paid calls
         the owner allowed swarms), its own process group, killed at ``timeout_s`` or when the
-        caller is cancelled. ``argv[0]`` may name one of ``tools``. The exit code is None when
+        caller is cancelled, and every process it left behind (marked with its own
+        ``RESONANT_RUN``, or working in its run dir) reaped when it ends. ``argv[0]`` may name
+        one of ``tools``. The exit code is None when
         it was killed at its time limit. ``SandboxError`` when the guard can't be built."""
         run_dir = self.cfg.work_dir / name
         p = Prepared(name, "", run_dir, cwd)
@@ -6239,6 +6241,8 @@ class ClaudeRunner:
         env = scratch_env(params, path_dirs=params.path_dirs)
         if (key := await self._swarm_key()) is not None:
             env[SWARM_KEY_ENV] = key
+        marker = f"guarded-{uuid.uuid4()}"  # what the reaper finds its stragglers by
+        env[MARKER_ENV] = marker
         full = list(self._wrap(head, params))
         proc = await asyncio.create_subprocess_exec(
             *full,
@@ -6249,6 +6253,7 @@ class ClaudeRunner:
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
         )
+        stragglers = Target(proc.pid, proc.pid, None, run_dir=run_dir, marker=marker)
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout_s)
         except TimeoutError:
@@ -6257,6 +6262,10 @@ class ClaudeRunner:
         except BaseException:
             await _kill_group(proc)
             raise
+        finally:
+            # anything it left running (a child in its own session, a daemon) ends with it,
+            # so nothing outlives one candidate's scoring to touch the next one's tree
+            await reaper.reap(stragglers, grace_s=1.0)
         tail = GUARDED_OUT_MAX
         return Guarded(proc.returncode, out.decode(errors="replace")[-tail:],
                        err.decode(errors="replace")[-tail:])  # fmt: skip

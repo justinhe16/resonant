@@ -40,6 +40,7 @@ import os
 import shlex
 import shutil
 import sqlite3
+import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -190,7 +191,8 @@ def under(path: str, prefix: str) -> bool:
 
 def experiment_toml(cid: str, swarm: str, direction: str, timeout_s: float) -> str:
     claim = f"candidate {cid} of swarm {swarm} scores this ({direction} is better)"
-    return (f"command = {json.dumps('python3 ' + WRAPPER)}\nclaim = {json.dumps(claim)}\n"
+    # -I: the wrapper never imports from the candidate's folder (a json.py of its own)
+    return (f"command = {json.dumps('python3 -I ' + WRAPPER)}\nclaim = {json.dumps(claim)}\n"
             f'metric = "score"\ntimeout_s = {max(1.0, timeout_s):.1f}\n')  # fmt: skip
 
 
@@ -279,6 +281,34 @@ def source_dir(workspace: str | None, rel: str) -> Path:
     if not real.is_relative_to(root) or real != path.absolute():
         raise _Refused("its folder is a symlink")
     return path
+
+
+def shadowing(folder: Path, protected: Mapping[str, bytes], dirs: Sequence[str]) -> str | None:
+    """What the candidate added that would run as part of the scorer, or None: a file inside
+    a protected folder that main doesn't have (``dirs``: the protected folders), or, next to
+    a protected Python file, a module named like the standard library's (Python imports the
+    script's own folder first: a ``json.py`` beside ``score.py`` would be the scorer's)."""
+    for d in dirs:
+        base = folder / d
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            rel = path.relative_to(folder).as_posix()
+            if (path.is_file() or path.is_symlink()) and rel not in protected:
+                return f"added {rel}"
+    names = set(sys.stdlib_module_names)
+    for rel in protected:
+        if not rel.endswith(".py"):
+            continue
+        base = (folder / rel).parent
+        for path in sorted(base.iterdir()) if base.is_dir() else []:
+            got = path.relative_to(folder).as_posix()
+            if got in protected:
+                continue
+            stem = path.name.removesuffix(".py") if path.name.endswith(".py") else path.name
+            if stem in names and (path.name.endswith(".py") or path.is_dir()):
+                return f"added {got}"
+    return None
 
 
 def overlay(folder: Path, protected: Mapping[str, bytes]) -> str | None:
@@ -394,8 +424,11 @@ class TreeScorer:
             raise _Refused(f"the research repo has no {RUN_PY} on {repo.base}")
         protected_paths = [*command_paths(job.score_cmd, list(blobs)), *job.holdout]
         protected: dict[str, bytes] = {}
+        protected_dirs: list[str] = []
         for prefix in dict.fromkeys(protected_paths):
             under_it = [p for p in blobs if under(p, prefix)]
+            if prefix not in blobs:
+                protected_dirs.append(prefix)
             if not under_it:
                 raise _Refused(f"the held-out path {prefix} isn't on {repo.base}")
             for p in under_it:
@@ -424,7 +457,9 @@ class TreeScorer:
                 (tree / p).parent.mkdir(parents=True, exist_ok=True)
                 (tree / p).write_bytes(data)
             copy_candidate(src, folder)
-            changed = overlay(folder, protected)
+            added = shadowing(folder, protected, protected_dirs)
+            edited = overlay(folder, protected)
+            verdict = added or (None if edited is None else f"changed {edited}")
             for name in OWNED:
                 path = folder / name
                 if path.is_dir() and not path.is_symlink():
@@ -438,7 +473,7 @@ class TreeScorer:
             if snap.exists():
                 shutil.rmtree(snap)
             shutil.copytree(folder, snap)
-            return changed
+            return verdict
 
         changed = await asyncio.to_thread(build)
         diff: str | None = None
@@ -446,7 +481,7 @@ class TreeScorer:
             parent = snapshot_dir(job.dir, job.slug) / job.parent
             diff = await asyncio.to_thread(diff_of, parent, snap)
         if changed is not None:
-            return Result("disqualified", why=f"it changed {changed}", diff=diff, main=main)
+            return Result("disqualified", why=f"it {changed}", diff=diff, main=main)
         res = Result("scored", diff=diff, main=main)
         out = tree / "swarms" / job.slug / "results"
         keep = results_dir(job.dir, job.slug)

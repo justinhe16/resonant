@@ -1051,7 +1051,7 @@ class SwarmEngine:
         self._save(swarm.code, plan)
         if isinstance(arch, tournament.Tournament):  # PER-395: its files, then its scoring
             await self._tournament_files(swarm, plan.state)
-            if tournament.jobs(plan.state) and adv.stop is None:
+            if adv.stop is None and self._next_job(self._get(swarm.code)) is not None:
                 self._start_scoring(swarm.code)
         started, why = 0, None
         for spec in adv.start:
@@ -1109,7 +1109,9 @@ class SwarmEngine:
     async def _score_pending(self, code: str) -> None:
         """Score the pending candidates one by one while the swarm runs, each result saved as
         it lands (a pause stops between candidates: nothing scored twice, nothing lost), then
-        tick so the round goes on."""
+        tick so the round goes on (only when one was: with too little time left to score, the
+        cap's own tick comes, not a loop of them)."""
+        done = 0
         while True:
             async with self._lock(code):
                 swarm = swarms_store.get(self.conn, code)
@@ -1132,6 +1134,7 @@ class SwarmEngine:
                 if not tournament.record(plan.state, job.cid, res.json()):
                     continue
                 self._save(code, plan)
+                done += 1
                 with atomic(self.conn):
                     if res.usd > 0:  # the paid calls inside scoring: a spend record
                         swarms_store.add_usage(self.conn, code, 0, res.usd)
@@ -1141,7 +1144,8 @@ class SwarmEngine:
                     audit(self.conn, "swarm.scored", swarm=code, candidate=job.cid,
                           status=res.status, score=res.score, runs=len(res.records),
                           why=res.why, usd=res.usd)  # fmt: skip
-        self._spawn(self.tick(code))
+        if done:
+            self._spawn(self.tick(code))
 
     def _next_job(self, swarm: Swarm) -> scoring.Job | None:
         """The first pending candidate, with each run's time limit (at most

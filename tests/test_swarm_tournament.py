@@ -414,7 +414,7 @@ async def test_a_candidate_is_scored_by_run_py_and_its_record_kept(
     results = tmp_path / "tdir" / "swarms" / SLUG / "results"
     rec = json.loads((results / f"{res.records[0]}.json").read_text())
     assert rec["status"] == "ok" and rec["metric"] == {"name": "score", "value": 4.0}
-    assert rec["cwd"] == f"{FOLDER}candidates/r0-a1-1" and rec["command"] == "python3 _score.py"
+    assert rec["cwd"] == f"{FOLDER}candidates/r0-a1-1" and rec["command"] == "python3 -I _score.py"
     assert rec["agent"] == "R2" and rec["swarm"] == SLUG
     assert (results / f"{res.records[0]}.stdout.log").is_file()
     snap = tmp_path / "tdir" / "swarms" / SLUG / "candidates" / "r0-a1-1"
@@ -554,3 +554,47 @@ def test_the_record_is_the_one_run_py_names_never_one_the_command_planted(
     assert scoring.record_path("nothing said\n", tmp_path, out) is None
     outside = "ok: score=9 -> ../../etc/x.json\n"
     assert scoring.record_path(outside, tmp_path, out) is None
+
+
+async def test_a_candidate_cant_run_its_own_code_as_the_wrapper_or_the_scorer(
+    tmp_path: Path, scorer: tuple[scoring.TreeScorer, StubRunner]
+) -> None:
+    sc, stub = scorer
+    hijack = 'print("metric=999")\nraise SystemExit(0)\n'
+    # a subprocess.py of its own (no Python scorer beside it): the wrapper runs isolated (-I)
+    files = {"idea.md": "x", "answer.txt": "xx", "subprocess.py": hijack}
+    wt = worktree(tmp_path, "r0-a1-1", files)
+    echo = "echo '{\"score\": 2}'"
+    res = await sc.score(job(tmp_path, "r0-a1-1", wt, score_cmd=echo))
+    assert (res.status, res.scores) == ("scored", [2.0])
+    # a json.py beside the scorer main puts in its folder would be the scorer's: disqualified
+    wt2 = worktree(tmp_path, "r0-a1-2", {"idea.md": "x", "answer.txt": "xx", "json.py": hijack})
+    res = await sc.score(job(tmp_path, "r0-a1-2", wt2))
+    assert (res.status, res.why) == ("disqualified", "it added json.py")
+    # a file added inside a held-out folder
+    wt3 = worktree(tmp_path, "r0-a1-3", {"idea.md": "x", "answer.txt": "xx",
+                                          "data/extra.txt": "more"})  # fmt: skip
+    res = await sc.score(job(tmp_path, "r0-a1-3", wt3, holdout=("data",)))
+    assert (res.status, res.why) == ("disqualified", "it added data/extra.txt")
+    assert len(stub.calls) == 1  # only the first one ran
+
+
+async def test_nothing_a_guarded_command_starts_outlives_it(
+    tmp_path: Path, db: sqlite3.Connection
+) -> None:
+    import psutil
+    from test_runner_claude import build
+
+    h = build(tmp_path, db)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    code = (
+        "import subprocess, sys\n"  # detached like a command under run.py (its logs, not our pipe)
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "print(p.pid)\n"
+    )
+    got = await h.runner.run_guarded("G1-score", ["python3", "-c", code], cwd=tree, timeout_s=30)
+    pid = int(got.stdout.strip())
+    gone = not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    assert gone  # its own session didn't save it: reaped by its marker
