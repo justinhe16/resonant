@@ -1,5 +1,5 @@
 import { ChevronDown, CircleAlert } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Empty, OutsideBadge, Rows, StateBadge } from "@/components/bits";
 import { Explainer } from "@/components/Explainer";
 import { ListRow } from "@/components/ListRow";
@@ -51,22 +51,30 @@ export function Swarms({
   const switchId = useId();
   const hintId = useId();
   const [pending, setPending] = useState<boolean | null>(null);
+  // The newest snapshot's time when the answer arrives: a poll that landed mid-request must not
+  // drop the hold early.
+  const latest = useRef(takenAt);
+  useEffect(() => {
+    latest.current = takenAt;
+  }, [takenAt]);
   const [confirmed, setConfirmed] = useState<{ value: boolean; at: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const allowed = pending ?? (confirmed && confirmed.at === takenAt ? confirmed.value : block.allowed);
   const status = switchStatus({ ...block, allowed });
-  const disabled = !block.enabled || !write || pending !== null;
+  const disabled = !block.enabled || !write;
+  // Busy, not disabled, while the request is in flight: a disabled control loses keyboard focus.
+  const busy = pending !== null;
   const swarms = [...block.swarms.filter(isActiveSwarm), ...block.swarms.filter((s) => !isActiveSwarm(s))];
   const active = block.swarms.filter(isActiveSwarm).length;
 
   const toggle = async (next: boolean) => {
-    if (!write) return;
+    if (!write || busy) return;
     setError(null);
     setPending(next);
     try {
       const res = await write(next);
-      setConfirmed({ value: res.allowed, at: takenAt });
+      setConfirmed({ value: res.allowed, at: latest.current });
       onChanged?.();
     } catch (e) {
       setConfirmed(null);
@@ -99,6 +107,8 @@ export function Swarms({
             id={switchId}
             checked={allowed}
             disabled={disabled}
+            aria-disabled={busy || undefined}
+            aria-busy={busy || undefined}
             onCheckedChange={(v) => void toggle(v)}
             aria-describedby={hint || error ? hintId : undefined}
           />

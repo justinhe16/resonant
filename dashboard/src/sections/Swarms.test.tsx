@@ -179,17 +179,37 @@ describe("the allow-swarm switch", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("is flipped and disabled only while the request is in flight", async () => {
+  it("is flipped and busy only while the request is in flight, keeping keyboard focus", async () => {
     const u = user();
     const { write, settle } = held();
     mount(local.swarm!, { write });
-    await u.click(theSwitch());
+    theSwitch().focus();
+    await u.keyboard(" ");
     expect(write).toHaveBeenCalledWith(false);
     expect(theSwitch()).toHaveAttribute("aria-checked", "false");
-    expect(theSwitch()).toBeDisabled();
+    expect(theSwitch()).toHaveAttribute("aria-disabled", "true");
+    expect(theSwitch()).toHaveFocus();
+    await u.keyboard(" "); // ignored while busy: one request at a time
+    expect(write).toHaveBeenCalledTimes(1);
     settle(new Error("boom"));
-    await waitFor(() => expect(theSwitch()).toBeEnabled());
+    await waitFor(() => expect(theSwitch()).not.toHaveAttribute("aria-disabled"));
     expect(theSwitch()).toHaveAttribute("aria-checked", "true");
+    expect(theSwitch()).toHaveFocus();
+  });
+
+  it("keeps the daemon's answer when a poll lands mid-request with the old state", async () => {
+    const u = user();
+    const { write, settle } = held();
+    const view = mount(local.swarm!, { write });
+    await u.click(theSwitch());
+    // A poll from before the write lands while the request is open.
+    view.rerender(<Swarms block={local.swarm!} now={NOW} takenAt="2026-10-16T09:00:10Z" write={write} />);
+    settle({ allowed: false, changed: true });
+    await waitFor(() => expect(theSwitch()).not.toHaveAttribute("aria-disabled"));
+    expect(theSwitch()).toHaveAttribute("aria-checked", "false");
+    // The next snapshot rules again.
+    view.rerender(<Swarms block={{ ...local.swarm!, allowed: false }} now={NOW} takenAt="2026-10-16T09:00:20Z" write={write} />);
+    expect(theSwitch()).toHaveAttribute("aria-checked", "false");
   });
 
   it("403: returns to its previous position and says why", async () => {
