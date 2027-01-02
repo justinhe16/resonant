@@ -79,6 +79,7 @@ from resonant.store import approvals, pulse, questions, repos, runs, system_text
 from resonant.store import extensions as ext_store
 from resonant.store import jobs as job_store
 from resonant.store import secret_expiry as expiry_store
+from resonant.store import swarms as swarm_store
 from resonant.store import tasks as task_store
 from resonant.store.audit import EVENT_NAME, run_events, task_events
 from resonant.store.claude_brain import recent_tools, tool_counts
@@ -87,9 +88,15 @@ from resonant.store.db import kv_get, utcnow
 from resonant.store.extensions import ExtensionStatus
 from resonant.store.pulse import Urgency
 from resonant.store.repos import Mode
+from resonant.store.runs import Role as RunRole
 from resonant.store.runs import Status as RunStatus
 from resonant.store.runs import Step as RunStep
 from resonant.store.runs import WaitReason
+from resonant.store.swarms import Arch as SwarmArch
+from resonant.store.swarms import PauseReason as SwarmPause
+from resonant.store.swarms import PostKind as SwarmPostKind
+from resonant.store.swarms import State as SwarmState
+from resonant.swarm import switch as swarm_switch
 from resonant_sdk import DEFAULT_LEVEL, Effect
 
 SCHEMA_VERSION: Final = 2
@@ -126,6 +133,9 @@ EXT_MCP_SERVERS = 5
 EXT_SECRETS = 10
 EXT_REPOS = 20
 RUNNER_MISSING = 10
+SWARM_ITEMS = 8  # PER-391: active swarms first, then the latest ended ones
+SWARM_MEMBERS = 20  # a swarm's newest members
+SWARM_POSTS = 5  # a swarm's last board posts
 
 # A field only the local tier carries. ``to_remote`` clears it; None is left out of the output.
 LOCAL_ONLY: Final[JsonDict] = {"x-tier": "local"}
@@ -954,6 +964,58 @@ class Diagram(_Model):
     truncated: bool = False  # True: over ``DIAGRAM_NODES``/``DIAGRAM_EDGES``, the rest left out
 
 
+class SwarmMember(_Model):
+    """PER-391: one run of a swarm (its tokens: all four kinds)."""
+
+    code: Txt16
+    role: RunRole | None
+    model: Txt40 | None
+    status: RunStatus
+    tokens: int
+
+
+class SwarmPost(_Model):
+    """PER-391: one post on a swarm's board (``swarm_posts``): a member's words."""
+
+    kind: SwarmPostKind
+    author: Txt16  # the member's run code
+    body: Txt300
+    at: datetime
+
+
+class SwarmItem(_Model):
+    """PER-391: one research swarm, its caps and what it has used. ``outside`` lists
+    ``last_posts`` when it has any (its members wrote them)."""
+
+    code: Txt16
+    goal: Txt300
+    arch: SwarmArch
+    state: SwarmState
+    pause_reason: SwarmPause | None
+    stop_reason: Txt40 | None
+    tokens_used: int
+    max_tokens: int | None
+    usd_used: float
+    max_usd: float | None
+    active_seconds: float
+    max_seconds: int | None
+    stop_at: datetime | None
+    members: list[SwarmMember] = _list()
+    last_posts: list[SwarmPost] = _list()
+    outside: list[OutsideName] = _list()
+
+
+class SwarmBlock(_Model):
+    """PER-391: research swarms: the config switch (``swarm.enabled``), the owner's
+    allow-swarm switch (kv ``swarm_allowed``; a swarm runs only when both are on), the member
+    slots over every swarm, and the swarms (active first)."""
+
+    enabled: bool
+    allowed: bool
+    slots: Slots
+    swarms: list[SwarmItem] = _list()
+
+
 class Snapshot(_Model):
     """Everything the dashboard shows, at ``taken_at``."""
 
@@ -1006,6 +1068,8 @@ class Snapshot(_Model):
     secrets: list[SecretExpiry] = Field(
         default_factory=list[SecretExpiry], exclude_if=lambda v: not v
     )
+    # PER-391: research swarms and the allow-swarm switch; None from a daemon before it
+    swarm: SwarmBlock | None = _omit()
 
 
 # --- tiers --------------------------------------------------------------------------------
@@ -1917,6 +1981,7 @@ def build_snapshot(
         jobs=_registered_jobs(conn, ctx, t),
         channels=_channels(slack),
         secrets=_secrets(conn, settings, secret_facts, now, t),
+        swarm=swarm_block(conn, settings, t),
     )
 
 
@@ -1989,6 +2054,84 @@ def _registered_jobs(conn: sqlite3.Connection, ctx: _Context, t: _Text) -> list[
             )
         )
     return out
+
+
+def _tokens(r: runs.Run) -> int:
+    return sum(v or 0 for v in (r.tokens_in, r.tokens_out, r.tokens_cache_read,
+                                r.tokens_cache_write))  # fmt: skip
+
+
+def swarm_item(conn: sqlite3.Connection, s: swarm_store.Swarm, t: _Text) -> SwarmItem:
+    """PER-391: one swarm as the dashboard shows it (and ``POST /api/swarm/allowed`` answers)."""
+    members = swarm_store.members(conn, s.code)
+    posts = swarm_store.latest_posts(conn, s.code, SWARM_POSTS)
+    return SwarmItem(
+        code=t(s.code, 16),
+        goal=t(s.goal, 300),
+        arch=s.arch,
+        state=s.state,
+        pause_reason=s.pause_reason,
+        stop_reason=t.opt(s.stop_reason, 40),
+        tokens_used=max(s.tokens_used, sum(_tokens(m) for m in members)),
+        max_tokens=s.max_tokens,
+        usd_used=round(max(s.usd_used, sum(m.cost_usd or 0.0 for m in members)), 4),
+        max_usd=s.max_usd,
+        active_seconds=round(s.active_seconds, 1),
+        max_seconds=s.max_seconds,
+        stop_at=s.stop_at,
+        members=[
+            SwarmMember(
+                code=t(m.code, 16),
+                role=m.role,
+                model=t.opt(m.model, 40),
+                status=m.status,
+                tokens=_tokens(m),
+            )
+            for m in members[-SWARM_MEMBERS:]
+        ],
+        last_posts=[
+            SwarmPost(kind=p.kind, author=t(p.run_code, 16), body=t(p.body, 300), at=p.created_at)
+            for p in posts
+        ],
+        outside=["last_posts"] if posts else [],
+    )
+
+
+def swarms_shown(conn: sqlite3.Connection) -> list[swarm_store.Swarm]:
+    """Active swarms first (oldest first), then the latest ended ones, ``SWARM_ITEMS`` in all."""
+    active = swarm_store.list_active(conn)
+    rows = conn.execute(
+        "SELECT code FROM swarms WHERE state IN ('done', 'cancelled', 'failed')"
+        " ORDER BY seq DESC LIMIT ?",
+        (SWARM_ITEMS,),
+    ).fetchall()
+    ended = [s for s in (swarm_store.get(conn, r["code"]) for r in rows) if s is not None]
+    return [*active, *ended][:SWARM_ITEMS]
+
+
+def swarm_items(conn: sqlite3.Connection, redactor: Redactor | None = None) -> list[SwarmItem]:
+    """PER-391: the swarms the snapshot shows, for ``POST /api/swarm/allowed``'s answer."""
+    t = _Text(redactor)
+    return [swarm_item(conn, s, t) for s in swarms_shown(conn)]
+
+
+def swarm_block(conn: sqlite3.Connection, settings: Settings, t: _Text) -> SwarmBlock:
+    """PER-391: the switch, the member slots (``swarm.caps.member_slots`` over the runner's
+    sessions) and the swarms. Both tiers carry it: the remote one shows it, and nothing on
+    the remote path can change it (the relay serves GET and HEAD only)."""
+    from resonant.swarm import caps  # ``resonant.runners`` at import time: a cycle
+
+    claude = settings.claude
+    active = swarm_store.list_active(conn)
+    working = sum(1 for s in active for m in swarm_store.members(conn, s.code)
+                  if m.status == "running")  # fmt: skip
+    max_runs = max(1, claude.max_concurrent - claude.reserved_oncall_slots)
+    return SwarmBlock(
+        enabled=settings.swarm.enabled,
+        allowed=swarm_switch.is_allowed(conn),
+        slots=Slots(used=working, max=caps.member_slots(settings.swarm.max_slots, max_runs)),
+        swarms=[swarm_item(conn, s, t) for s in swarms_shown(conn)],
+    )
 
 
 def _channels(slack: Mapping[str, Any] | None) -> Channels | None:

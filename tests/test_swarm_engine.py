@@ -61,6 +61,7 @@ def swarm_world(
     h.keychain.items[SWARM_KEY_REF] = SWARM_KEY
     h.loop.slots = SlotPool(max_runs + 2, 1)  # the loop's Claude slots are never the limit here
     planner = FakePlanner()
+    kv_set(db, "swarm_allowed", True)  # PER-391: the owner's switch (off by default)
     engine = SwarmEngine(
         db,
         cfg=SwarmConfig(enabled=True, repo="research", tick_s=0.2, **cfg),
@@ -69,6 +70,7 @@ def swarm_world(
         planner=planner,
         create_task=h.loop.create_task,
         cancel_task=h.loop.cancel,
+        wake_task=h.loop.wake,
     )
     attach(h, engine, h.loop)
     return h, engine, planner
@@ -420,7 +422,8 @@ async def test_a_restart_mid_swarm_resumes_with_the_budget_left(
     engine2 = SwarmEngine(db, cfg=engine.cfg, runner=lambda: h.runner,
                           channel=h.chan,  # pyright: ignore[reportArgumentType]
                           planner=planner, create_task=loop2.create_task,
-                          cancel_task=loop2.cancel, tick_s=0.2)  # fmt: skip
+                          cancel_task=loop2.cancel, wake_task=loop2.wake,
+                          tick_s=0.2)  # fmt: skip
     h.runner._create_task = loop2.create_task  # pyright: ignore[reportPrivateUsage]
     h.runner._cancel_task = loop2.cancel  # pyright: ignore[reportPrivateUsage]
     attach(h, engine2, loop2)

@@ -2100,5 +2100,103 @@
     ],
     "processes_scanned": true,
     "truncated": false
+  },
+  "swarm": {
+    "enabled": true,
+    "allowed": false,
+    "slots": {
+      "used": 0,
+      "max": 4
+    },
+    "swarms": [
+      {
+        "code": "G2",
+        "goal": "compare three approaches to caching the parser's tables",
+        "arch": "independent",
+        "state": "paused",
+        "pause_reason": "switch_off",
+        "stop_reason": null,
+        "tokens_used": 1843200,
+        "max_tokens": 400000000,
+        "usd_used": 1.9241,
+        "max_usd": 10.0,
+        "active_seconds": 2712.4,
+        "max_seconds": 14400,
+        "stop_at": null,
+        "members": [
+          {
+            "code": "R41",
+            "role": "explorer",
+            "model": "sonnet",
+            "status": "waiting",
+            "tokens": 921600
+          },
+          {
+            "code": "R42",
+            "role": "explorer",
+            "model": "sonnet",
+            "status": "waiting",
+            "tokens": 614400
+          },
+          {
+            "code": "R43",
+            "role": "explorer",
+            "model": "sonnet",
+            "status": "queued",
+            "tokens": 307200
+          }
+        ],
+        "last_posts": [
+          {
+            "kind": "exploring",
+            "author": "R41",
+            "body": "Trying a memoized table per grammar rule.",
+            "at": "2026-10-16T08:12:11Z"
+          },
+          {
+            "kind": "result",
+            "author": "R42",
+            "body": "A flat array beats the dict by 2.1x on the bench.",
+            "at": "2026-10-16T08:30:40Z"
+          }
+        ],
+        "outside": [
+          "last_posts"
+        ]
+      },
+      {
+        "code": "G1",
+        "goal": "survey open-source log shippers",
+        "arch": "independent",
+        "state": "done",
+        "pause_reason": null,
+        "stop_reason": "time",
+        "tokens_used": 5201000,
+        "max_tokens": 400000000,
+        "usd_used": 4.5,
+        "max_usd": 10.0,
+        "active_seconds": 1800.0,
+        "max_seconds": 1800,
+        "stop_at": null,
+        "members": [
+          {
+            "code": "R38",
+            "role": "explorer",
+            "model": "sonnet",
+            "status": "cancelled",
+            "tokens": 2600500
+          },
+          {
+            "code": "R39",
+            "role": "explorer",
+            "model": "sonnet",
+            "status": "cancelled",
+            "tokens": 2600500
+          }
+        ],
+        "last_posts": [],
+        "outside": []
+      }
+    ]
   }
 }

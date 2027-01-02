@@ -124,6 +124,15 @@ def test_only_get_and_head(server: Server, method: str):
     assert_strict(headers)
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
+def test_no_write_reaches_the_swarm_switch(server: Server, method: str):
+    """PER-391: the daemon's one write (``POST /api/swarm/allowed``) is loopback-only; the
+    relay, the page's remote path, has no route that could carry it."""
+    status, headers, _ = server.request("/api/swarm/allowed", method=method)
+    assert status == 405
+    assert headers["allow"] == "GET, HEAD"
+
+
 def test_refused_request_closes_the_connection(server: Server):
     """A POST body is never read, so it must not be parsed as the next request."""
     import socket

@@ -214,6 +214,7 @@ REPORTS: dict[str, Callable[[dict[str, Any]], str | None]] = {
     "start_run": _run_text,
     "start_swarm": _run_text,  # PER-390: the swarm's start line, or why not
     "cancel_swarm": _run_text,
+    "set_swarm_allowed": _run_text,  # PER-391: what the switch paused or resumed
     "cancel_run": _run_text,
     "continue_run": _run_text,
     "merge_run": _run_text,

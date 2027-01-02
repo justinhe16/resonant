@@ -385,6 +385,7 @@ COMMAND_RENDERS: dict[str, Render] = {
     "/ext": render_extensions,
     "/pulse": render_text,
     "/runs": render_runs,
+    "/swarm": render_text,  # PER-391: /swarm status (list_swarms' code-built text)
     "/repos": render_repos,
     "/rules": render_rules,
 }

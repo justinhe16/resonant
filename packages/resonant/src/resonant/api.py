@@ -14,6 +14,15 @@ PER-306: ``GET /api/instances`` lists this daemon and the other instances of its
 ``instances:`` config, and ``GET /api/instances/<name>/dashboard`` proxies one's
 ``/api/dashboard`` over loopback (its Remote Control links and approval codes stripped), so
 the page can switch instances and stay same-origin.
+
+PER-391: ``POST /api/swarm/allowed`` (``{"allowed": true|false}``) is the dashboard's one
+write: the allow-swarm switch (``SwarmEngine.set_allowed``). On top of the loopback checks it
+takes only ``Content-Type: application/json`` (a cross-site form can't send that without a
+CORS preflight, which this app never answers), a ``Host`` with the daemon's own port, and an
+``Origin`` (when the browser sends one) that is that same ``http://host:port``; a
+``Sec-Fetch-Site`` other than ``same-origin``/``none`` is refused too. 403 for any of those,
+422 for a bad body. The relay serves GET and HEAD only and the Supabase push only sends the
+snapshot, so no remote path reaches it.
 """
 
 from __future__ import annotations
@@ -39,7 +48,13 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from resonant import __version__
 from resonant.config import Settings, is_loopback
 from resonant.dashboard.diagram import cached_scan
-from resonant.dashboard.snapshot import Snapshot, build_snapshot, panel_day, strip_local_json
+from resonant.dashboard.snapshot import (
+    Snapshot,
+    build_snapshot,
+    panel_day,
+    strip_local_json,
+    swarm_items,
+)
 from resonant.extensions.panel_history import parse_day
 from resonant.gateway.channel import ChannelError
 from resonant.loop import Loop
@@ -65,6 +80,8 @@ RUNNER_CHECK_TTL_S = 60.0  # the runner's set-up check asks the Keychain (by nam
 RUNNER_CHECK_FAILED = "the runner's set-up check failed (see the daemon log)"
 INSTANCE_TIMEOUT_S = 5.0  # PER-306: another instance's /api/dashboard, over loopback
 INSTANCE_MAX_BYTES = 8 * 1024 * 1024
+SWARM_ALLOWED_PATH = "/api/swarm/allowed"  # PER-391
+SWARM_BODY_MAX = 1024
 
 log = logging.getLogger(__name__)
 
@@ -376,6 +393,64 @@ async def notify_owner(state: DaemonState, request: Request) -> JSONResponse:
     return JSONResponse({"outcome": outcome, "reason": reason})
 
 
+def _port(host: str) -> int:
+    """A Host header's port (80 when it names none)."""
+    tail = host.rsplit("]", 1)[-1] if host.startswith("[") else host
+    _, sep, port = tail.rpartition(":")
+    return int(port) if sep and port.isdigit() else 80
+
+
+def same_origin_refusal(state: DaemonState, request: Request) -> str | None:
+    """PER-391: why a write from the local dashboard is refused (403), or None. The loopback
+    client and Host were checked by ``LoopbackOnly``; this adds the JSON body type, the
+    daemon's own port, and the page's origin being the daemon's own."""
+    ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ctype != "application/json":
+        return "needs Content-Type: application/json"
+    host = request.headers.get("host", "")
+    if host_name(host) is None or _port(host) != state.settings.api.port:
+        return "not this daemon's host"
+    origin = request.headers.get("origin")
+    if origin is not None and origin.lower() != f"http://{host.lower()}":
+        return "cross-origin"
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site.lower() not in ("same-origin", "none"):
+        return "cross-site"
+    return None
+
+
+async def swarm_allowed(state: DaemonState, request: Request) -> JSONResponse:
+    """PER-391 ``POST /api/swarm/allowed``: turn swarm research on or off from the Mini's own
+    browser. ``{"allowed", "changed", "swarms"}`` (the swarms as the snapshot shows them);
+    403 for another host or a cross-origin page, 422 for a bad body, 503 without a swarm
+    engine in this daemon."""
+    why = same_origin_refusal(state, request)
+    if why is not None:
+        log.warning("swarm switch refused: %s", why)
+        return JSONResponse({"detail": why}, status_code=403)
+    raw = await request.body()
+    if len(raw) > SWARM_BODY_MAX:
+        return JSONResponse({"detail": f"body over {SWARM_BODY_MAX} bytes"}, status_code=422)
+    try:
+        body: object = json.loads(raw)
+    except ValueError:
+        return JSONResponse({"detail": "the body isn't JSON"}, status_code=422)
+    allowed = cast(dict[str, Any], body).get("allowed") if isinstance(body, dict) else None
+    if not isinstance(allowed, bool) or set(cast(dict[str, Any], body)) != {"allowed"}:
+        return JSONResponse({"detail": 'the body is {"allowed": true|false}'}, status_code=422)
+    from resonant.swarm.engine import SwarmEngine  # the engine imports the runner
+
+    found = None if state.components is None else state.components.runners.get("swarm")
+    if not isinstance(found, SwarmEngine):
+        return JSONResponse({"detail": "swarms aren't set up in this daemon"}, status_code=503)
+    res = await found.set_allowed(allowed, by=_owner(state) or "owner", via="dashboard")
+    swarms = [s.model_dump(mode="json") for s in swarm_items(state.conn)]
+    return JSONResponse(
+        {"allowed": res.allowed, "changed": res.changed, "swarms": swarms},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def create_app(state: DaemonState, *, dashboard_dist: Path | None = None) -> FastAPI:
     app = FastAPI(title="resonant", version=__version__, docs_url=None, redoc_url=None)
     app.add_middleware(LoopbackOnly)
@@ -447,6 +522,10 @@ def create_app(state: DaemonState, *, dashboard_dist: Path | None = None) -> Fas
     @app.post(NOTIFY_OWNER_PATH)
     async def notify_owner_route(request: Request) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
         return await notify_owner(state, request)
+
+    @app.post(SWARM_ALLOWED_PATH)
+    async def swarm_allowed_route(request: Request) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        return await swarm_allowed(state, request)
 
     @app.get("/api/channels")
     async def channels() -> list[dict[str, Any]]:  # pyright: ignore[reportUnusedFunction]

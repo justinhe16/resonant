@@ -46,6 +46,8 @@ CHAT_WRITES = {
     # PER-390: one decision per swarm, bounded by its caps and the thin guard; cancel stops it
     "start_swarm",
     "cancel_swarm",
+    # PER-391: the owner's allow-swarm switch ("pause the swarms"); chat asks a plain yes (L2)
+    "set_swarm_allowed",
     # Repos (EM-8): add and forget only change Resonant's own list (L3); creating a repo,
     # opening the add-CI PR and merging it act on GitHub, so chat asks a plain yes (L2).
     "add_repo",
