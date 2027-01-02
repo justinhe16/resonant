@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from resonant.executor import CallContext, ToolFailed, ToolHandler
 from resonant.store import swarms as swarms_store
+from resonant.store import system_texts
 from resonant.store import tasks as task_store
 from resonant.store.runs import Run
 from resonant.store.swarms import Swarm
@@ -314,6 +315,15 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
         # the swarm's lines go to the thread it was asked in (the calling task's)
         task = task_store.get_task(ctx.conn, call.task_id) if call is not None else None
         ref = None if task is None else task.channel_ref
+        # PER-398: a goal asked for after outside text, or by someone other than the owner,
+        # is outside text wherever the swarm shows it
+        outside = (call is not None and call.origin == "tainted") or (
+            task is not None
+            and (
+                system_texts.tainted(task.checkpoint)
+                or (task.principal is not None and task.principal != ctx.principals.owner)
+            )
+        )
         result = await found.start(
             goal,
             ctx.principals.owner,
@@ -325,6 +335,7 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
             usd=usd,
             score_cmd=score,
             channel_ref=ref,
+            outside=outside,
         )
         from resonant.swarm.engine import SwarmRefused  # the engine imports the runner
 
@@ -369,7 +380,8 @@ def handlers(ctx: BuiltinContext) -> dict[str, ToolHandler]:
             raise ToolFailed("set_swarm_allowed: allowed is true or false")
         owner = ctx.principals.owner
         task = task_store.get_task(ctx.conn, call.task_id) if call is not None else None
-        if task is not None and task.principal != owner:  # the gate's ADMIN_TOOLS too
+        # the gate's ADMIN_TOOLS too; PER-398: closed when the asking task can't be found
+        if task is None or task.principal != owner:
             raise ToolFailed("set_swarm_allowed: only the owner turns swarm research on or off")
         found = engine()
         if found is None:

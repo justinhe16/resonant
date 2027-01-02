@@ -2275,7 +2275,7 @@
           }
         ],
         "last_posts": [],
-        "outside": []
+        "outside": ["goal", "stop_reason"]
       }
     ]
   }

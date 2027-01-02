@@ -135,6 +135,9 @@ describe("Research swarms, the other fixtures", () => {
     expect(theSwitch()).toHaveAttribute("aria-checked", "true");
     expect(theSwitch()).toHaveAccessibleDescription(SWARM_READ_ONLY_HINT);
     expect(screen.getByText("Change this by text (/swarm on|off) or on the Mini")).toBeInTheDocument();
+    // PER-398: a swarm asked for after outside text shows its goal as outside text
+    expect(within(within(card("G1")).getByTestId("swarm-goal")).getByRole("button", { name: /Outside text/ })).toBeInTheDocument();
+    expect(within(within(card("G2")).getByTestId("swarm-goal")).queryByRole("button", { name: /Outside text/ })).toBeNull();
   });
 
   it("empty: says how to start one", () => {

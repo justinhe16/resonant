@@ -428,6 +428,9 @@ async def swarm_allowed(state: DaemonState, request: Request) -> JSONResponse:
     if why is not None:
         log.warning("swarm switch refused: %s", why)
         return JSONResponse({"detail": why}, status_code=403)
+    length = request.headers.get("content-length")  # PER-398: before reading the body
+    if length is not None and length.isdigit() and int(length) > SWARM_BODY_MAX:
+        return JSONResponse({"detail": f"body over {SWARM_BODY_MAX} bytes"}, status_code=422)
     raw = await request.body()
     if len(raw) > SWARM_BODY_MAX:
         return JSONResponse({"detail": f"body over {SWARM_BODY_MAX} bytes"}, status_code=422)
@@ -444,7 +447,7 @@ async def swarm_allowed(state: DaemonState, request: Request) -> JSONResponse:
     if not isinstance(found, SwarmEngine):
         return JSONResponse({"detail": "swarms aren't set up in this daemon"}, status_code=503)
     res = await found.set_allowed(allowed, by=_owner(state) or "owner", via="dashboard")
-    swarms = [s.model_dump(mode="json") for s in swarm_items(state.conn)]
+    swarms = [s.model_dump(mode="json") for s in swarm_items(state.conn, owner=_owner(state))]
     return JSONResponse(
         {"allowed": res.allowed, "changed": res.changed, "swarms": swarms},
         headers={"Cache-Control": "no-store"},

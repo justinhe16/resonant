@@ -3872,7 +3872,7 @@
     },
     "SwarmItem": {
       "additionalProperties": false,
-      "description": "PER-391: one research swarm, its caps and what it has used. ``outside`` lists\n``last_posts`` when it has any (its members wrote them).",
+      "description": "PER-391: one research swarm, its caps and what it has used. ``outside`` lists\n``last_posts`` when it has any (its members wrote them); PER-398: ``goal`` (and\n``stop_reason``) when the swarm was asked for after outside text or by someone other than\nthe owner, and ``stop_reason`` when it quotes a member.",
       "properties": {
         "active_seconds": {
           "title": "Active Seconds",

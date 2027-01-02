@@ -304,6 +304,10 @@ NO_GH_DIR = "gh-none"  # an empty gh config dir for runs with no GitHub token
 TASK_KIND = "run"
 MAX_ATTEMPTS = 2  # a session, and one resume after a daemon crash
 MAX_WAIT_S = 24 * 3600.0  # usage-limit waiting, in total
+# PER-398: a parked swarm member waits at most this long for its open tool calls to finish (a
+# ``tool_use`` whose ``tool_result`` never comes must not hold its session, and its swarm's
+# usage-reset park, forever); then it is stopped anyway
+PARK_TOOL_GRACE_S = 15 * 60.0
 DEFAULT_WAIT_S = 3600.0  # when the limit message names no reset time
 MIN_WAIT_S = 60.0
 DEFER_S = 15.0  # how long a run waits for a free slot
@@ -1559,6 +1563,7 @@ class ClaudeRunner:
         self.rc_timeout_s = rc_timeout_s
         self.rc_off_timeout_s = rc_off_timeout_s
         self.end_grace_s = end_grace_s
+        self.park_tool_grace_s = PARK_TOOL_GRACE_S
         self.defer_s = defer_s
         self._blocked = False  # start() began and hasn't finished: nothing may run
         self.clock = clock
@@ -4078,6 +4083,7 @@ class ClaudeRunner:
         refresh_due = began + self.refresh_s
         refreshing: asyncio.Task[bool] | None = None
         closed_at: float | None = None
+        park_since: float | None = None  # PER-398: when its swarm first asked it to park
         try:
             while True:
                 done, _ = await asyncio.wait({exited}, timeout=self.poll_s)
@@ -4107,10 +4113,16 @@ class ClaudeRunner:
                         stop = "cancelled"
                     elif used >= run.max_seconds:
                         stop = "timeout"
-                    elif not open_tools and self._parked_until(run) is not None:
+                    elif run.swarm_id is not None and self._parked_until(run) is not None:
                         # PER-390: its swarm waits for a usage reset; PER-391: or the switch is
-                        # off. Only between tool calls: a long command finishes first
-                        stop = "parked"
+                        # off. Only between tool calls: a long command finishes first; PER-398:
+                        # one with no result stops it after ``park_tool_grace_s`` anyway
+                        park_since = park_since or time.monotonic()
+                        late = time.monotonic() - park_since >= self.park_tool_grace_s
+                        if not open_tools or late:
+                            stop = "parked"
+                    else:
+                        park_since = None
                 if stop is not None:
                     break
                 if closed.is_set() and cast(str | None, last_kind) == "result":  # set by the pump
