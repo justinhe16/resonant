@@ -127,18 +127,20 @@ def test_the_tool_schema_leaves_the_agent_ceiling_to_the_words() -> None:
     props = START_SWARM.args_schema["properties"]
     assert props["agents"]["maximum"] > 20  # agents=25 reaches the engine, which says why
     assert set(props) == {"goal", "arch", "agents", "for_minutes", "until", "tokens", "usd",
-                          "score_cmd", "report"}  # fmt: skip
+                          "score_cmd", "direction", "holdout", "score_runs",
+                          "report"}  # fmt: skip
 
 
-def test_lead_board_and_independent_are_available_and_tournament_falls_back() -> None:
+def test_every_architecture_is_available() -> None:
     assert archs.get("independent") is INDEPENDENT
     assert archs.get("lead") is not None and archs.get("board") is not None  # PER-392
-    assert archs.get("tournament") is None
+    assert archs.get("tournament") is not None  # PER-395
+    assert archs.get("debate") is None
     assert archs.resolve("lead", asked=False) == ("lead", None)
-    assert archs.resolve("tournament", asked=False) == (
-        "independent", "tournament isn't available yet, so independent",
+    assert archs.resolve("tournament", asked=False) == ("tournament", None)
+    assert archs.resolve("debate", asked=False) == (
+        "independent", "debate isn't available yet, so independent",
     )  # fmt: skip
-    assert archs.resolve("tournament", asked=True) == ("tournament", None)  # refused by the engine
 
 
 # --- each cap ------------------------------------------------------------------------------

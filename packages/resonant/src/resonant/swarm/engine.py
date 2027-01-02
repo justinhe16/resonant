@@ -66,8 +66,9 @@ import sqlite3
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from zoneinfo import ZoneInfo
 
@@ -98,7 +99,8 @@ from resonant.store.runs import Run
 from resonant.store.swarms import Swarm
 from resonant.swarm import archs, caps, files, prompts, switch
 from resonant.swarm import args as swarm_args
-from resonant.swarm.archs import Driven, MemberSpec, SwarmView
+from resonant.swarm import score as scoring
+from resonant.swarm.archs import Driven, MemberSpec, SwarmView, tournament
 from resonant.swarm.archs.independent import MAX_FAILS, failed
 from resonant.swarm.conclude import Concluder
 from resonant.swarm.planner import Planner, fallback_angles
@@ -128,6 +130,7 @@ NOT_RUNNING = "The Claude runner isn't running, so swarms can't start."
 HOLD_S = 300.0
 POSTS_READ = 10_000  # PER-392: the board posts a driven architecture sees at most
 WRAP_UP_TICKS = 720  # PER-394: a cancelled swarm whose task is gone: ticks its wrap-up gets
+MIN_SCORE_S = 10.0  # PER-395: less time left for a scoring run: the cap is near, none starts
 
 
 @dataclass(frozen=True)
@@ -228,6 +231,7 @@ class SwarmEngine:
         clock: Callable[[], datetime] = utcnow,
         tick_s: float | None = None,
         concluder: Concluder | None = None,
+        scorer: scoring.Scorer | None = None,
     ) -> None:
         self.conn = conn
         self.cfg = cfg
@@ -246,6 +250,9 @@ class SwarmEngine:
         self._task_checked: dict[str, float] = {}  # swarm -> when its task was last looked at
         self._background: set[asyncio.Task[Any]] = set()
         self.concluder = concluder  # PER-394: None: a code-built end line, no reserve
+        # PER-395: a tournament's scoring, one background job per swarm at a time
+        self.scorer: scoring.Scorer = scorer or scoring.TreeScorer(conn, runner, cfg.repo)
+        self._scoring: dict[str, asyncio.Task[None]] = {}
 
     # -- starting ----------------------------------------------------------------------------
 
@@ -275,6 +282,9 @@ class SwarmEngine:
         tokens: int | None = None,
         usd: float | None = None,
         score_cmd: str | None = None,
+        direction: str | None = None,
+        holdout: Sequence[str] = (),
+        score_runs: int | None = None,
         channel_ref: Mapping[str, Any] | None = None,
         outside: bool = False,
     ) -> SwarmStarted | SwarmRefused:
@@ -283,7 +293,9 @@ class SwarmEngine:
         is given). ``until`` is UTC. One decision: the members it starts are the engine's, not
         side effects of the asking task. ``outside`` (PER-398): the goal came from outside
         text (a tainted task, or a member's words): the swarm's task is marked tainted, so
-        the remote dashboard shows its goal as outside text."""
+        the remote dashboard shows its goal as outside text. PER-395: ``tournament`` needs
+        ``score_cmd`` (with ``direction``, ``holdout`` and ``score_runs``, which only it
+        takes)."""
         goal = " ".join(goal.split())
         if not self.cfg.enabled:
             return SwarmRefused(ENABLE_HOW)
@@ -291,6 +303,8 @@ class SwarmEngine:
             return SwarmRefused("What should the swarm work on? Give it a goal.")
         if len(goal) > prompts.GOAL_MAX:
             return SwarmRefused(f"That goal is too long (at most {prompts.GOAL_MAX} characters).")
+        if arch is None and score_cmd:  # PER-395: a scoring command asks for a tournament
+            arch = "tournament"
         chosen, note = archs.resolve(arch or self.cfg.default_arch, asked=arch is not None)
         if archs.get(chosen) is None:
             return SwarmRefused(archs.NOT_AVAILABLE.format(arch=chosen))
@@ -304,6 +318,10 @@ class SwarmEngine:
             return SwarmRefused("A swarm needs at least 1 agent.")
         if chosen == "lead" and n < 2:
             return SwarmRefused("A lead swarm needs at least 2 agents: a lead and an explorer.")
+        setup = self._tournament_setup(chosen, score_cmd, direction, holdout, score_runs)
+        if isinstance(setup, SwarmRefused):
+            return setup
+        score_cmd = " ".join(score_cmd.split()) if score_cmd and setup is not None else None
         runner = self._runner()
         if runner is None:
             return SwarmRefused(NOT_RUNNING)
@@ -362,7 +380,11 @@ class SwarmEngine:
             swarms_store.set_task(self.conn, swarm.code, task_id)
             audit(self.conn, "swarm.start", swarm=swarm.code, task_id=task_id, agents=n,
                   arch=chosen, requested_by=principal)  # fmt: skip
-        self._save(swarm.code, _Plan(last_tick=now.isoformat()))
+        state: dict[str, Any] = {}
+        if setup is not None:  # PER-395: what the tournament keeps for the whole swarm
+            where = str(runner.tournament_dir(swarm.code))
+            state["setup"] = replace(setup, dir=where).json()
+        self._save(swarm.code, _Plan(last_tick=now.isoformat(), state=state))
         text = prompts.caps_text(swarm.max_seconds, swarm.stop_at, swarm.max_tokens,
                                  swarm.max_usd, self.tz)  # fmt: skip
         if note is not None:  # the configured default isn't available yet: said in the log
@@ -370,6 +392,56 @@ class SwarmEngine:
         if not self.allowed():  # PER-391: made pending; it launches when the switch is on
             return SwarmStarted(swarm.code, prompts.queued_line(swarm.code, n, chosen, text))
         return SwarmStarted(swarm.code, prompts.start_line(swarm.code, n, chosen, text))
+
+    def _tournament_setup(
+        self,
+        arch: str,
+        score_cmd: str | None,
+        direction: str | None,
+        holdout: Sequence[str],
+        score_runs: int | None,
+    ) -> tournament.Setup | SwarmRefused | None:
+        """PER-395: a tournament's setup, or why it is refused (no scoring command, a bad
+        option); None for any other architecture (refused if it was given their options)."""
+        given = score_cmd is not None or direction is not None or holdout or score_runs
+        if arch != "tournament":
+            if given:
+                return SwarmRefused(
+                    "score=, direction=, holdout= and score_runs= are for arch=tournament."
+                )
+            return None
+        if score_cmd is None or not score_cmd.strip():
+            return SwarmRefused(tournament.NEEDS_SCORE)
+        if len(score_cmd) > tournament.SCORE_MAX:
+            return SwarmRefused(
+                f"That scoring command is too long (at most {tournament.SCORE_MAX} characters)."
+            )
+        if direction not in (None, "max", "min"):
+            return SwarmRefused("direction is max (higher is better) or min (lower is better).")
+        if len(holdout) > tournament.HOLDOUT_MAX:
+            return SwarmRefused(f"At most {tournament.HOLDOUT_MAX} held-out paths.")
+        paths: list[str] = []
+        for raw in holdout:
+            p = tournament.clean_path(raw)
+            if p is None:
+                return SwarmRefused(
+                    f"{prompts.clip(raw, 60)!r} isn't a held-out path: a path relative to "
+                    "the research repo's root, like bench/data."
+                )
+            paths.append(p)
+        runs = 1 if score_runs is None else score_runs
+        if not 1 <= runs <= tournament.SCORE_RUNS_MAX:
+            return SwarmRefused(f"score_runs is 1 to {tournament.SCORE_RUNS_MAX}.")
+        t = self.cfg.tournament
+        return tournament.Setup(
+            direction="min" if direction == "min" else "max",
+            holdout=tuple(dict.fromkeys(paths)),
+            score_runs=runs,
+            k=t.candidates_per_agent,
+            keep=t.keep,
+            patience=t.patience,
+            timeout_s=t.score_timeout_s,
+        )
 
     # -- the loop runner ---------------------------------------------------------------------
 
@@ -383,9 +455,16 @@ class SwarmEngine:
         await self.tick(swarm.code)
         await self._sweep(swarm.code)
         now = swarms_store.get(self.conn, swarm.code)
+        checkpoint = dict(task.checkpoint)
+        where = tournament.cursor(self._load(swarm.code).state)
+        if swarm.arch == "tournament" and where is not None:  # PER-395: the cursor
+            checkpoint["tournament"] = where
         if now is None or (not now.active and not self._wrapping(now.code)):
+            if "tournament" in checkpoint:  # its last cursor stays with the task
+                return Done({"swarm": swarm.code, "state": None if now is None else now.state,
+                             "tournament": checkpoint["tournament"]}, checkpoint)  # fmt: skip
             return Done({"swarm": swarm.code, "state": None if now is None else now.state})
-        return Wait("resource", dict(task.checkpoint),
+        return Wait("resource", checkpoint,
                     self.clock() + timedelta(seconds=self.tick_s))  # fmt: skip
 
     async def _launch(self, swarm: Swarm) -> None:
@@ -666,6 +745,7 @@ class SwarmEngine:
 
     async def _cancel_locked(self, swarm: Swarm, *, by: str | None) -> int:
         reason = CANCEL_REASON if by is None else status.cancelled_reason(by)
+        self._stop_scoring(swarm.code)
         with atomic(self.conn):
             swarms_store.set_state(self.conn, swarm.code, "cancelled", stop_reason="cancelled")
             audit(self.conn, "swarm.cancelled", swarm=swarm.code, by=by)
@@ -702,6 +782,7 @@ class SwarmEngine:
             if not swarms_store.set_state(self.conn, swarm.code, "concluding", stop_reason=why):
                 return
             audit(self.conn, "swarm.cap", swarm=swarm.code, cap=why)
+        self._stop_scoring(swarm.code)  # PER-395: a candidate being scored stays unscored
         if self.concluder is not None:
             self.concluder.begin(swarm.code)
         await self._stop_members(swarm.code, CAP_REASON)
@@ -775,6 +856,8 @@ class SwarmEngine:
         elif text is None:
             text = prompts.end_line(code, why, len(members), used.tokens, used.usd,
                                     used.seconds, notes)  # fmt: skip
+            if swarm.arch == "tournament":  # PER-395: no conclude step, so nothing was rerun
+                text += "\n" + tournament.report_line(plan.state, [])
         await self._say(swarm, text)
 
     async def _say(self, swarm: Swarm, text: str) -> None:
@@ -966,6 +1049,10 @@ class SwarmEngine:
         adv = arch.advance(view)
         plan.state = view.state
         self._save(swarm.code, plan)
+        if isinstance(arch, tournament.Tournament):  # PER-395: its files, then its scoring
+            await self._tournament_files(swarm, plan.state)
+            if tournament.jobs(plan.state) and adv.stop is None:
+                self._start_scoring(swarm.code)
         started, why = 0, None
         for spec in adv.start:
             code, refused = await self._start_member(self._get(swarm.code), spec)
@@ -981,6 +1068,118 @@ class SwarmEngine:
                 plan.stop_outside = True  # PER-398: the architecture's words quote members
                 self._save(swarm.code, plan)
         return started, why
+
+    # -- a tournament's scoring (PER-395) ---------------------------------------------------
+
+    async def _tournament_files(self, swarm: Swarm, state: Mapping[str, Any]) -> None:
+        where = tournament.setup_of(state).dir
+        if where is None:
+            return
+        try:
+            await asyncio.to_thread(scoring.write_rounds, Path(where), swarm.slug,
+                                    tournament.round_files(state))  # fmt: skip
+        except OSError as e:
+            log.warning("tournament round files not written",
+                        extra={"swarm": swarm.code, "error": str(e)[:200]})  # fmt: skip
+
+    def _start_scoring(self, code: str) -> None:
+        """The swarm's pending candidates scored in the background (one job at a time): a
+        scoring run can take minutes, and the swarm's lock must stay free for a cancel."""
+        job = self._scoring.get(code)
+        if job is not None and not job.done():
+            return
+        try:
+            task = asyncio.ensure_future(self._score_pending(code))
+        except RuntimeError:  # no running loop
+            return
+        self._scoring[code] = task
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    def scoring_now(self, code: str) -> bool:
+        """A candidate of the swarm is being scored (its background job is live)."""
+        job = self._scoring.get(code.upper())
+        return job is not None and not job.done()
+
+    def _stop_scoring(self, code: str) -> None:
+        job = self._scoring.pop(code, None)
+        if job is not None and not job.done() and job is not asyncio.current_task():
+            job.cancel()
+
+    async def _score_pending(self, code: str) -> None:
+        """Score the pending candidates one by one while the swarm runs, each result saved as
+        it lands (a pause stops between candidates: nothing scored twice, nothing lost), then
+        tick so the round goes on."""
+        while True:
+            async with self._lock(code):
+                swarm = swarms_store.get(self.conn, code)
+                if swarm is None or swarm.state != "running":
+                    return
+                job = self._next_job(swarm)
+            if job is None:
+                break
+            try:
+                res = await self.scorer.score(job)
+            except Exception:  # never retried forever: it is recorded as failed
+                log.exception("tournament scoring crashed", extra={"swarm": code,
+                                                                  "cand": job.cid})  # fmt: skip
+                res = scoring.Result("failed", why="Resonant couldn't score it")
+            async with self._lock(code):
+                swarm = swarms_store.get(self.conn, code)
+                if swarm is None or swarm.state not in ("running", "paused"):
+                    return  # stopped meanwhile: the candidate stays unscored
+                plan = self._load(code)
+                if not tournament.record(plan.state, job.cid, res.json()):
+                    continue
+                self._save(code, plan)
+                with atomic(self.conn):
+                    if res.usd > 0:  # the paid calls inside scoring: a spend record
+                        swarms_store.add_usage(self.conn, code, 0, res.usd)
+                        swarms_store.add_post(self.conn, code, job.author, "spend",
+                                              f"{res.usd:.4f} USD: scoring {job.cid} "
+                                              "(recorded by Resonant)")  # fmt: skip
+                    audit(self.conn, "swarm.scored", swarm=code, candidate=job.cid,
+                          status=res.status, score=res.score, runs=len(res.records),
+                          why=res.why, usd=res.usd)  # fmt: skip
+        self._spawn(self.tick(code))
+
+    def _next_job(self, swarm: Swarm) -> scoring.Job | None:
+        """The first pending candidate, with each run's time limit (at most
+        ``score_timeout_s``, and the swarm's time left shared by its runs); None when there
+        is none, or too little time is left to score one (the cap is near)."""
+        plan = self._load(swarm.code)
+        pending = tournament.jobs(plan.state)
+        setup = tournament.setup_of(plan.state)
+        if not pending or setup.dir is None:
+            return None
+        c = pending[0]
+        members = swarms_store.members(self.conn, swarm.code)
+        used = caps.spent(swarm, members, self._unaccrued(swarm, self.clock()))
+        left = (caps.remaining_s(swarm, used, self.clock()) if self.concluder is None
+                else caps.reserve_left_s(swarm, used, self.clock()))  # fmt: skip
+        per = setup.timeout_s
+        if left is not None:
+            per = min(per, left / setup.score_runs - scoring.GRACE_S)
+            if per < MIN_SCORE_S:
+                return None
+        author = runs_store.get(self.conn, str(c.get("author") or ""))
+        parents = [p for p in cast(list[Any], c.get("parent") or []) if isinstance(p, str)]
+        main = cast(dict[str, Any], plan.state.get("setup") or {}).get("main")
+        return scoring.Job(
+            swarm=swarm.code,
+            slug=swarm.slug,
+            cid=str(c["id"]),
+            author=author.code if author is not None else str(c.get("author") or "-"),
+            workspace=author.workspace if author is not None else None,
+            parent=parents[0] if parents else None,
+            score_cmd=swarm.score_cmd or "",
+            holdout=setup.holdout,
+            runs=setup.score_runs,
+            timeout_s=per,
+            dir=Path(setup.dir),
+            direction=setup.direction,
+            main=main if isinstance(main, str) else None,
+        )
 
     # -- helpers -----------------------------------------------------------------------------
 

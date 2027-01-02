@@ -42,6 +42,7 @@ and does every push itself, from the mirror it checked.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -49,6 +50,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from zoneinfo import ZoneInfo
 
@@ -63,6 +65,8 @@ from resonant.store.db import atomic, kv_get, kv_set, utcnow
 from resonant.store.runs import Run
 from resonant.store.swarms import Swarm
 from resonant.swarm import caps, export, files, prompts, publish, verify
+from resonant.swarm import score as scoring
+from resonant.swarm.archs import tournament
 from resonant.swarm.publish import Entry
 from resonant.swarm.verify import Record, Verdict
 
@@ -81,6 +85,7 @@ MIN_RUN_S = 120  # less than this left: the run is skipped
 RECORDS_MAX = 500  # results records read
 TAKEAWAYS_MAX = 256 * 1024
 RAW_MAX = 256 * 1024
+TOURNAMENT_HEADLINE = "headline-tournament.txt"  # PER-395: the winner's record, for the verifier
 _ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]{1,80}")
 
 Phase = Literal["collect", "verify", "synthesis", "publish", "artifacts", "report", "done"]
@@ -383,6 +388,8 @@ class Concluder:
             if not any(p.startswith(f"{folder}{sub}/") for p in st.files):
                 empty = await publish.hash_blob(git, b"")
                 st.put(f"{folder}{sub}/.gitkeep", Entry("100644", empty))
+        if swarm.arch == "tournament":
+            await self._tournament_files(swarm, st, git)
         board = export.board_md(swarm.code, swarm.goal, self._posts(swarm.code), self.tz)
         st.put(f"{folder}board.md", Entry("100644", await publish.hash_blob(git, board.encode())))
         if got.conflicts:
@@ -400,6 +407,31 @@ class Concluder:
         else:
             st.phase = "verify"
         return False
+
+    async def _tournament_files(self, swarm: Swarm, st: _State, git: GitRunner) -> None:
+        """PER-395: the tournament's own files over the members' (the round files, the results
+        records the engine's scoring wrote, each scored candidate as it was scored) and
+        ``results/headline-tournament.txt`` naming the winner's record, so the verifier
+        reruns the winner."""
+        state = self._tournament(swarm.code)
+        where = tournament.setup_of(state).dir
+        if where is None:
+            return
+        got = await asyncio.to_thread(scoring.published, Path(where), swarm.slug)
+        for path, data in got.items():
+            st.put(path, Entry("100644", await publish.hash_blob(git, data)))
+        w = tournament.winner(state)
+        records = [r for r in cast(list[Any], (w or {}).get("records") or []) if isinstance(r, str)]
+        if records:
+            text = f"# the tournament's winner, {w['id'] if w else ''}\n{records[0]}\n"
+            path = f"{prompts.folder(swarm.slug)}results/{TOURNAMENT_HEADLINE}"
+            st.put(path, Entry("100644", await publish.hash_blob(git, text.encode())))
+
+    def _tournament(self, code: str) -> dict[str, Any]:
+        """PER-395: the tournament's state (the engine's plan)."""
+        raw = kv_get(self.conn, tournament.PLAN_KV + code.upper())
+        state = cast(dict[str, Any], raw).get("state") if isinstance(raw, dict) else None
+        return cast(dict[str, Any], state) if isinstance(state, dict) else {}
 
     async def _push_infra(
         self,
@@ -611,6 +643,9 @@ class Concluder:
             swarm, verdicts, members, why=st.no_synthesis or "no synthesis ran",
             skipped=st.skipped,
         )  # fmt: skip
+        if swarm.arch == "tournament":  # PER-395: the code-built section, in any takeaways
+            block = tournament.section(swarm, self._tournament(swarm.code), st.verdicts or [])
+            takeaways = tournament.with_section(takeaways, block)
         st.takeaways = takeaways
         used = self._used_text(swarm)
         stop = _stop_words(swarm.stop_reason)
@@ -753,8 +788,11 @@ class Concluder:
         stop = "cancelled" if st.cancelled else swarm.stop_reason
         agents = sum(1 for m in swarms_store.members(self.conn, swarm.code)
                      if not _concluding_run(m))  # fmt: skip
+        lead: list[str] = []
+        if swarm.arch == "tournament":  # PER-395: the winner, its score, and the rerun
+            lead.append(tournament.report_line(self._tournament(swarm.code), st.verdicts or []))
         return export.report_text(swarm, stop=stop, agents=agents, used=self._used_text(swarm),
-                                  top=top, links=links, notes=notes)  # fmt: skip
+                                  top=top, links=links, notes=notes, lead=lead)  # fmt: skip
 
     # -- helpers -----------------------------------------------------------------------------
 

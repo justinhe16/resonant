@@ -13,7 +13,9 @@ start first), ``on_member_end`` (the members to start when one ends, while caps 
   (``SwarmView.turns``: a start or a resume that went through), so a slot whose turn was asked
   for but never started (a crash, a refusal) is asked for again, and one that started is never
   started twice (``archs/driven.py``).
-- ``tournament`` is refused with "not available yet" (:func:`get`).
+- ``tournament`` (PER-395) is :class:`Driven` too: explorers propose candidates, the engine
+  scores each one by running the owner's scoring command (``swarm/score.py``), and the best
+  are kept and evolved round by round (``archs/tournament.py``).
 
 A member a driven architecture resumes (``MemberSpec.resume``) keeps its run, Claude session,
 worktree and branch (``ClaudeRunner.resume_member``); its prompt is its next turn's message.
@@ -29,7 +31,9 @@ from typing import Any, Protocol
 from resonant.store.runs import Role, Run
 from resonant.store.swarms import Arch, Post, Swarm
 
-NOT_AVAILABLE = "The {arch} architecture isn't available yet; use lead, board or independent."
+NOT_AVAILABLE = (
+    "The {arch} architecture isn't available yet; use lead, board, independent or tournament."
+)
 
 
 @dataclass(frozen=True)
@@ -160,12 +164,13 @@ class Driven(ABC):
 
 def get(arch: str) -> Architecture | Driven | None:
     """The architecture named ``arch``, or None when it isn't available yet."""
-    from resonant.swarm.archs import board, independent, lead
+    from resonant.swarm.archs import board, independent, lead, tournament
 
     found: dict[str, Architecture | Driven] = {
         "independent": independent.ARCH,
         "lead": lead.ARCH,
         "board": board.ARCH,
+        "tournament": tournament.ARCH,
     }
     return found.get(arch)
 

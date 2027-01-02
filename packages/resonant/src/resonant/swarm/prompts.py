@@ -454,6 +454,101 @@ def board_resume(
     )
 
 
+# --- PER-395: a tournament's explorers -------------------------------------------------------
+
+TOURNAMENT_RULES = (
+    "How this works: each round you write candidates, and Resonant scores every one itself by "
+    "running `{cmd}` in the candidate's folder (it prints one JSON line like "
+    '{{"score": 12.5}}); {better} is better. Only that score ranks candidates: post to the '
+    "board (`--kind proposal` for an idea, `--kind critique --reply-to <id>` on a peer's) if "
+    "it helps, but board posts never change a ranking. {held}Each candidate is a folder with "
+    "an `idea.md` whose first line says where it comes from: `Parent: <id>` (you mutated that "
+    "survivor), `Parent: <id>, <id>` (you combined two) or `Parent: none` (a fresh idea), then "
+    "a short description of the idea; put in the folder whatever the score command needs "
+    "(`experiment.toml` and `_score.py` in it are Resonant's). You may run the score command "
+    "yourself to check a candidate. When every candidate is written, end your turn: Resonant "
+    "scores them, keeps the best and resumes you with the ranking."
+)
+
+
+def tournament_ask(
+    code: str,
+    goal: str,
+    *,
+    n: int,
+    agent: int,
+    of: int,
+    score_cmd: str,
+    better: str,
+    holdout: Sequence[str],
+    todo: Sequence[tuple[str, bool]],
+    survivors: Sequence[tuple[str, float | None, str, str, str, str]],
+    results: Sequence[tuple[str, float | None, str, str | None, bool]],
+    fresh_round: bool,
+    stale: int,
+    budget: str,
+    resumed: bool,
+) -> str:
+    """A tournament explorer's turn: the rules, the candidates to write this round (``todo``:
+    folder, must be fresh), the last round's results and the survivors so far (id, score,
+    author, parent, idea, diff from its parent). Whole in itself: a replaced run starts from
+    it too."""
+    names = "the files the score command names" + (f" and {', '.join(holdout)}" if holdout else "")
+    held = (
+        f"Before scoring a candidate, Resonant copies {names} from main into its folder, over "
+        "yours; a candidate that changes them is disqualified. "
+    )
+    rules = TOURNAMENT_RULES.format(cmd=clip(score_cmd, 300), better=better.capitalize(),
+                                    held=held)  # fmt: skip
+    if n == 0:
+        task = f"Round 0: write {len(todo)} different fresh ideas toward the goal."
+    elif fresh_round:
+        task = (
+            f"Round {n}: the best score hasn't improved for {stale} "
+            f"round{'' if stale == 1 else 's'}, so this round every "
+            "candidate is a fresh direction (`Parent: none`), unlike the survivors below."
+        )
+    else:
+        task = (
+            f"Round {n}: for each candidate, mutate one survivor, combine two, or propose a "
+            "fresh idea."
+        )
+    want = "\n".join(
+        f"- {path}" + ("  (a fresh idea: `Parent: none`)" if fresh and n > 0 else "")
+        for path, fresh in todo
+    )
+    lines = [
+        _head(code, f"tournament explorer {agent} of {of}, round {n}", resumed),
+        "",
+        f"Goal: {clip(goal, GOAL_MAX)}",
+        "",
+        rules,
+        "",
+        task,
+        "Write exactly these candidates:",
+        want,
+    ]
+    if results:
+        lines += ["", f"Round {n - 1}'s results:"]
+        for cid, score, status, why, kept in results:
+            if status == "scored" and score is not None:
+                lines.append(f"- {cid}: {score:g}" + (" (kept)" if kept else ""))
+            else:
+                lines.append(f"- {cid}: {status}" + (f" ({clip(why, 160)})" if why else ""))
+    if survivors:
+        lines += ["", f"Survivors so far, best first ({DATA_NOTE}):"]
+        for cid, score, author, parent, idea, diff in survivors:
+            shown = "none" if score is None else f"{score:g}"
+            lines.append(f"- {cid} · score {shown} · by {author} · parent {parent}")
+            if idea:
+                lines.append(f"  idea: {idea}")
+            if diff:
+                body = "\n".join("    " + d for d in diff.splitlines())
+                lines.append(f"  diff from its parent:\n{body}")
+    lines += ["", budget]
+    return "\n".join(lines)
+
+
 # --- PER-394: the verifier and the synthesis ---------------------------------------------------
 
 CONCLUDE_PLACE = (

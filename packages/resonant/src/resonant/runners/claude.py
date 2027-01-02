@@ -78,6 +78,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sqlite3
 import sys
 import time
@@ -1338,6 +1339,20 @@ SelfCheck = Callable[[SandboxParams], tuple[bool, str]]
 # slot, stop (its swarm ended), or park until this time (its swarm waits for a usage reset)
 Admission = Literal["go", "busy", "stop"] | datetime
 SWARM_KEY_ENV = "SWARM_API_KEY"  # the swarm-only API key, in member sessions only
+TOURNAMENTS = "tournaments"  # PER-395: under runner.work_dir, the tournaments' records
+GUARDED_TOOLS = ("python3", "uv")  # PER-395: linked into a guarded command's bin/
+GUARDED_OUT_MAX = 64 * 1024  # PER-395: the tail of a guarded command's output kept
+
+
+@dataclass(frozen=True)
+class Guarded:
+    """PER-395: what ``ClaudeRunner.run_guarded`` ran came to."""
+
+    exit_code: int | None  # None: killed at its time limit
+    stdout: str
+    stderr: str
+
+
 SWARM_ENDED = "its swarm ended"
 
 
@@ -3556,7 +3571,7 @@ class ClaudeRunner:
             home=Path.home() if thin else self.home,
             path_dirs=self._path_dirs,
             deny_exec=default_deny_exec() if thin else (),
-            deny_read=tuple(self.cfg.deny_read) if thin else (),
+            deny_read=self._thin_deny() if thin else (),
             protect=None if thin else (),
             write_paths=tuple(writes),
             ctl_root=self.ctl_root,
@@ -6156,7 +6171,7 @@ class ClaudeRunner:
             self._params(p),
             home=Path.home(),
             deny_exec=default_deny_exec(),
-            deny_read=tuple(self.cfg.deny_read),
+            deny_read=self._thin_deny(),
             protect=None,
         )
         try:
@@ -6170,6 +6185,81 @@ class ClaudeRunner:
                 f"({_clip(detail, 160)}). See resonant sandbox check."
             )
         return None
+
+    def tournament_dir(self, swarm_id: str) -> Path:
+        """PER-395: where a tournament swarm's candidate snapshots, results records and round
+        files live on the daemon's side (under ``runner.work_dir``, never a run dir the daily
+        cleanup deletes by run code). No thin-guarded session reads or writes any of it
+        (:meth:`_thin_deny`): not the members, not a scoring command."""
+        return self.cfg.work_dir / TOURNAMENTS / swarm_id.upper()
+
+    def score_dir(self, swarm_id: str) -> Path:
+        """PER-395: a tournament swarm's scoring run dir (``run_guarded``'s ``name``); its
+        ``trees/`` hold the candidates being scored."""
+        return self.cfg.work_dir / f"{swarm_id.upper()}-score"
+
+    def _thin_deny(self) -> tuple[Path, ...]:
+        """What the thin guard denies reading and writing: ``runner.deny_read`` and (PER-395)
+        every tournament's records, so no agent and no candidate edits a score."""
+        return (*self.cfg.deny_read, self.cfg.work_dir / TOURNAMENTS)
+
+    async def run_guarded(
+        self,
+        name: str,
+        argv: Sequence[str],
+        *,
+        cwd: Path,
+        timeout_s: float,
+        tools: Sequence[str] = GUARDED_TOOLS,
+    ) -> Guarded:
+        """PER-395: a command the daemon runs for a swarm (a tournament's scoring), under the
+        thin guard whatever ``runner.guard`` says, exactly as a member's session is wrapped
+        (``SandboxParams`` as ``swarm_ready`` checks them, ``self._wrap``), never as the daemon
+        itself: a run dir of its own (``<work_dir>/<name>``: home, tmp and a ``bin/`` with only
+        ``tools`` linked), an environment built from nothing with no Claude or GitHub
+        credential (the swarm-only key as ``SWARM_API_KEY`` when one is set, for paid calls
+        the owner allowed swarms), its own process group, killed at ``timeout_s`` or when the
+        caller is cancelled. ``argv[0]`` may name one of ``tools``. The exit code is None when
+        it was killed at its time limit. ``SandboxError`` when the guard can't be built."""
+        run_dir = self.cfg.work_dir / name
+        p = Prepared(name, "", run_dir, cwd)
+        params = replace(self._params(p), home=Path.home(), deny_exec=default_deny_exec(),
+                         deny_read=self._thin_deny(), protect=None, ctl_root=None,
+                         ctl_dir=None)  # fmt: skip
+        found: dict[str, os.PathLike[str] | str] = {}
+        for tool in tools:
+            path = _guarded_python(params.deny_exec) if tool == "python3" else None
+            if (path := path or resolve_tool(tool)) is not None:
+                found[tool] = path
+        await asyncio.to_thread(prepare_dirs, params)
+        await asyncio.to_thread(link_tools, params, found)
+        head = list(argv)
+        if head and head[0] in found:
+            head[0] = str(found[head[0]])
+        env = scratch_env(params, path_dirs=params.path_dirs)
+        if (key := await self._swarm_key()) is not None:
+            env[SWARM_KEY_ENV] = key
+        full = list(self._wrap(head, params))
+        proc = await asyncio.create_subprocess_exec(
+            *full,
+            cwd=str(cwd),
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout_s)
+        except TimeoutError:
+            await _kill_group(proc)
+            return Guarded(None, "", "")
+        except BaseException:
+            await _kill_group(proc)
+            raise
+        tail = GUARDED_OUT_MAX
+        return Guarded(proc.returncode, out.decode(errors="replace")[-tail:],
+                       err.decode(errors="replace")[-tail:])  # fmt: skip
 
     def _pulse_clear(self, run: Run) -> None:
         """Clear the item silently: the owner got a direct reply (a cancel)."""
@@ -6262,6 +6352,32 @@ def _same(a: Path, b: Path) -> bool:
 
 def _sandbox_wrap(argv: Sequence[str], params: SandboxParams) -> Sequence[str]:
     return wrap(argv, params)
+
+
+def _guarded_python(denied: Sequence[Path]) -> Path | None:
+    """PER-395: the ``python3`` a guarded command gets: the daemon's own base interpreter
+    (3.12 or later, so ``infra/experiments/run.py``'s ``tomllib`` is there; never its venv,
+    which the guard denies), else None (the PATH's ``python3``, which may be older)."""
+    base = (
+        Path(sys.base_prefix) / "bin" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+    )
+    try:
+        real = Path(os.path.realpath(base))
+    except OSError:
+        return None
+    if not real.is_file() or any(real.is_relative_to(d) for d in denied):
+        return None
+    return real
+
+
+async def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """Kill a guarded command's whole process group and reap it."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(proc.wait(), 10)
 
 
 # --- the daily cleanup job -----------------------------------------------------------------

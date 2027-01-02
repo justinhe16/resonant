@@ -173,10 +173,10 @@ async def test_refusals_say_why(tmp_path: Path, db: sqlite3.Connection) -> None:
     assert too_many == SwarmRefused(
         "At most 20 agents in a swarm (swarm.max_agents); you asked for 25."
     )
-    later = await engine.start("explore Y", "owner", arch="tournament")
-    assert later == SwarmRefused(
-        "The tournament architecture isn't available yet; use lead, board or independent."
-    )
+    unscored = await engine.start("explore Y", "owner", arch="tournament")  # PER-395
+    assert isinstance(unscored, SwarmRefused)
+    assert unscored.reason.startswith("A tournament swarm needs a scoring command")
+    assert 'score="python3 bench/score.py"' in unscored.reason  # with an example
     alone = await engine.start("explore Y", "owner", arch="lead", agents=1)
     assert alone == SwarmRefused("A lead swarm needs at least 2 agents: a lead and an explorer.")
     engine.cfg = SwarmConfig(enabled=False)

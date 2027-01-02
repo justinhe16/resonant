@@ -132,8 +132,8 @@ pulse:
 # new ones, `/swarm on` resumes them, `/swarm status` shows them. Defaults shown commented out:
 # swarm:
 #   enabled: false                      # true to allow swarms; off, start_swarm says how
-#   default_arch: lead                  # lead | board | independent (tournament: not
-#                                       #   yet; it falls back to independent)
+#   default_arch: lead                  # lead | board | independent | tournament (needs
+#                                       #   score=: a swarm without it is refused)
 #   default_agents: 4
 #   default_minutes: 240                # only when neither for= nor until= is given
 #   default_tokens: 400000000
@@ -151,6 +151,13 @@ pulse:
 #   artifact_tools: [Artifact]          # PER-394: the only tools (with its worktree's
 #                                       #   files) the swarm's synthesis run may call, from
 #                                       #   the owner's Claude setup; [] skips the artifacts
+#   tournament:                         # PER-395: arch=tournament score="<cmd>" [direction=min]
+#                                       #   [holdout=a,b] [score_runs=3]
+#     candidates_per_agent: 2           # candidates each explorer writes a round
+#     keep: null                        # survivors a round; null: half the round's, at least 2
+#     patience: 3                       # rounds with no better best score, then one round of
+#                                       #   fresh directions, then the swarm concludes
+#     score_timeout_s: 600              # one scoring run (it also counts as swarm time)
 #   board:
 #     body_max: 4000                    # characters in one post
 #     posts_per_hour: 60                # one run's posts in the last hour

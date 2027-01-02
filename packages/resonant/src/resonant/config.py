@@ -552,6 +552,19 @@ class SwarmBoardConfig(_Section):
         return self
 
 
+class SwarmTournamentConfig(_Section):
+    """``swarm.tournament`` (PER-395): the ``tournament`` architecture's loop. Each explorer
+    writes ``candidates_per_agent`` candidates a round; the engine scores them (at most
+    ``score_timeout_s`` a scoring run) and keeps the best ``keep`` (None: half the round's
+    candidates, at least 2); ``patience`` rounds with no better best score (and one round of
+    fresh directions after them) end the swarm."""
+
+    candidates_per_agent: int = Field(default=2, ge=1, le=10)
+    keep: int | None = Field(default=None, ge=1, le=200)
+    patience: int = Field(default=3, ge=1, le=50)
+    score_timeout_s: float = Field(default=600.0, gt=0, le=6 * 3600)
+
+
 SwarmArch = Literal["lead", "board", "independent", "tournament"]
 SWARM_AGENTS_MAX = 20  # PER-390: the hard ceiling on a swarm's agents (and member slots)
 # the Keychain name of a swarm-only API key (letters, digits, ``/._-``: like ``runner/...``)
@@ -565,6 +578,7 @@ class SwarmConfig(_Section):
     switch, the defaults of an ask that leaves a cap out, and the ceilings."""
 
     board: SwarmBoardConfig = Field(default_factory=SwarmBoardConfig)
+    tournament: SwarmTournamentConfig = Field(default_factory=SwarmTournamentConfig)
     enabled: bool = False  # off: start_swarm answers started: false and how to turn it on
     # PER-392: ``lead`` (a lead plans rounds), ``board`` (no leader) or ``independent``
     default_arch: SwarmArch = "lead"

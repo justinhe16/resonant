@@ -377,15 +377,18 @@ def report_text(
     top: Sequence[str],
     links: Links,
     notes: Sequence[str],
+    lead: Sequence[str] = (),
 ) -> str:
     """The swarm's one end text: how it stopped and what it used, its three strongest
-    takeaways, where everything is, and what didn't happen."""
+    takeaways, where everything is, and what didn't happen. ``lead`` (PER-395: a tournament's
+    winner) comes right after the first line."""
     reason = STOP_WORDS.get(stop or "", stop or "done")
     state = "stopped" if stop == "cancelled" else "done"
     lines = [
         f"{swarm.code} {state} ({reason}): {agents} agent{'' if agents == 1 else 's'}, "
         f"{used_text(used)}."
     ]
+    lines += [said(x, 300) for x in lead]
     if top:
         lines.append("Takeaways:")
         lines += [f"{n}. {said(t, 220)}" for n, t in enumerate(top, 1)]
