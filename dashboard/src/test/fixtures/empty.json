@@ -498,5 +498,14 @@
     ],
     "processes_scanned": false,
     "truncated": false
+  },
+  "swarm": {
+    "enabled": true,
+    "allowed": true,
+    "slots": {
+      "used": 0,
+      "max": 4
+    },
+    "swarms": []
   }
 }

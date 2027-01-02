@@ -2112,9 +2112,9 @@
   },
   "swarm": {
     "enabled": true,
-    "allowed": false,
+    "allowed": true,
     "slots": {
-      "used": 0,
+      "used": 3,
       "max": 4
     },
     "swarms": [
@@ -2123,7 +2123,7 @@
         "goal": "compare three approaches to caching the parser's tables",
         "arch": "independent",
         "state": "paused",
-        "pause_reason": "switch_off",
+        "pause_reason": "usage_reset",
         "stop_reason": null,
         "tokens_used": 1843200,
         "max_tokens": 400000000,
@@ -2167,6 +2167,86 @@
             "author": "R42",
             "body": "A flat array beats the dict by 2.1x on the bench.",
             "at": "2026-10-16T08:30:40Z"
+          }
+        ],
+        "outside": [
+          "last_posts"
+        ]
+      },
+      {
+        "code": "G3",
+        "goal": "find why the nightly build got 40% slower since October and propose the smallest fix, with a benchmark that proves it, then check whether the same regression shows up in the release branch",
+        "arch": "board",
+        "state": "running",
+        "pause_reason": null,
+        "stop_reason": null,
+        "tokens_used": 212400000,
+        "max_tokens": 400000000,
+        "usd_used": 3.4812,
+        "max_usd": 10.0,
+        "active_seconds": 5460.0,
+        "max_seconds": null,
+        "stop_at": "2026-10-17T08:00:00Z",
+        "members": [
+          {
+            "code": "R44",
+            "role": "lead",
+            "model": "opus",
+            "status": "running",
+            "tokens": 98200000
+          },
+          {
+            "code": "R45",
+            "role": "explorer",
+            "model": "sonnet",
+            "status": "running",
+            "tokens": 61300000
+          },
+          {
+            "code": "R46",
+            "role": "explorer",
+            "model": "sonnet",
+            "status": "running",
+            "tokens": 44100000
+          },
+          {
+            "code": "R47",
+            "role": "verifier",
+            "model": "sonnet",
+            "status": "queued",
+            "tokens": 8800000
+          }
+        ],
+        "last_posts": [
+          {
+            "kind": "exploring",
+            "author": "R45",
+            "body": "Bisecting the nightly between 10/01 and 10/08.",
+            "at": "2026-10-16T08:21:02Z"
+          },
+          {
+            "kind": "building",
+            "author": "R46",
+            "body": "Adding a timing harness around the link step.",
+            "at": "2026-10-16T08:33:40Z"
+          },
+          {
+            "kind": "result",
+            "author": "R45",
+            "body": "Regression starts at a4f19c2: <b>LTO</b> was turned on for every target.",
+            "at": "2026-10-16T08:47:15Z"
+          },
+          {
+            "kind": "critique",
+            "author": "R44",
+            "body": "Check that the bench isn't warm-cache only before we call it.",
+            "at": "2026-10-16T08:52:31Z"
+          },
+          {
+            "kind": "proposal",
+            "author": "R46",
+            "body": "Keep LTO for release builds only; nightly drops back to 11 min.",
+            "at": "2026-10-16T08:58:09Z"
           }
         ],
         "outside": [

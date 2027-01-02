@@ -6,6 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { loadConfig } from "@/lib/config";
 import { type InstanceRef, loadLocalInstances, localLoaderFor } from "@/lib/instances";
 import { type DayLoader, loadLocalDay } from "@/lib/panelDays";
+import { postSwarmAllowed, type SwarmWriter } from "@/lib/swarm";
 import { createRemoteClient, type RemoteClient } from "@/lib/supabase";
 
 type State =
@@ -64,6 +65,10 @@ export function App({ makeRemote = createRemoteClient }: AppProps) {
 /** Archived panel days are this daemon's own: another instance's page has none (yet). */
 const localDays = (inst: InstanceRef | null): DayLoader | undefined => (!inst || inst.self ? loadLocalDay : undefined);
 
+/** PER-393: the allow-swarm switch works on the daemon serving this page only. */
+const localSwarmWriter = (inst: InstanceRef | null): SwarmWriter | undefined =>
+  !inst || inst.self ? (allowed) => postSwarmAllowed(allowed) : undefined;
+
 /** The local page: this daemon's dashboard at once, and a switcher when `GET /api/instances`
  * lists another instance (PER-306). */
 function LocalInstances() {
@@ -77,5 +82,5 @@ function LocalInstances() {
       alive = false;
     };
   }, []);
-  return <InstanceDashboard instances={instances} loaderFor={localLoaderFor} dayLoaderFor={localDays} />;
+  return <InstanceDashboard instances={instances} loaderFor={localLoaderFor} dayLoaderFor={localDays} swarmWriterFor={localSwarmWriter} />;
 }

@@ -4,6 +4,7 @@ import { Explainer } from "@/components/Explainer";
 import { type Loader, usePeerSnapshots } from "@/lib/hooks";
 import { type InstanceRef, pickInstance, readChoice, writeChoice } from "@/lib/instances";
 import type { DayLoader } from "@/lib/panelDays";
+import type { SwarmWriter } from "@/lib/swarm";
 import { cn } from "@/lib/utils";
 
 /**
@@ -16,12 +17,15 @@ export function InstanceDashboard({
   instances,
   loaderFor,
   dayLoaderFor,
+  swarmWriterFor,
   onSignOut,
 }: {
   instances: InstanceRef[];
   /** the loader for an instance; null: the only one there is (no list) */
   loaderFor: (inst: InstanceRef | null) => Loader;
   dayLoaderFor?: (inst: InstanceRef | null) => DayLoader | undefined;
+  /** PER-393: the allow-swarm switch's writer for an instance; none: the switch is read-only */
+  swarmWriterFor?: (inst: InstanceRef | null) => SwarmWriter | undefined;
   onSignOut?: () => void;
 }) {
   const [choice, setChoice] = useState<string | null>(readChoice);
@@ -34,6 +38,10 @@ export function InstanceDashboard({
   const loadDay = useMemo(
     () => dayLoaderFor?.(many ? current : (instances[0] ?? null)),
     [dayLoaderFor, many, current, instances],
+  );
+  const swarmWriter = useMemo(
+    () => swarmWriterFor?.(many ? current : (instances[0] ?? null)),
+    [swarmWriterFor, many, current, instances],
   );
   // PER-315: the other instances' newest snapshots, for the credentials card side by side.
   const others = useMemo(
@@ -57,6 +65,8 @@ export function InstanceDashboard({
       key={key}
       load={load}
       loadDay={loadDay}
+      swarmWriter={swarmWriter}
+      swarmHint={swarmWriterFor && !swarmWriter ? OTHER_INSTANCE_HINT : undefined}
       onSignOut={onSignOut}
       name={many && current ? current.display_name : undefined}
       peers={peers}
@@ -64,6 +74,9 @@ export function InstanceDashboard({
     />
   );
 }
+
+/** PER-393: the local page's switch writes to the daemon serving it only. */
+const OTHER_INSTANCE_HINT = "Change this by text (/swarm on|off) or on that instance's own page";
 
 /** A segmented control in the header. Buttons with `aria-pressed`, so Tab and Enter/Space
  * work as everywhere else; it fits a phone's header next to the icons. */

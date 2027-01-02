@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
 import type { RemoteClient } from "@/lib/supabase";
@@ -28,6 +29,34 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { name: /something is degraded/i })).toBeInTheDocument();
     expect(f).toHaveBeenCalledWith("/api/dashboard", expect.objectContaining({ cache: "no-store" }));
     expect(makeRemote).not.toHaveBeenCalled();
+  });
+
+  it("PER-393: toggles the allow-swarm switch on the daemon serving the page, then rereads it", async () => {
+    let allowed = true;
+    const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "./config.json") return new Response(JSON.stringify({ source: "local" }));
+      if (url === "/api/dashboard") {
+        const snap = structuredClone(local);
+        snap.swarm!.allowed = allowed;
+        return new Response(JSON.stringify(snap));
+      }
+      if (url === "/api/swarm/allowed" && init?.method === "POST") {
+        allowed = (JSON.parse(String(init.body)) as { allowed: boolean }).allowed;
+        return new Response(JSON.stringify({ allowed, changed: true, swarms: [] }));
+      }
+      return new Response("not found", { status: 404 });
+    });
+    vi.stubGlobal("fetch", f);
+    render(<App />);
+    const sw = await screen.findByRole("switch", { name: "Allow swarm research" });
+    expect(sw).toBeEnabled();
+    const reads = () => f.mock.calls.filter(([u]) => String(u) === "/api/dashboard").length;
+    const before = reads();
+    await userEvent.click(sw);
+    await waitFor(() => expect(reads()).toBe(before + 1)); // reread at once, not at the next poll
+    expect(allowed).toBe(false);
+    expect(within(screen.getByTestId("section-swarms")).getByTestId("swarm-switch-status")).toHaveTextContent("Off");
   });
 
   it("uses Supabase behind a login in supabase mode", async () => {
